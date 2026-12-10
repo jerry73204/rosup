@@ -78,8 +78,11 @@ pub fn ament_prefix_with_deps(project_store: &ProjectStore, base: &str) -> Strin
 /// `--packages-up-to`). This avoids building unneeded packages from
 /// multi-package repos.
 ///
-/// Skipped when `.rosup/src/` is empty or the install dir is already populated,
-/// unless `rebuild` is `true`.
+/// Skipped when `.rosup/src/` is empty, or — unless `rebuild` is `true` —
+/// when every package in `dep_packages` is already installed in
+/// `.rosup/install/`. A newly added source dep therefore triggers a build.
+/// With an empty `dep_packages` (no plan available), any existing install
+/// counts as up to date.
 pub fn build_dep_layer(
     project_root: &Path,
     project_store: &ProjectStore,
@@ -102,14 +105,9 @@ pub fn build_dep_layer(
         return Ok(());
     }
 
-    if !rebuild && project_store.install.exists() {
-        let has_content = std::fs::read_dir(&project_store.install)
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false);
-        if has_content {
-            debug!("dep layer already built — skipping (use --rebuild-deps to force)");
-            return Ok(());
-        }
+    if !rebuild && dep_layer_up_to_date(project_store, dep_packages) {
+        debug!("dep layer already built — skipping (use --rebuild-deps to force)");
+        return Ok(());
     }
 
     info!("building dep layer");
@@ -134,6 +132,25 @@ pub fn build_dep_layer(
     cmd.env("AMENT_PREFIX_PATH", ament_prefix);
     run_colcon(&mut cmd)?;
     Ok(())
+}
+
+/// Whether the dep layer install already contains everything needed.
+fn dep_layer_up_to_date(project_store: &ProjectStore, dep_packages: &[String]) -> bool {
+    let install = &project_store.install;
+    if dep_packages.is_empty() {
+        return std::fs::read_dir(install)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false);
+    }
+    let index = install.join("share/ament_index/resource_index/packages");
+    let missing: Vec<&String> = dep_packages
+        .iter()
+        .filter(|pkg| !index.join(pkg).exists())
+        .collect();
+    if !missing.is_empty() {
+        debug!("dep layer missing {missing:?} — building");
+    }
+    missing.is_empty()
 }
 
 /// Remove packages from the dep layer install that are now workspace members.
@@ -492,4 +509,46 @@ fn remove_if_exists(path: &Path) -> Result<(), BuildError> {
         path: path.to_owned(),
         source: e,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store_with_installed(pkgs: &[&str]) -> (tempfile::TempDir, ProjectStore) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = ProjectStore::open(tmp.path());
+        let index = store
+            .install
+            .join("share/ament_index/resource_index/packages");
+        std::fs::create_dir_all(&index).unwrap();
+        for pkg in pkgs {
+            std::fs::write(index.join(pkg), "").unwrap();
+        }
+        (tmp, store)
+    }
+
+    #[test]
+    fn dep_layer_up_to_date_when_all_installed() {
+        let (_tmp, store) = store_with_installed(&["nav2_core", "nav2_util"]);
+        let deps = vec!["nav2_core".to_owned(), "nav2_util".to_owned()];
+        assert!(dep_layer_up_to_date(&store, &deps));
+    }
+
+    #[test]
+    fn dep_layer_stale_when_new_dep_added() {
+        let (_tmp, store) = store_with_installed(&["nav2_core"]);
+        let deps = vec!["nav2_core".to_owned(), "nav2_util".to_owned()];
+        assert!(!dep_layer_up_to_date(&store, &deps));
+    }
+
+    #[test]
+    fn dep_layer_without_plan_uses_existing_install() {
+        let (_tmp, store) = store_with_installed(&[]);
+        assert!(dep_layer_up_to_date(&store, &[]));
+
+        let empty = tempfile::TempDir::new().unwrap();
+        let store = ProjectStore::open(empty.path());
+        assert!(!dep_layer_up_to_date(&store, &[]));
+    }
 }

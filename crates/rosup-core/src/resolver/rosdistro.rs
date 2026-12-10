@@ -26,6 +26,8 @@ pub enum RosdistroError {
     Parse(#[from] serde_yaml::Error),
     #[error("distro \"{0}\" not found in rosdistro index (HTTP {1})")]
     DistroNotFound(String, u16),
+    #[error("no cached rosdistro index for \"{0}\" and --offline forbids fetching it")]
+    OfflineNoCache(String),
 }
 
 /// Source repository information for a ROS package.
@@ -60,10 +62,28 @@ impl DistroCache {
         distro: &str,
         force_refresh: bool,
     ) -> Result<Self, RosdistroError> {
+        Self::load_with(cache_dir, distro, force_refresh, false)
+    }
+
+    /// Like [`DistroCache::load`], but with `offline = true` never touches the
+    /// network: a stale cache is used as-is and a missing cache is an error.
+    pub fn load_with(
+        cache_dir: &Path,
+        distro: &str,
+        force_refresh: bool,
+        offline: bool,
+    ) -> Result<Self, RosdistroError> {
         let cache_path = cache_dir.join(format!("{distro}-cache.yaml"));
         let ts_path = cache_dir.join(format!("{distro}-cache.timestamp"));
 
-        let needs_refresh = force_refresh || !cache_path.exists() || is_stale(&ts_path);
+        let needs_refresh = if offline {
+            if !cache_path.exists() {
+                return Err(RosdistroError::OfflineNoCache(distro.to_owned()));
+            }
+            false
+        } else {
+            force_refresh || !cache_path.exists() || is_stale(&ts_path)
+        };
 
         if needs_refresh {
             tracing::info!("fetching rosdistro cache for {distro}");

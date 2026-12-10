@@ -30,10 +30,11 @@ just test-workspace <path> [--distro <d>] [--exclude <pat>...]  # test against r
 
 `just build` uses the `dev-release` profile (`target/dev-release/`), but
 integration tests in `rosup-tests` use `assert_cmd::Command::cargo_bin` which
-resolves to `target/debug/`. After changing `rosup-cli` or `rosup-core`, run:
+resolves to `target/debug/`. After changing `rosup-cli` (package name `rosup`),
+`rosup-core`, or `shims`, run:
 
 ```
-cargo build -p rosup-cli   # rebuilds target/debug/rosup used by integration tests
+cargo build -p rosup -p shims   # rebuilds target/debug/rosup + shims used by integration tests
 just ci                    # then run full CI
 ```
 
@@ -145,10 +146,13 @@ See `docs/design/dependency-model.md`. Resolution priority:
 
 `rosup build` runs three phases:
 
-1. **Check deps** — `resolver.plan()` verifies all deps are resolvable. Only
-   truly unresolvable deps block the build. Binary/source deps are assumed
-   satisfied after `rosup resolve`.
-2. **Build dep layer** — `colcon build` on `.rosup/src/` → `.rosup/install/`.
+1. **Ensure deps** — `resolver.plan()` classifies deps (unresolvable → error),
+   `resolver.missing()` finds what is not yet satisfied on this machine
+   (binary: `dpkg-query`; source: worktree present), and `resolver.execute()`
+   installs/fetches only that. Installing needs a TTY or `--yes`;
+   `--no-install` / `--offline` forbid it. `--no-resolve` skips this phase.
+2. **Build dep layer** — `colcon build` on `.rosup/src/` → `.rosup/install/`,
+   skipped when every needed source dep is already in `.rosup/install/`.
    Stale deps (packages now in the workspace source tree) are automatically
    cleaned from `.rosup/install/` before the workspace build.
 3. **Build workspace** — `colcon build` on the user's packages with

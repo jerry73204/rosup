@@ -11,7 +11,7 @@ use rosup_core::{
     overlay,
     project::Project,
     resolver::{
-        Resolver,
+        ExecuteOptions, ResolutionPlan, Resolver, ResolverError,
         rosdistro::DistroCache,
         store::{GlobalStore, ProjectStore},
     },
@@ -104,12 +104,15 @@ enum Command {
         /// Additional CMake arguments
         #[arg(long, num_args = 1..)]
         cmake_args: Vec<String>,
-        /// Skip dependency resolution and dep layer build
+        /// Skip dependency resolution (no install, no fetch); still builds
+        /// already-fetched source deps
         #[arg(long)]
         no_resolve: bool,
         /// Force rebuild of the dep layer from source
         #[arg(long)]
         rebuild_deps: bool,
+        #[command(flatten)]
+        install: InstallArgs,
         /// Shorthand for -DCMAKE_BUILD_TYPE=Release
         #[arg(long)]
         release: bool,
@@ -125,9 +128,11 @@ enum Command {
         /// Retry failed tests up to N times
         #[arg(long)]
         retest_until_pass: Option<usize>,
-        /// Skip dependency resolution
+        /// Skip dependency resolution (no install, no fetch)
         #[arg(long)]
         no_resolve: bool,
+        #[command(flatten)]
+        install: InstallArgs,
     },
     /// Add a dependency to package.xml
     Add {
@@ -224,12 +229,12 @@ enum Command {
         /// Force source pull for all deps (skip rosdep)
         #[arg(long)]
         source_only: bool,
-        /// Force re-download of the rosdistro cache
+        /// Force re-download of the rosdistro cache and re-fetch existing
+        /// source checkouts
         #[arg(long)]
         refresh: bool,
-        /// Assume yes to all prompts (non-interactive)
-        #[arg(short = 'y', long)]
-        yes: bool,
+        #[command(flatten)]
+        install: InstallArgs,
         /// Use shallow clones (--depth=1) for source deps — faster but
         /// cannot switch branches without re-fetching
         #[arg(long)]
@@ -261,6 +266,58 @@ enum Command {
         #[arg(short, long, num_args = 1..)]
         packages: Vec<String>,
     },
+}
+
+/// Flags controlling how missing dependencies are installed and fetched.
+#[derive(clap::Args, Debug, Clone, Copy, Default)]
+struct InstallArgs {
+    /// Install system packages without prompting (required without a TTY)
+    #[arg(short = 'y', long)]
+    yes: bool,
+    /// Never run a system installer; fail if system packages are missing
+    #[arg(long)]
+    no_install: bool,
+    /// Never touch the network: no index refresh, no fetch, no install
+    #[arg(long)]
+    offline: bool,
+}
+
+impl InstallArgs {
+    /// Without a TTY and without `--yes`, an installer prompt cannot be
+    /// answered, so installing is refused up front with a clear error.
+    fn can_prompt(&self) -> bool {
+        use std::io::IsTerminal;
+        self.yes || std::io::stdin().is_terminal()
+    }
+
+    fn execute_options(&self, shallow: bool) -> ExecuteOptions {
+        ExecuteOptions {
+            yes: self.yes,
+            shallow,
+            no_install: self.no_install || !self.can_prompt(),
+            offline: self.offline,
+        }
+    }
+}
+
+/// Add a hint to resolver errors that the user can act on.
+fn resolver_error(err: ResolverError, install: &InstallArgs) -> color_eyre::eyre::Report {
+    let hint = match &err {
+        ResolverError::InstallRequired { .. } if install.offline || install.no_install => {
+            "hint: run the command(s) above, or drop --no-install / --offline"
+        }
+        ResolverError::InstallRequired { .. } => {
+            "hint: rerun with --yes to install them (no TTY to prompt on), or run the command(s) above"
+        }
+        ResolverError::OfflineFetchRequired(_) => "hint: run once without --offline to fetch them",
+        ResolverError::Unresolved(_) => {
+            "hint: rosup resolve --dry-run    # see the full resolution plan\n\
+             hint: rosup exclude --pkg <name> # exclude the package that needs them\n\
+             hint: add to [resolve] ignore-deps in rosup.toml to suppress"
+        }
+        _ => return color_eyre::eyre::eyre!("{err}"),
+    };
+    color_eyre::eyre::eyre!("{err}\n{hint}")
 }
 
 #[derive(Subcommand)]
@@ -359,15 +416,16 @@ fn main() -> Result<()> {
             dry_run,
             source_only,
             refresh,
-            yes,
+            install,
             shallow,
-        } => cmd_resolve(dry_run, source_only, refresh, yes, shallow),
+        } => cmd_resolve(dry_run, source_only, refresh, install, shallow),
         Command::Build {
             packages,
             deps,
             cmake_args,
             no_resolve,
             rebuild_deps,
+            install,
             release,
             debug,
         } => cmd_build(
@@ -376,6 +434,7 @@ fn main() -> Result<()> {
             cmake_args,
             no_resolve,
             rebuild_deps,
+            install,
             release,
             debug,
         ),
@@ -383,7 +442,8 @@ fn main() -> Result<()> {
             packages,
             retest_until_pass,
             no_resolve,
-        } => cmd_test(packages, retest_until_pass, no_resolve),
+            install,
+        } => cmd_test(packages, retest_until_pass, no_resolve, install),
         Command::Clean {
             all,
             deps,
@@ -1286,7 +1346,7 @@ fn cmd_resolve(
     dry_run: bool,
     source_only: bool,
     refresh: bool,
-    yes: bool,
+    install: InstallArgs,
     shallow: bool,
 ) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
@@ -1325,7 +1385,7 @@ fn cmd_resolve(
         return Ok(());
     }
 
-    let resolver = Resolver::new(resolve_config, &project_root)?;
+    let resolver = Resolver::new(resolve_config, &project_root)?.offline(install.offline);
 
     if dry_run {
         // For --dry-run, build the plan and show everything: resolved deps
@@ -1350,10 +1410,15 @@ fn cmd_resolve(
             );
         }
     } else {
-        // Non-dry-run: resolve and install. Abort on unresolved deps.
+        // Non-dry-run: install/fetch what is missing. Abort on unresolved deps.
         let plan = resolver
-            .resolve(&dep_names, false, source_only, refresh, yes, shallow)
-            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+            .resolve(
+                &dep_names,
+                source_only,
+                refresh,
+                &install.execute_options(shallow),
+            )
+            .map_err(|e| resolver_error(e, &install))?;
 
         for dep in &plan.resolved {
             println!("resolved {}: {}", dep.name, format_method(&dep.method));
@@ -1372,6 +1437,7 @@ fn cmd_build(
     cmake_args: Vec<String>,
     no_resolve: bool,
     rebuild_deps: bool,
+    install: InstallArgs,
     release: bool,
     debug: bool,
 ) -> Result<()> {
@@ -1387,21 +1453,21 @@ fn cmd_build(
         &overlay::ament_prefix_path(&overlay_env),
     );
 
-    // Phase 1: check that external deps are resolved.
-    if !no_resolve {
-        check_deps_resolved(&project)?;
-    }
-
-    // Phase 2: build the dep layer from source-pulled worktrees.
-    // Only build the packages we actually need — not everything in .rosup/src/.
-    // Filter to deps that have worktrees (source/repos deps), not ament/binary.
-    let (dep_names, _) = project
-        .external_deps()
-        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    let source_dep_names: Vec<String> = dep_names
-        .into_iter()
-        .filter(|name| project_store.src.join(name).exists())
-        .collect();
+    // Phase 1: install binary deps and fetch source deps that are missing.
+    // Phase 2: build the dep layer — only the source deps we actually need,
+    // not everything in .rosup/src/.
+    let source_dep_names: Vec<String> = if no_resolve {
+        // No plan: fall back to deps that already have a worktree.
+        let (dep_names, _) = project
+            .external_deps()
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        dep_names
+            .into_iter()
+            .filter(|name| project_store.src.join(name).exists())
+            .collect()
+    } else {
+        ensure_deps(&project, &install)?.source_dep_names()
+    };
     builder::build_dep_layer(
         &project.root,
         &project_store,
@@ -1451,6 +1517,7 @@ fn cmd_test(
     packages: Vec<String>,
     retest_until_pass: Option<usize>,
     no_resolve: bool,
+    install: InstallArgs,
 ) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
@@ -1464,7 +1531,7 @@ fn cmd_test(
     );
 
     if !no_resolve {
-        check_deps_resolved(&project)?;
+        ensure_deps(&project, &install)?;
     }
 
     let exclude_packages = project
@@ -1644,33 +1711,47 @@ fn cmd_clone(
 /// Check that all external deps can be resolved. Only truly unresolvable
 /// deps block the build — deps that resolve to Binary, Source, or Override
 /// are assumed to be satisfied after `rosup resolve`.
-fn check_deps_resolved(project: &Project) -> Result<()> {
+/// Install binary deps and fetch source deps that are missing for `project`.
+///
+/// Returns the full resolution plan. Unresolvable deps are an error. Deps
+/// that are already satisfied are skipped, so a second build does no
+/// installer or git work.
+fn ensure_deps(project: &Project, install: &InstallArgs) -> Result<ResolutionPlan> {
     let (dep_names, _members) = project
         .external_deps()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if dep_names.is_empty() {
-        return Ok(());
+        return Ok(ResolutionPlan::default());
     }
 
-    let resolver = Resolver::new(project.config.resolve.clone(), &project.root)?;
+    let resolver = Resolver::new(project.config.resolve.clone(), &project.root)
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
+        .offline(install.offline);
     let plan = resolver
         .plan(&dep_names, false, false)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
-    if plan.unresolved.is_empty() {
-        return Ok(());
+    if !plan.unresolved.is_empty() {
+        for name in &plan.unresolved {
+            eprintln!("unresolved: {name}");
+        }
+        return Err(resolver_error(
+            ResolverError::Unresolved(plan.unresolved.clone()),
+            install,
+        ));
     }
 
-    for name in &plan.unresolved {
-        eprintln!("unresolved: {name}");
+    let missing = resolver.missing(&plan);
+    if !missing.resolved.is_empty() {
+        for dep in &missing.resolved {
+            eprintln!("missing {}: {}", dep.name, format_method(&dep.method));
+        }
+        resolver
+            .execute(&missing, &install.execute_options(false))
+            .map_err(|e| resolver_error(e, install))?;
     }
-    color_eyre::eyre::bail!(
-        "{} dependency(ies) cannot be resolved. Fix them before building.\n\
-         hint: rosup resolve --dry-run    # see the full resolution plan\n\
-         hint: rosup exclude --pkg <name> # exclude the package that needs them\n\
-         hint: add to [resolve] ignore-deps in rosup.toml to suppress",
-        plan.unresolved.len()
-    );
+
+    Ok(plan)
 }
 
 fn format_method(method: &rosup_core::resolver::ResolutionMethod) -> String {

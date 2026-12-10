@@ -14,24 +14,43 @@ Work items are ordered so each one ships independently.
 
 ---
 
-## 14.1 Auto-install in `build` and `test`
+## 14.1 Auto-install in `build` and `test` — DONE
 
 **Files:** `crates/rosup-core/src/resolver/mod.rs`,
-`crates/rosup-core/src/resolver/rosdep.rs`, `crates/rosup-cli/src/main.rs`
+`crates/rosup-core/src/resolver/rosdep.rs`,
+`crates/rosup-core/src/resolver/rosdistro.rs`,
+`crates/rosup-core/src/builder.rs`, `crates/rosup-cli/src/main.rs`,
+`crates/shims/` (`sudo`, `dpkg-query`),
+`crates/rosup-tests/tests/auto_install.rs`
 
-- [ ] `Resolver::satisfy(&plan)` — per dep: satisfied / missing.
-  Binary: `dpkg-query -W -f='${Status}'` per package. Source: worktree present.
-- [ ] `cmd_build` / `cmd_test`: replace `check_deps_resolved` with
-  plan → satisfy → execute missing (install binaries, fetch sources).
-- [ ] Prompt once for binary installs on a TTY; `--yes` skips; no TTY without
-  `--yes` → error listing the `apt-get` command.
-- [ ] `--no-install` and `--offline` flags on `build`, `test`, `resolve`.
-- [ ] Fix `build_dep_layer` skip logic: build missing deps even when
-  `.rosup/install` is non-empty (superseded by 14.7, but needed until then).
-- [ ] Integration tests with the rosdep/git shims: fresh project builds with
-  no prior `resolve`; second build runs no installer.
-- [ ] Idempotent resolution: repeated `rosup resolve` performs no clone,
+- [x] `Resolver::missing(&plan)` — the unsatisfied subset of a plan.
+  Binary: every system package installed (`dpkg-query -W -f='${Status}'` for
+  apt, `python3 -m pip show` for pip; unknown installers count as missing).
+  Source: worktree present; sparse checkouts must contain the package dir;
+  overrides pinned to `rev` must be at that commit.
+- [x] `Resolver::execute(&plan, &ExecuteOptions)` public; binary packages
+  come from the plan (no second `rosdep resolve` per key); one installer
+  call per installer, packages deduplicated.
+- [x] `cmd_build` / `cmd_test`: `check_deps_resolved` replaced by
+  `ensure_deps` — plan → missing → execute.
+- [x] Installing needs a TTY or `--yes`; otherwise the error lists the
+  `sudo apt-get install ...` command and suggests `--yes`.
+- [x] `--yes`, `--no-install`, `--offline` on `build`, `test`, `resolve`.
+  `--offline` uses the cached rosdistro index even when stale
+  (`DistroCache::load_with`), and refuses clones/fetches/installs.
+- [x] `build_dep_layer` builds when any needed source dep is missing from
+  `.rosup/install` (was: skipped whenever the install dir was non-empty).
+- [x] Integration tests with `sudo` / `dpkg-query` shims: fresh project builds
+  with no prior `resolve`; installed packages are skipped; second build does
+  no git work; `--no-install`, `--offline`, installer failure, no-TTY refusal.
+- [x] Idempotent resolution: repeated `rosup resolve` performs no clone,
   fetch, or install when everything is satisfied (carried over from Phase 3).
+  `rosup resolve --refresh` re-fetches existing source checkouts.
+
+**Not changed:** existing source checkouts are not updated to a moved branch
+head during `build` (like Cargo with git deps); `rosup resolve --refresh`
+does that. Phase 14.2 (release tags) and Phase 15 (lockfile) make the pinned
+ref explicit.
 
 ## 14.2 Release tags and index location
 
@@ -152,5 +171,5 @@ external deps keep building into `<project>/.rosup/install`.
 
 ---
 
-Run `just ci` (after `cargo build -p rosup-cli`) before marking any item
+Run `just ci` (after `cargo build -p rosup -p shims`) before marking any item
 complete.

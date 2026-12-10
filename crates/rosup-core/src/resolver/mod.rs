@@ -82,7 +82,7 @@ impl std::fmt::Display for ResolutionMethod {
 }
 
 /// A resolved (or unresolvable) dependency.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ResolvedDep {
     pub name: String,
     pub method: ResolutionMethod,
@@ -99,6 +99,41 @@ impl ResolutionPlan {
     pub fn is_ok(&self) -> bool {
         self.unresolved.is_empty()
     }
+
+    /// Names of deps that are built from source in the dep layer
+    /// (rosdistro source, `.repos` source, or override).
+    pub fn source_dep_names(&self) -> Vec<String> {
+        self.resolved
+            .iter()
+            .filter(|d| d.method.is_source())
+            .map(|d| d.name.clone())
+            .collect()
+    }
+}
+
+impl ResolutionMethod {
+    /// Whether this dep is fetched as source and built in the dep layer.
+    pub fn is_source(&self) -> bool {
+        matches!(
+            self,
+            ResolutionMethod::Source { .. }
+                | ResolutionMethod::ReposSource { .. }
+                | ResolutionMethod::Override { .. }
+        )
+    }
+}
+
+/// How [`Resolver::execute`] may act on missing dependencies.
+#[derive(Debug, Clone, Default)]
+pub struct ExecuteOptions {
+    /// Pass `-y` to the system installer instead of letting it prompt.
+    pub yes: bool,
+    /// Use `--depth=1` for initial bare clones (CI optimisation).
+    pub shallow: bool,
+    /// Never run a system installer; missing binary deps are an error.
+    pub no_install: bool,
+    /// Never touch the network: no clone, no fetch, no install.
+    pub offline: bool,
 }
 
 #[derive(Debug, Error)]
@@ -121,6 +156,10 @@ pub enum ResolverError {
     Unresolved(Vec<String>),
     #[error("no ROS distro configured — add ros-distro to [resolve] in rosup.toml")]
     NoDistro,
+    #[error("{} system package(s) must be installed:\n{}", .count, .commands.join("\n"))]
+    InstallRequired { count: usize, commands: Vec<String> },
+    #[error("--offline: source dependencies are not fetched yet: {}", .0.join(", "))]
+    OfflineFetchRequired(Vec<String>),
 }
 
 // ── Resolver ──────────────────────────────────────────────────────────────────
@@ -131,6 +170,7 @@ pub struct Resolver {
     global: GlobalStore,
     project: ProjectStore,
     project_root: std::path::PathBuf,
+    offline: bool,
 }
 
 impl Resolver {
@@ -154,7 +194,23 @@ impl Resolver {
             global,
             project,
             project_root: project_root.to_owned(),
+            offline: false,
         })
+    }
+
+    /// Never fetch the rosdistro cache from the network; use what is on disk.
+    pub fn offline(mut self, offline: bool) -> Self {
+        self.offline = offline;
+        self
+    }
+
+    fn load_cache(&self, force_refresh: bool) -> Result<DistroCache, ResolverError> {
+        Ok(DistroCache::load_with(
+            &self.global.cache,
+            &self.distro,
+            force_refresh,
+            self.offline,
+        )?)
     }
 
     /// Load sources from [[resolve.sources]] and build a package → entry index.
@@ -252,7 +308,7 @@ impl Resolver {
         source_only: bool,
         force_refresh: bool,
     ) -> Result<ResolutionPlan, ResolverError> {
-        let cache = DistroCache::load(&self.global.cache, &self.distro, force_refresh)?;
+        let cache = self.load_cache(force_refresh)?;
         let repos_index = self.load_repos_index(&cache)?;
         let mut plan = ResolutionPlan::default();
 
@@ -283,7 +339,7 @@ impl Resolver {
         source_only: bool,
         force_refresh: bool,
     ) -> Result<ResolutionPlan, ResolverError> {
-        let cache = DistroCache::load(&self.global.cache, &self.distro, force_refresh)?;
+        let cache = self.load_cache(force_refresh)?;
         let repos_index = self.load_repos_index(&cache)?;
         let mut plan = ResolutionPlan::default();
 
@@ -300,20 +356,18 @@ impl Resolver {
         Ok(plan)
     }
 
-    /// Resolve and install all deps. Returns error if any dep is unresolvable.
+    /// Plan, then install and fetch whatever is missing on this machine.
     ///
-    /// `yes`: pass `--default-yes` to rosdep (non-interactive). When false,
-    /// rosdep prompts interactively for confirmation.
-    ///
-    /// `shallow`: use `--depth=1` for initial bare clones (CI optimisation).
+    /// Returns the full plan. Errors if any dep is unresolvable. Deps that
+    /// are already satisfied (see [`Resolver::missing`]) are left alone, so
+    /// repeated calls do no work. With `force_refresh`, existing source
+    /// checkouts are fetched and reset as well.
     pub fn resolve(
         &self,
         deps: &[String],
-        dry_run: bool,
         source_only: bool,
         force_refresh: bool,
-        yes: bool,
-        shallow: bool,
+        opts: &ExecuteOptions,
     ) -> Result<ResolutionPlan, ResolverError> {
         let plan = self.plan(deps, source_only, force_refresh)?;
 
@@ -321,12 +375,75 @@ impl Resolver {
             return Err(ResolverError::Unresolved(plan.unresolved.clone()));
         }
 
-        if dry_run {
-            return Ok(plan);
+        let mut todo = self.missing(&plan);
+        if force_refresh {
+            // Re-pull every source dep, not only the missing ones.
+            for dep in &plan.resolved {
+                if dep.method.is_source() && !todo.resolved.iter().any(|d| d.name == dep.name) {
+                    todo.resolved.push(dep.clone());
+                }
+            }
         }
-
-        self.execute(&plan, yes, shallow)?;
+        self.execute(&todo, opts)?;
         Ok(plan)
+    }
+
+    /// The part of `plan` that is not yet satisfied on this machine.
+    ///
+    /// - Ament and workspace deps are always satisfied.
+    /// - Binary deps are satisfied when every system package is installed.
+    ///   Packages whose state cannot be queried count as missing.
+    /// - Source deps are satisfied when their worktree exists (and, for
+    ///   sparse multi-package checkouts, contains the package directory; for
+    ///   overrides pinned to a `rev`, is at that commit). Branch heads are
+    ///   not re-fetched — use `rosup resolve --refresh` for that.
+    pub fn missing(&self, plan: &ResolutionPlan) -> ResolutionPlan {
+        let resolved = plan
+            .resolved
+            .iter()
+            .filter(|dep| !self.is_satisfied(dep))
+            .cloned()
+            .collect();
+        ResolutionPlan {
+            resolved,
+            unresolved: plan.unresolved.clone(),
+        }
+    }
+
+    fn is_satisfied(&self, dep: &ResolvedDep) -> bool {
+        match &dep.method {
+            ResolutionMethod::WorkspaceMember | ResolutionMethod::Ament => true,
+            ResolutionMethod::Binary {
+                installer,
+                packages,
+            } => packages
+                .iter()
+                .all(|pkg| rosdep::is_system_package_installed(installer, pkg).unwrap_or(false)),
+            ResolutionMethod::Source { repo, .. } => {
+                let worktree = self.project.worktree(repo);
+                if !worktree.exists() {
+                    return false;
+                }
+                // Multi-package repo with sparse checkout: the package's
+                // directory must have been materialised.
+                *repo == dep.name
+                    || !sparse::is_sparse(&worktree)
+                    || worktree.join(&dep.name).exists()
+            }
+            ResolutionMethod::ReposSource { .. } => self.project.worktree(&dep.name).exists(),
+            ResolutionMethod::Override { rev, .. } => {
+                let worktree = self.project.worktree(&dep.name);
+                if !worktree.exists() {
+                    return false;
+                }
+                match rev {
+                    Some(rev) => {
+                        git_head(&worktree).is_some_and(|head| head.starts_with(rev.as_str()))
+                    }
+                    None => true,
+                }
+            }
+        }
     }
 
     fn resolve_one(
@@ -406,13 +523,16 @@ impl Resolver {
         None
     }
 
-    fn execute(
+    /// Install binary deps and fetch source deps listed in `plan`.
+    ///
+    /// Callers normally pass the output of [`Resolver::missing`]. Binary
+    /// packages come straight from the plan — rosdep is not queried again.
+    pub fn execute(
         &self,
         plan: &ResolutionPlan,
-        yes: bool,
-        shallow: bool,
+        opts: &ExecuteOptions,
     ) -> Result<(), ResolverError> {
-        let mut binary_keys: Vec<&str> = Vec::new();
+        let mut binary: Vec<(&str, &str, &[String])> = Vec::new();
 
         // Collect source repos, grouping by repo name.
         // Multiple packages from the same repo (e.g. sensor_msgs + std_msgs from
@@ -427,8 +547,11 @@ impl Resolver {
                 ResolutionMethod::Ament => {
                     debug!("{}: already installed, skipping", dep.name);
                 }
-                ResolutionMethod::Binary { .. } => {
-                    binary_keys.push(&dep.name);
+                ResolutionMethod::Binary {
+                    installer,
+                    packages,
+                } => {
+                    binary.push((&dep.name, installer, packages));
                 }
                 ResolutionMethod::ReposSource {
                     source_name: _,
@@ -475,9 +598,23 @@ impl Resolver {
             }
         }
 
+        // Refuse before doing anything when the options forbid the work.
+        if !binary.is_empty() && (opts.no_install || opts.offline) {
+            return Err(install_required(&binary));
+        }
+        if !source_repos.is_empty() && opts.offline {
+            let mut names: Vec<String> = source_repos.keys().cloned().collect();
+            names.sort();
+            return Err(ResolverError::OfflineFetchRequired(names));
+        }
+
         if !source_repos.is_empty() {
             // Create project dirs only when we actually need them.
             self.project.ensure()?;
+
+            // Deterministic order for logs and tests.
+            let mut source_repos: Vec<(String, SourceRepo)> = source_repos.into_iter().collect();
+            source_repos.sort_by(|a, b| a.0.cmp(&b.0));
 
             for (repo_name, repo) in &source_repos {
                 info!("pulling {repo_name} from {} @ {}", repo.url, repo.branch);
@@ -489,20 +626,14 @@ impl Resolver {
                     &repo.branch,
                     repo.rev.as_deref(),
                     &repo.sparse_paths,
-                    shallow,
+                    opts.shallow,
                 )?;
             }
         }
 
-        // Install all binary deps: resolve each key to system packages,
-        // then call the installer directly for better control and error messages.
-        if !binary_keys.is_empty() {
-            let resolved = rosdep::resolve_all(&binary_keys, &self.distro)?;
-
-            for (key, msg) in &resolved.failures {
-                warn!("rosdep resolve failed for {key}: {msg}");
-            }
-
+        // Install all binary deps with one installer call per installer.
+        if !binary.is_empty() {
+            let resolved = group_binary(&binary);
             for (installer, packages) in &resolved.by_installer {
                 for pkg in packages {
                     info!(
@@ -511,8 +642,7 @@ impl Resolver {
                     );
                 }
             }
-
-            rosdep::install_direct(&resolved, false, yes)?;
+            rosdep::install_direct(&resolved, false, opts.yes)?;
         }
 
         Ok(())
@@ -631,6 +761,58 @@ fn git(cwd: &Path, args: &[&str]) -> Result<(), ResolverError> {
         });
     }
     Ok(())
+}
+
+/// `git rev-parse HEAD` in `worktree`, or `None` if it fails.
+fn git_head(worktree: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(worktree)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Group binary deps by installer, deduplicating system packages.
+fn group_binary(binary: &[(&str, &str, &[String])]) -> rosdep::ResolveAllResult {
+    let mut by_installer: HashMap<String, Vec<rosdep::InstalledPackage>> = HashMap::new();
+    for (key, installer, packages) in binary {
+        let entry = by_installer.entry((*installer).to_owned()).or_default();
+        for pkg in *packages {
+            if !entry.iter().any(|p| &p.system_package == pkg) {
+                entry.push(rosdep::InstalledPackage {
+                    rosdep_key: (*key).to_owned(),
+                    system_package: pkg.clone(),
+                });
+            }
+        }
+    }
+    rosdep::ResolveAllResult {
+        by_installer,
+        failures: Vec::new(),
+    }
+}
+
+/// Error listing the commands that would install `binary`.
+fn install_required(binary: &[(&str, &str, &[String])]) -> ResolverError {
+    let grouped = group_binary(binary);
+    let mut installers: Vec<&String> = grouped.by_installer.keys().collect();
+    installers.sort();
+    let mut count = 0;
+    let commands = installers
+        .into_iter()
+        .map(|installer| {
+            let pkgs: Vec<&str> = grouped.by_installer[installer]
+                .iter()
+                .map(|p| p.system_package.as_str())
+                .collect();
+            count += pkgs.len();
+            format!("  {}", rosdep::install_command_hint(installer, &pkgs))
+        })
+        .collect();
+    ResolverError::InstallRequired { count, commands }
 }
 
 fn override_method(ov: &DepOverride) -> ResolutionMethod {

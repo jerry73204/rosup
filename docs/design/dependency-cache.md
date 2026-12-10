@@ -37,38 +37,39 @@ Related: `docs/design/build-environment.md`, `docs/design/build-profiles.md`,
 
 | Aspect | Today | Problem |
 |---|---|---|
-| Auto install | `cmd_build` calls `check_deps_resolved`, which only fails on *unresolvable* deps | Binary deps not installed and source deps not cloned unless the user runs `rosup resolve` first |
+| Auto install | ~~`cmd_build` calls `check_deps_resolved`, which only fails on *unresolvable* deps~~ | Fixed in Phase 14.1 |
 | Source version | `rosdistro.rs` uses `source.version` (dev branch, e.g. `humble`) | Builds unreleased code that drifts daily and differs from the apt binary |
 | Version constraints | `version_gte`/`version_lt`/... parsed in `package_xml.rs` | Never checked |
 | Source location | Bare clone in `~/.rosup/src/<repo>.git`, worktree in `<project>/.rosup/src/<repo>` | External sources live inside the user project |
 | Dep artifacts | `<project>/.rosup/build`, `<project>/.rosup/install` | Rebuilt per project; one merged prefix |
-| Dep layer rebuild | `build_dep_layer` skips if `.rosup/install` is non-empty | Newly added source deps are not built without `--rebuild-deps` |
+| Dep layer rebuild | ~~`build_dep_layer` skips if `.rosup/install` is non-empty~~ | Fixed in Phase 14.1 |
 | Index location | Hard-coded rosdistro cache URL | No private registry support |
 
 ---
 
 ## Resolution ladder
 
-Unchanged in order; refined in what each step checks.
+Unchanged in order (as implemented in `Resolver::resolve_one`); refined in
+what each step checks.
 
 ```
 1. Workspace member           colcon/native builder builds it
 2. [resolve.overrides]        git url + branch/tag/rev
-3. Ament-installed            present on AMENT_PREFIX_PATH (incl. base distro)
-4. rosdep binary              rosdep resolve → apt/pip package
-5. [[resolve.sources]]        .repos / git sources
+3. [[resolve.sources]]        .repos / git sources (like Cargo [patch])
+4. Ament-installed            present on AMENT_PREFIX_PATH (incl. base distro)
+5. rosdep binary              rosdep resolve → apt/pip package
 6. rosdistro release          release repo @ release tag      ← changed
 7. Unresolved                 error
 ```
 
-`source-preference = "source"` skips step 4. A new value `"dev"` makes step 6
+`source-preference = "source"` skips step 5. A new value `"dev"` makes step 6
 use `source.url` @ `source.version` (today's behaviour) instead of the release
 tag.
 
 ### Plan vs. satisfied
 
-The resolver's `plan()` classifies deps. A new `satisfy()` step reports, for
-each planned dep, whether it is already **satisfied** on this machine:
+The resolver's `plan()` classifies deps. `missing()` (implemented in Phase
+14.1) reports which planned deps are not yet **satisfied** on this machine:
 
 | Method | Satisfied when |
 |---|---|
@@ -76,7 +77,7 @@ each planned dep, whether it is already **satisfied** on this machine:
 | Binary | every system package is installed (`dpkg-query -W` for apt; `pip show` for pip) |
 | Source / override / repos source | the cache holds a built install prefix for the exact (repo, ref, build hash) — see "Artifact cache" |
 
-`rosup build` and `rosup test` run `plan()` → `satisfy()` and then execute only
+`rosup build` and `rosup test` run `plan()` → `missing()` and then execute only
 the unsatisfied part. When nothing is missing, no network access and no
 subprocess other than the cheap installed checks occur.
 
@@ -274,7 +275,7 @@ everything. `rosup cache list` shows size per distro/package.
 1. Load project, profile (build-profiles.md), environment (build-environment.md)
 2. plan()        classify external deps (ladder above)
 3. check         version constraints, unresolved → error
-4. satisfy()     find missing binary packages and missing cache prefixes
+4. missing()     find missing binary packages and missing cache prefixes
 5. install       binary packages (prompt / --yes / --no-install)
 6. fetch         bare clones + checkouts for missing source deps
 7. build deps    topological order; each missing prefix built into the cache

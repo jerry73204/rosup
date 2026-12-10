@@ -139,8 +139,8 @@ rosup clone nav2_core --distro humble --destination src/
 
 ### `rosup build`
 
-Build packages. Resolves dependencies first, builds the dep layer if needed,
-then delegates to `colcon build`.
+Build packages. Installs missing binary deps and fetches missing source deps,
+builds the dep layer if needed, then delegates to `colcon build`.
 
 ```
 rosup build [options]
@@ -151,17 +151,25 @@ rosup build [options]
 | `-p, --packages`  | Build only the specified packages                    |
 | `--deps`          | Also build dependencies of selected packages         |
 | `--cmake-args`    | Additional CMake arguments (appended to rosup.toml)    |
-| `--no-resolve`    | Skip dependency resolution and dep layer build       |
+| `--no-resolve`    | Skip dependency resolution (no install, no fetch); already-fetched source deps are still built |
 | `--rebuild-deps`  | Force rebuild of the dep layer from source           |
+| `-y, --yes`       | Install system packages without prompting            |
+| `--no-install`    | Never run a system installer; fail if packages are missing |
+| `--offline`       | No network: no index refresh, no fetch, no install   |
 | `--release`       | Shorthand for `-DCMAKE_BUILD_TYPE=Release`           |
 | `--debug`         | Shorthand for `-DCMAKE_BUILD_TYPE=Debug`             |
 
 **Build order:**
 
 1. Warn if base ROS environment (`AMENT_PREFIX_PATH`) is not set.
-2. Resolve dependencies (ament check → rosdep install → source clone).
-3. Build dep layer: colcon builds source-pulled packages into `.rosup/install/`.
-4. Build user workspace: colcon builds project packages with `.rosup/install/`
+2. Plan dependencies; unresolvable deps are an error.
+3. Install/fetch only what is missing on this machine: binary packages not
+   yet installed (checked with `dpkg-query`), source deps without a
+   checkout. A second build does no installer or git work. Installing system
+   packages prompts on a TTY; without a TTY it requires `--yes`.
+4. Build dep layer: colcon builds source-pulled packages into `.rosup/install/`
+   (skipped when every needed source dep is already installed there).
+5. Build user workspace: colcon builds project packages with `.rosup/install/`
    on `AMENT_PREFIX_PATH`.
 
 **Examples:**
@@ -178,7 +186,8 @@ rosup build --rebuild-deps
 
 ### `rosup test`
 
-Run tests. Resolves dependencies first, then delegates to `colcon test`.
+Run tests. Installs/fetches missing dependencies first (same as `rosup build`),
+then delegates to `colcon test`.
 
 ```
 rosup test [options]
@@ -189,6 +198,9 @@ rosup test [options]
 | `-p, --packages`      | Test only the specified packages           |
 | `--retest-until-pass` | Retry failed tests up to N times           |
 | `--no-resolve`        | Skip dependency resolution                 |
+| `-y, --yes`           | Install system packages without prompting  |
+| `--no-install`        | Never run a system installer               |
+| `--offline`           | No network: no fetch, no install           |
 
 **Examples:**
 
@@ -453,9 +465,14 @@ rosup launch my_robot_bringup robot.launch.py -- use_sim_time:=true
 
 ### `rosup resolve`
 
-Install missing external dependencies. This is the only command that may
-invoke `sudo` (via `rosdep install`). Build and test commands **do not**
-auto-resolve — they check and hint instead.
+Install missing external dependencies without building. Useful for warming a
+CI image or checking the plan. `rosup build` and `rosup test` run the same
+step automatically.
+
+Only missing deps are acted on: installed system packages and existing source
+checkouts are skipped, so repeated runs are no-ops. System packages are
+installed by calling the installer directly (`sudo apt-get install`,
+`pip install`) with the package names from `rosdep resolve`.
 
 ```
 rosup resolve [options]
@@ -464,26 +481,29 @@ rosup resolve [options]
 | Option          | Description                                      |
 |-----------------|--------------------------------------------------|
 | `--dry-run`     | Show the resolution plan without installing       |
-| `-y, --yes`     | Assume yes to all prompts (non-interactive)       |
+| `-y, --yes`     | Install system packages without prompting (required without a TTY) |
+| `--no-install`  | Never run a system installer                      |
+| `--offline`     | No network: use the cached index, no fetch/install |
 | `--source-only` | Force source pull for all deps (skip rosdep)      |
-| `--refresh`     | Force re-download of the rosdistro cache          |
+| `--refresh`     | Re-download the rosdistro cache and re-fetch existing source checkouts |
+| `--shallow`     | Shallow (`--depth=1`) bare clones                 |
 
 **Workflow:**
 
 ```bash
 rosup resolve --dry-run    # preview what will be installed
-rosup resolve              # interactive: rosdep may prompt for sudo
+rosup resolve              # interactive: apt prompts, sudo may ask for a password
 rosup resolve -y           # non-interactive: no prompts (CI, scripts)
+rosup resolve --refresh    # update rosdistro index and source checkouts
 ```
 
-**Note:** `rosup build` and `rosup test` check that deps are satisfied but
-do not install them. If deps are missing, they print:
+Without a TTY and without `--yes`, or with `--no-install`, missing system
+packages are an error that lists the commands to run:
 
 ```
-error: 12 dependencies are not installed. Run `rosup resolve` first.
-hint: rosup resolve --dry-run    # preview what will be installed
-hint: rosup resolve              # install missing deps
-hint: rosup resolve -y           # non-interactive (no prompts)
+error: 2 system package(s) must be installed:
+  sudo apt-get install libeigen3-dev libpcl-dev
+hint: rerun with --yes to install them (no TTY to prompt on), or run the command(s) above
 ```
 
 ---

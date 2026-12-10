@@ -79,5 +79,5 @@ ros_buildfarm.
 
 ---
 
-Run `just ci` (after `cargo build -p rosup-cli`) before marking any item
+Run `just ci` (after `cargo build -p rosup -p shims`) before marking any item
 complete.

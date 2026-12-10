@@ -110,6 +110,20 @@ impl TestEnv {
             .collect()
     }
 
+    pub fn sudo_calls(&self) -> Vec<ShimInvocation> {
+        self.log()
+            .into_iter()
+            .filter(|i| i.tool == "sudo")
+            .collect()
+    }
+
+    pub fn dpkg_query_calls(&self) -> Vec<ShimInvocation> {
+        self.log()
+            .into_iter()
+            .filter(|i| i.tool == "dpkg-query")
+            .collect()
+    }
+
     pub fn ros2_calls(&self) -> Vec<ShimInvocation> {
         self.log()
             .into_iter()

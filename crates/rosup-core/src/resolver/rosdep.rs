@@ -249,6 +249,46 @@ fn install_pip(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), Rosdep
     Ok(())
 }
 
+/// Check whether a system package is already installed.
+///
+/// Returns `None` when the installer is unknown or its query tool is not
+/// available; the caller then treats the package as missing and lets the
+/// installer decide.
+pub fn is_system_package_installed(installer: &str, package: &str) -> Option<bool> {
+    let output = match installer {
+        "apt" => Command::new("dpkg-query")
+            .args(["-W", "-f=${Status}", package])
+            .output(),
+        "pip" => Command::new("python3")
+            .args(["-m", "pip", "show", "-q", package])
+            .output(),
+        _ => return None,
+    };
+    let output = output.ok()?;
+    if installer == "apt" {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Some(output.status.success() && is_dpkg_installed_status(&stdout))
+    } else {
+        Some(output.status.success())
+    }
+}
+
+/// `dpkg-query -f='${Status}'` prints e.g. `install ok installed`; a removed
+/// package with leftover config prints `deinstall ok config-files`.
+fn is_dpkg_installed_status(status: &str) -> bool {
+    status.trim().ends_with(" installed")
+}
+
+/// The command a user would run to install `packages` by hand.
+pub fn install_command_hint(installer: &str, packages: &[&str]) -> String {
+    let joined = packages.join(" ");
+    match installer {
+        "apt" => format!("sudo apt-get install {joined}"),
+        "pip" => format!("pip install {joined}"),
+        other => format!("{other} install {joined}"),
+    }
+}
+
 fn rosdep_cmd() -> Command {
     Command::new("rosdep")
 }
@@ -285,6 +325,24 @@ mod tests {
         let r = parse_resolve_output(out).unwrap();
         assert_eq!(r.installer, "apt");
         assert_eq!(r.packages, vec!["ros-humble-rclcpp"]);
+    }
+
+    #[test]
+    fn dpkg_status_installed() {
+        assert!(is_dpkg_installed_status("install ok installed"));
+        assert!(is_dpkg_installed_status("hold ok installed\n"));
+        assert!(!is_dpkg_installed_status("deinstall ok config-files"));
+        assert!(!is_dpkg_installed_status("install ok half-installed"));
+        assert!(!is_dpkg_installed_status(""));
+    }
+
+    #[test]
+    fn install_hint_per_installer() {
+        assert_eq!(
+            install_command_hint("apt", &["libeigen3-dev", "libpcl-dev"]),
+            "sudo apt-get install libeigen3-dev libpcl-dev"
+        );
+        assert_eq!(install_command_hint("pip", &["empy"]), "pip install empy");
     }
 
     #[test]

@@ -20,5 +20,13 @@ path = "src/bin/fake-rosdep.rs"
 name = "ros2"
 path = "src/bin/fake-ros2.rs"
 
+[[bin]]
+name = "sudo"
+path = "src/bin/fake-sudo.rs"
+
+[[bin]]
+name = "dpkg-query"
+path = "src/bin/fake-dpkg-query.rs"
+
 [dependencies]
 serde_json.workspace = true
