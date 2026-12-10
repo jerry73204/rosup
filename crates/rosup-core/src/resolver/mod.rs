@@ -104,6 +104,10 @@ impl std::fmt::Display for ResolutionMethod {
 pub struct ResolvedDep {
     pub name: String,
     pub method: ResolutionMethod,
+    /// Version known when planning: installed ament version, rosdistro
+    /// release version (release and ROS binary packages). Source checkouts
+    /// are only known after fetching — see [`Resolver::provided_version`].
+    pub version: Option<String>,
 }
 
 /// The full resolution plan for a set of dependencies.
@@ -338,11 +342,13 @@ impl Resolver {
                 plan.resolved.push(ResolvedDep {
                     name: dep.clone(),
                     method: ResolutionMethod::WorkspaceMember,
+                    version: None,
                 });
             } else {
                 match self.resolve_one(dep, &cache, &repos_index, source_only) {
                     Some(method) => plan.resolved.push(ResolvedDep {
                         name: dep.clone(),
+                        version: planned_version(dep, &method, &cache),
                         method,
                     }),
                     None => plan.unresolved.push(dep.clone()),
@@ -368,6 +374,7 @@ impl Resolver {
             match self.resolve_one(dep, &cache, &repos_index, source_only) {
                 Some(method) => plan.resolved.push(ResolvedDep {
                     name: dep.clone(),
+                    version: planned_version(dep, &method, &cache),
                     method,
                 }),
                 None => plan.unresolved.push(dep.clone()),
@@ -474,6 +481,29 @@ impl Resolver {
                 }
             }
         }
+    }
+
+    /// The version `dep` provides on this machine: read from the checked-out
+    /// `package.xml` for source deps (after [`Resolver::execute`]), else the
+    /// plan-time version. Binary deps prefer the installed ament version.
+    pub fn provided_version(&self, dep: &ResolvedDep) -> Option<String> {
+        match &dep.method {
+            ResolutionMethod::Source { repo, .. } => self.checkout_version(repo, &dep.name),
+            ResolutionMethod::Release { .. }
+            | ResolutionMethod::ReposSource { .. }
+            | ResolutionMethod::Override { .. } => self
+                .checkout_version(&dep.name, &dep.name)
+                .or_else(|| dep.version.clone()),
+            ResolutionMethod::Binary { .. } => {
+                ament::installed_version(&dep.name).or_else(|| dep.version.clone())
+            }
+            _ => dep.version.clone(),
+        }
+    }
+
+    fn checkout_version(&self, worktree_name: &str, pkg: &str) -> Option<String> {
+        let xml = find_package_xml(&self.project.worktree(worktree_name), pkg)?;
+        crate::package_xml::parse_file(&xml).ok().map(|m| m.version)
     }
 
     /// A worktree without a recorded ref (made by an older rosup) is
@@ -761,6 +791,44 @@ struct SourceRepo {
     /// Bare clone name when it differs from the worktree name (release
     /// repositories: `<repo>-release`).
     bare_name: Option<String>,
+}
+
+/// The version of `dep` known at plan time.
+fn planned_version(dep: &str, method: &ResolutionMethod, cache: &DistroCache) -> Option<String> {
+    match method {
+        ResolutionMethod::Ament => ament::installed_version(dep),
+        ResolutionMethod::Release { version, .. } => Some(version.clone()),
+        // A ROS package installed from apt carries its rosdistro release
+        // version; system libraries (not in rosdistro) have none.
+        ResolutionMethod::Binary { .. } => cache
+            .lookup(dep)
+            .and_then(|src| src.release.as_ref())
+            .map(|r| r.version.clone()),
+        _ => None,
+    }
+}
+
+/// `package.xml` of `pkg` inside a checkout: at the root, in `<pkg>/`, or
+/// anywhere below (colcon discovery rules).
+fn find_package_xml(worktree: &Path, pkg: &str) -> Option<std::path::PathBuf> {
+    let named = |xml: &Path| {
+        crate::package_xml::parse_file(xml)
+            .ok()
+            .is_some_and(|m| m.name == pkg)
+    };
+    for candidate in [
+        worktree.join("package.xml"),
+        worktree.join(pkg).join("package.xml"),
+    ] {
+        if candidate.exists() && named(&candidate) {
+            return Some(candidate);
+        }
+    }
+    crate::init::colcon_scan(worktree, &[])
+        .ok()?
+        .into_iter()
+        .map(|rel| worktree.join(rel).join("package.xml"))
+        .find(|xml| named(xml))
 }
 
 /// Name of the `.rosup/src/` worktree a source dep is checked out into.

@@ -117,16 +117,23 @@ fixtures `rosdistro/private-index/`
 Not covered: repos that have a `release` but no `source` entry are still
 skipped by the cache parser.
 
-### 2.7 Version constraints (REP-140)
+### 2.7 Version constraints (REP-140) — DONE
 
-**Files:** `resolver/mod.rs`, new `version.rs`
+**Files:** new `version.rs`, `project.rs` (`version_constraints`),
+`resolver/{mod,ament}.rs` (`ResolvedDep::version`, `provided_version`),
+`main.rs`; tests `rosup-tests/tests/version_constraints.rs`
 
-- [ ] Dotted-integer parse/compare; strip the Debian `-N` increment.
-- [ ] Provided version per method: ament (`share/<pkg>/package.xml`),
-  rosdistro release version, checked-out `package.xml`.
-- [ ] Check every constrained edge: error in build/test, warning in
+- [x] Dotted-integer parse/compare (missing parts = 0); Debian `-N`
+  increment stripped.
+- [x] Provided version: workspace member `package.xml`; ament
+  (`share/<pkg>/package.xml`); rosdistro release version (release and ROS
+  binary packages); checked-out `package.xml` for source deps. Unknown
+  versions (e.g. system libraries) are not checked.
+- [x] Every constrained edge checked after install/fetch: error in
+  `build`/`test`/`resolve` (before colcon runs), warning in
   `resolve --dry-run`; `--ignore-version-constraints` downgrades to warning.
-- [ ] Fixtures: `package.xml` with `version_gte` / `version_lt`.
+- [x] Constraints between workspace members checked too.
+- [x] Fixtures `package_xml/constraint_*.xml`.
 
 ### 2.8 Shared source cache
 

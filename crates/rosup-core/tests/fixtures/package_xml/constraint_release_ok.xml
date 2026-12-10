@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>my_pkg</name>
+  <version>0.1.0</version>
+  <description>Constraints satisfied by the humble release versions</description>
+  <maintainer email="x@x.com">X</maintainer>
+  <license>Apache-2.0</license>
+  <depend version_gte="1.0.0" version_lt="2.0">solo_pkg</depend>
+  <depend version_gte="16.0">rclcpp_action</depend>
+</package>

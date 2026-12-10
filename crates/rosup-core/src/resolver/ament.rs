@@ -6,6 +6,29 @@ pub fn is_installed(pkg_name: &str) -> bool {
     is_installed_in(&prefix_path, pkg_name)
 }
 
+/// Version of `pkg_name` from the first prefix on `AMENT_PREFIX_PATH` that
+/// has it (`<prefix>/share/<pkg>/package.xml`).
+pub fn installed_version(pkg_name: &str) -> Option<String> {
+    let prefix_path = std::env::var("AMENT_PREFIX_PATH").unwrap_or_default();
+    installed_version_in(&prefix_path, pkg_name)
+}
+
+/// Inner function of [`installed_version`] for testability.
+pub fn installed_version_in(prefix_path: &str, pkg_name: &str) -> Option<String> {
+    prefix_path
+        .split(':')
+        .filter(|p| !p.is_empty())
+        .map(|prefix| {
+            Path::new(prefix)
+                .join("share")
+                .join(pkg_name)
+                .join("package.xml")
+        })
+        .find(|xml| xml.exists())
+        .and_then(|xml| crate::package_xml::parse_file(&xml).ok())
+        .map(|m| m.version)
+}
+
 /// Inner function that takes the prefix path string for testability.
 pub fn is_installed_in(prefix_path: &str, pkg_name: &str) -> bool {
     if prefix_path.is_empty() {
@@ -24,6 +47,25 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn installed_version_reads_share_package_xml() {
+        let empty = TempDir::new().unwrap();
+        let prefix = TempDir::new().unwrap();
+        let share = prefix.path().join("share/my_robot_nav");
+        fs::create_dir_all(&share).unwrap();
+        fs::copy(
+            crate::test_helpers::fixture_path("package_xml/basic.xml"),
+            share.join("package.xml"),
+        )
+        .unwrap();
+        let path = format!("{}:{}", empty.path().display(), prefix.path().display());
+        assert_eq!(
+            installed_version_in(&path, "my_robot_nav").as_deref(),
+            Some("0.1.0")
+        );
+        assert_eq!(installed_version_in(&path, "other"), None);
+    }
 
     fn make_ament_prefix(pkg_name: &str) -> TempDir {
         let tmp = TempDir::new().unwrap();

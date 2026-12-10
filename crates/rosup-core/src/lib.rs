@@ -11,6 +11,7 @@ pub mod package_xml;
 pub mod project;
 pub mod resolver;
 pub mod runner;
+pub mod version;
 
 #[cfg(test)]
 pub(crate) mod test_helpers {

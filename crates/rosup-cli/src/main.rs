@@ -112,7 +112,7 @@ enum Command {
         #[arg(long)]
         rebuild_deps: bool,
         #[command(flatten)]
-        install: InstallArgs,
+        install: ResolveArgs,
         /// Shorthand for -DCMAKE_BUILD_TYPE=Release
         #[arg(long)]
         release: bool,
@@ -132,7 +132,7 @@ enum Command {
         #[arg(long)]
         no_resolve: bool,
         #[command(flatten)]
-        install: InstallArgs,
+        install: ResolveArgs,
     },
     /// Add a dependency to package.xml
     Add {
@@ -234,7 +234,7 @@ enum Command {
         #[arg(long)]
         refresh: bool,
         #[command(flatten)]
-        install: InstallArgs,
+        install: ResolveArgs,
         /// Use shallow clones (--depth=1) for source deps — faster but
         /// cannot switch branches without re-fetching
         #[arg(long)]
@@ -268,9 +268,12 @@ enum Command {
     },
 }
 
-/// Flags controlling how missing dependencies are installed and fetched.
+/// Flags controlling dependency resolution: installing, fetching, checks.
 #[derive(clap::Args, Debug, Clone, Copy, Default)]
-struct InstallArgs {
+struct ResolveArgs {
+    /// Report REP-140 version constraint violations as warnings, not errors
+    #[arg(long)]
+    ignore_version_constraints: bool,
     /// Install system packages without prompting (required without a TTY)
     #[arg(short = 'y', long)]
     yes: bool,
@@ -282,7 +285,7 @@ struct InstallArgs {
     offline: bool,
 }
 
-impl InstallArgs {
+impl ResolveArgs {
     /// Without a TTY and without `--yes`, an installer prompt cannot be
     /// answered, so installing is refused up front with a clear error.
     fn can_prompt(&self) -> bool {
@@ -301,7 +304,7 @@ impl InstallArgs {
 }
 
 /// Add a hint to resolver errors that the user can act on.
-fn resolver_error(err: ResolverError, install: &InstallArgs) -> color_eyre::eyre::Report {
+fn resolver_error(err: ResolverError, install: &ResolveArgs) -> color_eyre::eyre::Report {
     let hint = match &err {
         ResolverError::InstallRequired { .. } if install.offline || install.no_install => {
             "hint: run the command(s) above, or drop --no-install / --offline"
@@ -1348,7 +1351,7 @@ fn cmd_resolve(
     dry_run: bool,
     source_only: bool,
     refresh: bool,
-    install: InstallArgs,
+    install: ResolveArgs,
     shallow: bool,
 ) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
@@ -1357,14 +1360,15 @@ fn cmd_resolve(
     apply_overlays_from_cwd()?;
 
     // Try to load a project manifest; fall back to a bare package.xml.
-    let (dep_names, resolve_config, project_root) = match Project::load_from(&cwd) {
-        Ok(project) => {
+    let project = Project::load_from(&cwd).ok();
+    let (dep_names, resolve_config, project_root) = match &project {
+        Some(project) => {
             let (deps, _members) = project
                 .external_deps()
                 .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
             (deps, project.config.resolve.clone(), project.root.clone())
         }
-        Err(_) => {
+        None => {
             let pkg_xml = cwd.join("package.xml");
             if !pkg_xml.exists() {
                 color_eyre::eyre::bail!(
@@ -1400,6 +1404,11 @@ fn cmd_resolve(
         for dep in &plan.resolved {
             println!("would resolve {}: {}", dep.name, format_method(&dep.method));
         }
+        // Source checkouts may not exist yet: only known versions are
+        // checked, and violations are warnings in a dry run.
+        if let Some(project) = &project {
+            check_version_constraints(project, Some(&resolver), &plan, false)?;
+        }
 
         if !plan.unresolved.is_empty() {
             eprintln!();
@@ -1425,6 +1434,14 @@ fn cmd_resolve(
         for dep in &plan.resolved {
             println!("resolved {}: {}", dep.name, format_method(&dep.method));
         }
+        if let Some(project) = &project {
+            check_version_constraints(
+                project,
+                Some(&resolver),
+                &plan,
+                !install.ignore_version_constraints,
+            )?;
+        }
     }
 
     Ok(())
@@ -1439,7 +1456,7 @@ fn cmd_build(
     cmake_args: Vec<String>,
     no_resolve: bool,
     rebuild_deps: bool,
-    install: InstallArgs,
+    install: ResolveArgs,
     release: bool,
     debug: bool,
 ) -> Result<()> {
@@ -1519,7 +1536,7 @@ fn cmd_test(
     packages: Vec<String>,
     retest_until_pass: Option<usize>,
     no_resolve: bool,
-    install: InstallArgs,
+    install: ResolveArgs,
 ) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
@@ -1741,12 +1758,15 @@ fn cmd_clone(
 /// Returns the full resolution plan. Unresolvable deps are an error. Deps
 /// that are already satisfied are skipped, so a second build does no
 /// installer or git work.
-fn ensure_deps(project: &Project, install: &InstallArgs) -> Result<ResolutionPlan> {
+fn ensure_deps(project: &Project, install: &ResolveArgs) -> Result<ResolutionPlan> {
     let (dep_names, _members) = project
         .external_deps()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if dep_names.is_empty() {
-        return Ok(ResolutionPlan::default());
+        // Constraints between workspace members still apply.
+        let plan = ResolutionPlan::default();
+        check_version_constraints(project, None, &plan, !install.ignore_version_constraints)?;
+        return Ok(plan);
     }
 
     let resolver = Resolver::new(project.config.resolve.clone(), &project.root)
@@ -1781,7 +1801,56 @@ fn ensure_deps(project: &Project, install: &InstallArgs) -> Result<ResolutionPla
             .map_err(|e| resolver_error(e, install))?;
     }
 
+    check_version_constraints(
+        project,
+        Some(&resolver),
+        &plan,
+        !install.ignore_version_constraints,
+    )?;
     Ok(plan)
+}
+
+/// Check REP-140 version constraints of the project's packages against the
+/// versions the plan provides. Violations are errors when `fatal`, else
+/// warnings. Deps whose version is unknown are not checked.
+fn check_version_constraints(
+    project: &Project,
+    resolver: Option<&Resolver>,
+    plan: &ResolutionPlan,
+    fatal: bool,
+) -> Result<()> {
+    let (edges, member_versions) = project
+        .version_constraints()
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    if edges.is_empty() {
+        return Ok(());
+    }
+    let planned: HashMap<&str, &rosup_core::resolver::ResolvedDep> =
+        plan.resolved.iter().map(|d| (d.name.as_str(), d)).collect();
+    let violations = rosup_core::version::check(&edges, |dep| {
+        member_versions.get(dep).cloned().or_else(|| {
+            let d = planned.get(dep)?;
+            resolver?.provided_version(d)
+        })
+    });
+    if violations.is_empty() {
+        return Ok(());
+    }
+    if !fatal {
+        for v in &violations {
+            eprintln!("warning: {v}");
+        }
+        return Ok(());
+    }
+    let list: Vec<String> = violations.iter().map(|v| format!("  {v}")).collect();
+    let dep = &violations[0].dep;
+    color_eyre::eyre::bail!(
+        "{} version constraint(s) not satisfied:\n{}\n\
+         hint: pin a matching version with [resolve.overrides.{dep}] in rosup.toml\n\
+         hint: or pass --ignore-version-constraints to continue anyway",
+        violations.len(),
+        list.join("\n")
+    )
 }
 
 fn format_method(method: &rosup_core::resolver::ResolutionMethod) -> String {

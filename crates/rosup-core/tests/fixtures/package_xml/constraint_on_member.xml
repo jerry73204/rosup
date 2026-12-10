@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>pkg_b</name>
+  <version>0.1.0</version>
+  <description>Depends on a newer pkg_a than the workspace has</description>
+  <maintainer email="x@x.com">X</maintainer>
+  <license>Apache-2.0</license>
+  <depend version_gte="1.0.0">pkg_a</depend>
+</package>

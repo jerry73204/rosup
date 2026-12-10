@@ -126,16 +126,7 @@ impl Project {
     pub fn external_deps(
         &self,
     ) -> Result<(Vec<String>, std::collections::HashSet<String>), ProjectError> {
-        let manifests = if self.config.workspace.is_some() {
-            self.members()?
-        } else {
-            let pkg_xml = self.root.join("package.xml");
-            if pkg_xml.exists() {
-                vec![package_xml::parse_file(&pkg_xml)?]
-            } else {
-                vec![]
-            }
-        };
+        let manifests = self.manifests()?;
 
         let member_names: std::collections::HashSet<String> =
             manifests.iter().map(|m| m.name.clone()).collect();
@@ -158,6 +149,65 @@ impl Project {
             }
         }
         Ok((dep_names, member_names))
+    }
+
+    /// The project's own package manifests: workspace members, or the single
+    /// package.
+    pub fn manifests(&self) -> Result<Vec<PackageManifest>, ProjectError> {
+        if self.config.workspace.is_some() {
+            self.members()
+        } else {
+            let pkg_xml = self.root.join("package.xml");
+            if pkg_xml.exists() {
+                Ok(vec![package_xml::parse_file(&pkg_xml)?])
+            } else {
+                Ok(vec![])
+            }
+        }
+    }
+
+    /// Every dependency edge with a REP-140 version constraint (`ignore-deps`
+    /// excluded), plus the versions of the project's own packages, which
+    /// provide the version for edges between members.
+    pub fn version_constraints(
+        &self,
+    ) -> Result<
+        (
+            Vec<crate::version::ConstrainedDep>,
+            std::collections::HashMap<String, String>,
+        ),
+        ProjectError,
+    > {
+        let manifests = self.manifests()?;
+        let ignore_deps = &self.config.resolve.ignore_deps;
+        let mut edges = Vec::new();
+        for pkg in &manifests {
+            let d = &pkg.deps;
+            for dep in d
+                .depend
+                .iter()
+                .chain(&d.build_depend)
+                .chain(&d.build_export_depend)
+                .chain(&d.buildtool_depend)
+                .chain(&d.exec_depend)
+                .chain(&d.test_depend)
+                .chain(&d.doc_depend)
+            {
+                if dep.version.is_empty() || ignore_deps.contains(&dep.name) {
+                    continue;
+                }
+                let edge = crate::version::ConstrainedDep {
+                    package: pkg.name.clone(),
+                    dep: dep.name.clone(),
+                    constraint: dep.version.clone(),
+                };
+                if !edges.contains(&edge) {
+                    edges.push(edge);
+                }
+            }
+        }
+        let member_versions = manifests.into_iter().map(|m| (m.name, m.version)).collect();
+        Ok((edges, member_versions))
     }
 
     /// Resolve the `[workspace] exclude` directory paths to package names.

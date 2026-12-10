@@ -40,7 +40,7 @@ Related: `docs/design/build-environment.md`, `docs/design/build-profiles.md`,
 |---|---|---|
 | Auto install | ~~`cmd_build` calls `check_deps_resolved`, which only fails on *unresolvable* deps~~ | Fixed (Phase 2.5) |
 | Source version | ~~`rosdistro.rs` uses `source.version` (dev branch, e.g. `humble`)~~ | Fixed (Phase 2.6) |
-| Version constraints | `version_gte`/`version_lt`/... parsed in `package_xml.rs` | Never checked |
+| Version constraints | ~~`version_gte`/`version_lt`/... parsed in `package_xml.rs`, never checked~~ | Fixed (Phase 2.7) |
 | Source location | Bare clone in `~/.rosup/src/<repo>.git`, worktree in `<project>/.rosup/src/<repo>` | External sources live inside the user project |
 | Dep artifacts | `<project>/.rosup/build`, `<project>/.rosup/install` | Rebuilt per project; one merged prefix |
 | Dep layer rebuild | ~~`build_dep_layer` skips if `.rosup/install` is non-empty~~ | Fixed (Phase 2.5) |

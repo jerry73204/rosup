@@ -183,6 +183,7 @@ rosup build [options]
 | `-y, --yes`       | Install system packages without prompting            |
 | `--no-install`    | Never run a system installer; fail if packages are missing |
 | `--offline`       | No network: no index refresh, no fetch, no install   |
+| `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
 | `--release`       | Shorthand for `-DCMAKE_BUILD_TYPE=Release`           |
 | `--debug`         | Shorthand for `-DCMAKE_BUILD_TYPE=Debug`             |
 
@@ -229,6 +230,7 @@ rosup test [options]
 | `-y, --yes`           | Install system packages without prompting  |
 | `--no-install`        | Never run a system installer               |
 | `--offline`           | No network: no fetch, no install           |
+| `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
 
 **Examples:**
 
@@ -513,6 +515,7 @@ rosup resolve [options]
 | `-y, --yes`     | Install system packages without prompting (required without a TTY) |
 | `--no-install`  | Never run a system installer                      |
 | `--offline`     | No network: use the cached index, no fetch/install |
+| `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
 | `--source-only` | Force source pull for all deps (skip rosdep)      |
 | `--refresh`     | Re-download the rosdistro cache and re-fetch existing source checkouts |
 | `--shallow`     | Shallow (`--depth=1`) bare clones                 |

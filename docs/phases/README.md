@@ -18,7 +18,7 @@ orders the open items across phases.
 
 Open items in suggested order. Items on the same line are independent.
 
-1. ~~**2.6** release tags and index location~~ (done) · **2.7** version constraints
+1. ~~**2.6** release tags and index location~~ · ~~**2.7** version constraints~~ (done)
 2. **2.8** shared source cache · **4.3** base distro and environment layers
    · **4.4** `env` / `shell`
 3. **3.6** build profiles · **4.5** `run` / `launch` on the shared environment
