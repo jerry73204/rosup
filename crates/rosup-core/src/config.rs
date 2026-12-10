@@ -79,8 +79,9 @@ pub struct ResolveConfig {
     /// deps only available on other platforms.
     #[serde(default)]
     pub ignore_deps: Vec<String>,
-    /// Additional source registries (.repos files) to check during resolution.
-    /// Checked after rosdep, before rosdistro.
+    /// Additional source registries (.repos files, git repos) to check during
+    /// resolution. Checked right after `overrides`, before ament, rosdep, and
+    /// rosdistro (see docs/design/dependency-model.md).
     #[serde(default)]
     pub sources: Vec<SourceRepo>,
 }

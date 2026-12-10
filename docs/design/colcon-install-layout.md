@@ -2,6 +2,13 @@
 
 Traced from a real `colcon build --symlink-install` run.
 
+> **Status:** This is a reference study of colcon's install layout. The
+> notes on rosup describe the native build engine in
+> `crates/rosup-core/src/build/`, which reproduces this layout and is
+> implemented and unit-tested but not yet wired into `rosup build` (which
+> still delegates to colcon). See `native-builder.md` and
+> `docs/phases/3-build.md` 3.3–3.5.
+
 ## Per-package install layout (isolated mode)
 
 ```
@@ -46,7 +53,10 @@ the ament environment:
 | `library_path.dsv`      | `LD_LIBRARY_PATH`   | `lib` (only if lib/ has .so files)                         |
 | `pythonpath.dsv`        | `PYTHONPATH`        | `local/lib/python3.X/dist-packages` (only Python packages) |
 
-**rosup generates these.** ✅
+For `ament_cmake` packages these are written by ament_cmake during
+`cmake --install`; rosup's native engine does not generate or overwrite them.
+For `ament_python` packages pip produces none of them, so rosup's native
+`ament_python` task writes them itself (`build/environment.rs`).
 
 ### Layer 2: `hook/` — colcon hooks (in `package.dsv`)
 
@@ -60,7 +70,9 @@ paths:
 | `pkg_config_path_multiarch.dsv` | `PKG_CONFIG_PATH`   | `lib/x86_64-linux-gnu/pkgconfig` |
 | `ros_package_path.dsv`          | `ROS_PACKAGE_PATH`  | `share`                          |
 
-**rosup does NOT generate these.** ❌ — This is the gap.
+rosup's native engine generates these in `build/post_install.rs`, which
+also rewrites `package.dsv` to reference them and writes the colcon
+`package.{sh,bash,zsh}` scripts.
 
 ## Top-level install layout
 
@@ -81,71 +93,70 @@ The top-level `setup.bash` does two things:
 The `local_setup.bash` reads `_local_setup_util_sh.py` to discover
 all packages and source them in topological order.
 
-**rosup does NOT generate the top-level scripts.** ❌ — colcon's dep
-layer build generates these as part of its own install process.
+rosup's native engine generates these once, after all packages are built,
+in `build/install_scripts.rs`. It ships colcon's `_local_setup_util_sh.py`
+verbatim; `_local_setup_util_ps1.py` (PowerShell) is not generated.
 
-## What rosup needs to add
+## rosup coverage
 
-### For the dep layer (`.rosup/install/`)
+### Dep layer (`.rosup/install/`) and today's `rosup build`
 
-The dep layer is built by colcon, which generates all files automatically.
-No rosup changes needed. ✅
+Both are built by colcon, which generates all files itself. No rosup code
+is involved.
 
-### For the native build engine (Phase 11)
+### Native build engine (`docs/phases/3-build.md` 3.2–3.5)
 
-When rosup builds packages natively (without colcon), it needs to generate:
+Without colcon, rosup has to produce everything colcon's post-install layer
+and top-level script generation would. The modules for this are implemented:
 
-1. **`hook/` directory** — `cmake_prefix_path`, `pkg_config_path`,
-   `pkg_config_path_multiarch`, `ros_package_path` DSV + shell files.
-2. **`package.dsv`** — lists hooks from `hook/` directory.
-3. **Top-level install scripts** — `setup.bash`, `local_setup.bash`,
-   `_local_setup_util_sh.py` (or a simpler alternative).
-4. **Additional ament index entries** — `parent_prefix_path`,
-   `package_run_dependencies`.
-5. **`.colcon_install_layout`** — marker file containing `"isolated"`.
-6. **`.catkin`** — empty marker in each package prefix.
+1. **`hook/` directory** — `cmake_prefix_path` (only when a `*Config.cmake`
+   is installed), `pkg_config_path`, `pkg_config_path_multiarch`,
+   `ros_package_path` DSV + shell files: `post_install.rs`.
+2. **`package.dsv`** (overwriting ament's) listing the `hook/` files, and
+   colcon's `package.{sh,bash,zsh}`: `post_install.rs`.
+3. **`share/colcon-core/packages/<pkg>`** runtime dependency file:
+   `post_install.rs`.
+4. **`parent_prefix_path` and `package_run_dependencies`** ament index
+   entries: `post_install.rs` (see the table below).
+5. **`.catkin`** marker: `post_install.rs`.
+6. **Top-level scripts** — `setup.*`, `local_setup.*`,
+   `_local_setup_util_sh.py`, `.colcon_install_layout`, `COLCON_IGNORE`:
+   `install_scripts.rs`.
 
-### Priority
-
-The `hook/` directory hooks are critical — without `CMAKE_PREFIX_PATH`
-being set, downstream packages can't find upstream cmake configs. The
-current native builder works for isolated builds but would fail for
-chained workspace builds.
-
-### Current state
-
-When rosup delegates to colcon (current `rosup build`), colcon generates
-all files automatically — no gap. The gap only matters for the native
-build engine (Phase 11).
-
-For the native builder, the most important hooks to generate are:
-1. `hook/cmake_prefix_path.{dsv,sh}` — essential for downstream cmake
-2. `hook/pkg_config_path.{dsv,sh}` — for pkg-config consumers
-3. `colcon-core/packages/<name>` — for topological sourcing
-4. Top-level `setup.bash` — for users to source the workspace
-
-The `environment/` hooks (ament_prefix_path, path, library_path) are
-already generated by ament_cmake during cmake install. rosup's native
-builder only needs to add the colcon-layer hooks.
+The `hook/cmake_prefix_path` hook is the critical one: without
+`CMAKE_PREFIX_PATH`, downstream packages cannot find upstream CMake configs
+in chained workspace builds.
 
 ### Who generates what
 
-| File                                          | Generator                   | rosup native needs to add? |
-|-----------------------------------------------|-----------------------------|----------------------------|
-| `environment/ament_prefix_path.{dsv,sh}`      | ament_cmake (cmake install) | No                         |
-| `environment/path.{dsv,sh}`                   | ament_cmake (cmake install) | No                         |
-| `environment/library_path.{dsv,sh}`           | ament_cmake (cmake install) | No                         |
-| `local_setup.{bash,sh,zsh,dsv}`               | ament_cmake (cmake install) | No                         |
-| `package.{bash,sh,zsh,dsv,xml}`               | ament_cmake (cmake install) | No                         |
-| `cmake/*Config.cmake`                         | ament_cmake (cmake install) | No                         |
-| `ament_index/packages/<name>`                 | ament_cmake (cmake install) | No                         |
-| `ament_index/parent_prefix_path/<name>`       | ament_cmake (cmake install) | No                         |
-| `ament_index/package_run_dependencies/<name>` | ament_cmake (cmake install) | No                         |
-| `hook/cmake_prefix_path.{dsv,sh}`             | **colcon post-install**     | **Yes**                    |
-| `hook/pkg_config_path.{dsv,sh}`               | **colcon post-install**     | **Yes**                    |
-| `hook/pkg_config_path_multiarch.{dsv,sh}`     | **colcon post-install**     | **Yes**                    |
-| `hook/ros_package_path.{dsv,sh}`              | **colcon post-install**     | **Maybe** (catkin only)    |
-| `colcon-core/packages/<name>`                 | **colcon post-install**     | **Yes**                    |
-| `.catkin`                                     | **colcon post-install**     | **Yes** (trivial)          |
-| Top-level `setup.bash`                        | **colcon post-install**     | **Yes**                    |
-| `.colcon_install_layout`                      | **colcon post-install**     | **Yes** (trivial)          |
+"colcon post-install" means colcon's build task right after a package's
+install step; "rosup native" is the module that replicates it.
+
+| File                                          | Generator in a colcon build            | rosup native                                   |
+|-----------------------------------------------|----------------------------------------|------------------------------------------------|
+| `environment/ament_prefix_path.{dsv,sh}`      | ament_cmake (cmake install)            | Not touched (ament_python: `environment.rs`)   |
+| `environment/path.{dsv,sh}`                   | ament_cmake (cmake install)            | Not touched (ament_python: `environment.rs`)   |
+| `environment/library_path.{dsv,sh}`           | ament_cmake (cmake install)            | Not touched (ament_python: `environment.rs`)   |
+| `local_setup.{bash,sh,zsh,dsv}`               | ament_cmake (cmake install)            | Not touched (ament_python: `environment.rs`)   |
+| `package.xml`                                 | ament_cmake (cmake install)            | Not touched (ament_python: task copies it)     |
+| `package.dsv`                                 | ament_cmake, then **overwritten by colcon post-install** | `post_install.rs` (overwrites)  |
+| `package.{bash,sh,zsh}`                       | ament_cmake, then **overwritten by colcon post-install** | `post_install.rs` (overwrites)  |
+| `cmake/*Config.cmake`                         | ament_cmake (cmake install)            | Not touched                                    |
+| `ament_index/packages/<name>`                 | ament_cmake (cmake install)            | Not touched (ament_python: `ament_index.rs`)   |
+| `ament_index/parent_prefix_path/<name>`       | ament_cmake (cmake install)            | `post_install.rs` (all packages)               |
+| `ament_index/package_run_dependencies/<name>` | ament_cmake (cmake install)            | `post_install.rs` (all packages)               |
+| `hook/cmake_prefix_path.{dsv,sh}`             | **colcon post-install**                | `post_install.rs`                              |
+| `hook/pkg_config_path.{dsv,sh}`               | **colcon post-install**                | `post_install.rs`                              |
+| `hook/pkg_config_path_multiarch.{dsv,sh}`     | **colcon post-install**                | `post_install.rs`                              |
+| `hook/ros_package_path.{dsv,sh}`              | **colcon post-install**                | `post_install.rs`                              |
+| `colcon-core/packages/<name>`                 | **colcon post-install**                | `post_install.rs`                              |
+| `.catkin`                                     | **colcon post-install**                | `post_install.rs`                              |
+| Top-level `setup.*`, `local_setup.*`, `_local_setup_util_sh.py` | **colcon, once after all packages** | `install_scripts.rs`  |
+| `.colcon_install_layout`, `COLCON_IGNORE`     | **colcon, once after all packages**    | `install_scripts.rs`                           |
+
+`parent_prefix_path` and `package_run_dependencies` are part of the ament
+layer for `ament_cmake` packages (`ament_cmake_environment_package_hook.cmake`
+registers them during install); colcon does not write them. rosup's
+`post_install.rs` writes them for every package anyway: for `ament_cmake`
+packages this rewrites what ament_cmake produced, and for `ament_python`
+packages it adds entries that a colcon build would not have.

@@ -4,6 +4,14 @@ Study of the colcon source code at `external/colcon-core/`, `colcon-ros/`,
 and `colcon-cmake/`. Goal: understand how colcon builds packages so rosup
 can achieve full compatibility.
 
+> **Status:** This is a reference study of colcon itself. The "rosup
+> equivalent" / "rosup implication" notes describe two builders: the
+> colcon-delegating builder that `rosup build` uses today
+> (`crates/rosup-core/src/builder.rs`), and the native engine in
+> `crates/rosup-core/src/build/`, which is implemented and unit-tested but
+> not yet wired into `rosup build` (`docs/phases/3-build.md` 3.3–3.5). The
+> native engine's design is in `native-builder.md`.
+
 ---
 
 ## Overview
@@ -50,8 +58,11 @@ ROS identification uses `catkin_pkg` to parse `package.xml` and extract
 the `<build_type>` from `<export>`. This determines which build task runs.
 
 **rosup equivalent:** We parse `package.xml` and extract `build_type` in
-`package_xml.rs`. We don't currently use `build_type` to select build
-behavior since we delegate to colcon, but `rosup tree` would use it.
+`package_xml.rs`. The colcon-delegating builder does not use `build_type`;
+colcon picks the task. The native engine carries it on
+`PackageNode::build_type` (`build/topo.rs`) and will use it to resolve the
+build task (built-in `ament_cmake` / `ament_python` → subprocess plugin →
+PyO3 bridge → error; see `native-builder.md` §3).
 
 ## 3. Dependency Resolution & Topological Ordering
 
@@ -72,9 +83,11 @@ tags:
 - `<test_depend>` → test
 - `<buildtool_depend>` → build
 
-**rosup implication:** When rosup invokes `colcon build`, colcon does its
-own topo sort. rosup doesn't need to replicate this — just pass the right
-packages and let colcon order them.
+**rosup implication:** In the colcon-delegating builder, colcon does its
+own topo sort; rosup just passes the right packages and lets colcon order
+them. The native engine does its own ordering with Kahn's algorithm in
+`build/topo.rs` (`BuildGraph`), which hands out ready sets to the parallel
+executor.
 
 ## 4. Package Selection
 
@@ -150,13 +163,21 @@ AMENT_PREFIX_PATH=<dep1_install>:<dep2_install>:...
 
 Where `<dep_install>` is the install directory of each dependency.
 
-**After the full build**, colcon generates `install/<pkg>/local_setup.{sh,bash,zsh}`
-scripts. Sourcing these sets up the environment for that package and its
-runtime deps.
+**Per package, right after that package's install step**, colcon's build
+task generates the package's environment hooks and scripts
+(`share/<pkg>/hook/*`, `share/<pkg>/package.{dsv,sh,bash,zsh}`). This
+happens inside each package's job, so the next package in the build order
+can already source them. Only the top-level prefix scripts
+(`install/setup.*`, `install/local_setup.*`, `_local_setup_util_sh.py`) are
+generated once, after all jobs finish. See `builder-architecture.md`
+steps 2c and 3.
 
-**`.colcon/index/{pkg}` file:** Created at
-`install/.colcon/index/{pkg}`, contains colon-separated runtime deps.
-Used by prefix scripts to source deps in topological order.
+**Runtime dependency file:** Written per package to
+`<install_base>/share/colcon-core/packages/<pkg>` (in an isolated layout,
+`install/<pkg>/share/colcon-core/packages/<pkg>`). It contains the
+colon-separated names of the package's runtime deps and is read by
+`_local_setup_util_sh.py` to source packages in topological order. rosup's
+native engine writes the same file in `build/post_install.rs`.
 
 ## 8. Executor Model
 
@@ -180,6 +201,9 @@ Implemented at two levels:
 
 ## Implications for rosup
 
+The rest of this section is about the colcon-delegating builder that
+`rosup build` uses today.
+
 ### What rosup currently does correctly
 
 1. **Discovery** — `colcon_scan` matches colcon's ignore marker behavior
@@ -191,8 +215,9 @@ Implemented at two levels:
 
 ### What rosup could improve
 
-1. **No topo sort needed** — colcon handles this internally. rosup just needs
-   to pass the right package names and flags.
+1. **No topo sort needed in the colcon-delegating builder** — colcon handles
+   this internally, so rosup just passes the right package names and flags.
+   (The native engine has its own, in `build/topo.rs`.)
 
 2. **`--packages-ignore` vs `--packages-skip`** — Currently rosup uses
    `--packages-skip` for excluded workspace members. `--packages-ignore`
@@ -206,9 +231,10 @@ Implemented at two levels:
 4. **`--continue-on-error`** — Not currently exposed. Could be useful for
    large workspaces where one broken package shouldn't block the rest.
 
-5. **Build type awareness** — rosup parses `build_type` from `package.xml`
-   but doesn't use it. For `rosup tree`, knowing whether a package is
-   `ament_cmake` vs `ament_python` would be useful metadata.
+5. **Build type awareness** — the colcon-delegating builder parses
+   `build_type` from `package.xml` but doesn't use it (the native engine
+   will use it for task dispatch). For `rosup tree`, knowing whether a
+   package is `ament_cmake` vs `ament_python` would be useful metadata.
 
 6. **Parallel workers** — Currently mapped from `[build] parallel-jobs`.
    Could auto-detect based on CPU count.

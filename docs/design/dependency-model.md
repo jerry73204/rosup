@@ -119,6 +119,18 @@ git = "https://github.com/myfork/navigation2.git"
 branch = "my-fix"
 ```
 
+### Category 2b — Registered source (`[[resolve.sources]]`)
+
+**Check:** The dependency name is provided by a `.repos` file or a direct git
+repo registered in `[[resolve.sources]]` (see `source-repos.md` for how
+package names are mapped to repos).
+
+**Action:** Clone the repo at the version given by the source and build it in
+the dep layer.
+
+**Rationale for high priority:** Like Cargo's `[patch]`, a registered source
+is explicit user intent and wins over an installed copy.
+
 ### Category 3 — Ament-installed (exists in a sourced overlay)
 
 **Check:** The ament index marker exists at
@@ -183,25 +195,55 @@ override.
 
 ## Resolution Order in rosup
 
-**Category 1 (workspace member)** is handled before the resolver runs:
-`collect_dep_names` in `main.rs` filters out deps whose names match workspace
-member names. The resolver never sees workspace-local deps.
+This section is the single source of truth for resolution order; other docs
+link here instead of repeating it.
 
-The resolver in `resolver/mod.rs` then checks the remaining deps:
+Before the resolver runs, `Project::external_deps()` (`project.rs`) removes
+workspace members (Category 1) and `[resolve] ignore-deps`. The resolver sees
+only the remaining external deps. `Resolver::classify_all()` (used for the
+full picture, e.g. `rosup tree`) adds Category 1 back.
+
+`Resolver::resolve_one()` in `resolver/mod.rs` checks, in order:
 
 ```
-resolve_one(dep):
-  1. User override?              → Category 2 (Override)
-  2. Ament installed?            → Category 3 (Ament)
-  3. rosdep binary? (if allowed) → Category 4 (Binary)
-  4. rosdistro source?           → Category 5 (Source)
-  5. None                        → Category 6 (Unresolved)
+1. [resolve.overrides]      → Category 2  (Override)
+2. [[resolve.sources]]      → Category 2b (ReposSource)
+3. Ament installed?         → Category 3  (Ament)
+4. rosdep binary?           → Category 4  (Binary)     skipped when source-preference = "source" or --source-only
+5. rosdistro source?        → Category 5  (Source)     skipped when source-preference = "binary"
+6. None                     → Category 6  (Unresolved)
 ```
 
-User overrides have the highest resolver priority: if you explicitly
-configure a fork, it wins even over an ament-installed version. This covers
-the case where you need a patched version of a package that is already
-installed system-wide.
+Explicit configuration (overrides, registered sources) wins over anything
+installed: if you configure a fork, it is used even when the package is
+already in `/opt/ros`. `ignore-deps` applies only to external deps; members
+are excluded with `[workspace] exclude`.
+
+Which of the planned deps still need work on this machine is decided by
+`Resolver::missing()` (see `dependency-cache.md`, "Plan vs. satisfied").
+
+### Implementation layers
+
+(Merged from the former `resolution-ssot.md`.)
+
+| Layer | API | Role |
+|---|---|---|
+| `Project` | `external_deps()` | External dep names (members and `ignore-deps` removed) |
+| `Project` | `all_dep_names()` | All dep names including members (for `tree`) |
+| `Resolver` | `plan()` | Classify external deps (categories 2–6) |
+| `Resolver` | `classify_all()` | Classify all deps (categories 1–6) |
+| `Resolver` | `missing()` | Subset of a plan not yet satisfied on this machine |
+| `Resolver` | `execute()` | Install binary packages, fetch source repos |
+| `Resolver` | `resolve()` | `plan()` → `missing()` → `execute()`; errors on unresolved |
+
+| Command | Uses |
+|---|---|
+| `resolve --dry-run` | `external_deps()` → `plan()` (prints everything, then unresolved) |
+| `resolve` | `external_deps()` → `resolve()` |
+| `build`, `test` | `external_deps()` → `plan()` → `missing()` → `execute()` (`ensure_deps` in `main.rs`) |
+| `tree` (planned, Phase 5.3) | `all_dep_names()` → `classify_all()` |
+
+`format_method()` in `main.rs` renders a `ResolutionMethod` for output.
 
 ---
 

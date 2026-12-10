@@ -24,9 +24,15 @@ base environment").
 ## Layers
 
 The environment is built bottom-up. Each layer is an ament prefix applied with
-the DSV environment builder (`crates/rosup-core/src/build/dsv.rs`,
-`environment.rs`), not by spawning `bash` — except for configured overlays,
-see below.
+the DSV parser in `crates/rosup-core/src/build/dsv.rs`, not by spawning
+`bash` — except for configured overlays, see below.
+
+`dsv::build_package_env` today takes a list of `(package, install prefix)`
+pairs (isolated installs). A merged prefix such as `/opt/ros/<d>` holds
+hundreds of packages, so this design needs one new function: enumerate the
+packages of a prefix (`share/colcon-core/packages/` or the ament index),
+order them by their runtime deps, and apply each package's DSV files — the
+same steps `_local_setup_util_sh.py` performs at `source` time.
 
 ```
 0. Process environment, with ROS variables scrubbed (see "Clean base")
@@ -69,9 +75,10 @@ scrub.
 
 Configured `overlays` keep today's behaviour (`bash -c 'source
 <prefix>/setup.bash && env'`) because third-party overlays may ship custom
-shell hooks that the DSV builder does not model. The result is cached per
-(overlay path, mtime of its `setup.bash`) under the cache root, so the ~25 s
-cost is paid once.
+shell hooks that the DSV builder does not model. Sourcing a large overlay
+costs seconds (Python helper plus hundreds of hook scripts), so the result
+is cached per (overlay path, mtime of its `setup.bash`) under the cache root
+and paid once.
 
 The base distro does not need this: `/opt/ros/<d>` is a pure ament/colcon
 prefix and the DSV builder handles it in milliseconds.

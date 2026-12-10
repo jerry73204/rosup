@@ -82,3 +82,23 @@ fn test_retest_until_pass_retries() {
         "expected 3 colcon test attempts (1 + 2 retries)"
     );
 }
+
+#[test]
+fn test_retest_until_pass_from_toml() {
+    let toml = "[package]\nname = \"my_pkg\"\n\n[test]\nretest-until-pass = 1\n";
+    let proj = PackageProject::with_toml("my_pkg", toml);
+    let te = env();
+
+    te.cmd(proj.root())
+        .env("FAKE_COLCON_EXIT", "1")
+        .args(["test", "--no-resolve"])
+        .assert()
+        .failure();
+
+    let test_calls = te
+        .colcon_calls()
+        .into_iter()
+        .filter(|c| c.args.first().map(String::as_str) == Some("test"))
+        .count();
+    assert_eq!(test_calls, 2, "expected 1 + 1 retry from rosup.toml");
+}

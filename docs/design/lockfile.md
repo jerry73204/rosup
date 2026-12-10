@@ -1,8 +1,13 @@
 # Lockfile Design — `rosup.lock`
 
-> **Status:** Not implemented. Being redesigned to lock inputs (rosdistro
-> commit, release tags / SHAs, optional apt snapshot) instead of per-machine
-> resolution categories — see Phase 15.1 / 15.2.
+> **Status:** Not implemented. The body below is the **first draft** and is
+> superseded: it locks per-machine state (`ament` vs `binary` category,
+> installed versions), which changes between machines with the same inputs.
+> The rewrite (Phase 2.9) locks inputs instead — rosdistro index commit,
+> optional apt snapshot date, per dep the rosdep key → system packages,
+> release version, source ref (`release+<url>#<tag>` / `git+<url>#<sha>`),
+> and `origin` (`rosdistro`, `override`, or `sources:<name>`, see
+> `source-repos.md`).
 
 ## Why a lockfile
 
@@ -183,8 +188,6 @@ The lockfile is a **cache of the resolution plan**. When present:
 4. Add `--update` and `--check` flags to `rosup resolve`
 5. Add `rosup.lock` to the resolver's plan flow
 
-## Open questions
-
 ## Version comparison behavior
 
 When `rosup.lock` exists, `rosup resolve` compares installed versions
@@ -207,6 +210,8 @@ hint: run `rosup resolve --update` to update the lockfile
 
 Warnings are advisory — `rosup resolve` still succeeds. The build may
 or may not work depending on whether the version difference matters.
+
+## Open questions
 
 - **Lock freshness** — How to detect that `rosup.lock` is stale? Check:
   1. All workspace members in the lock still exist (and versions match)

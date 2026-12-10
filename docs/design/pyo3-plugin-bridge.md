@@ -2,6 +2,11 @@
 
 Can rosup load and call existing colcon Python plugins via PyO3?
 
+> **Status:** Feasibility study. The bridge itself is not implemented yet;
+> it is tracked as `docs/phases/3-build.md` 3.3 (`build/task/pyo3_bridge.rs`).
+> `native-builder.md` is the authoritative design for how the bridge fits
+> into the native engine.
+
 **Verdict: Yes, it works.** Tested by constructing a `TaskContext` from
 scratch and calling `AmentCmakeBuildTask.build()` — the full cmake
 configure + environment script generation pipeline executed successfully
@@ -146,9 +151,8 @@ in separate threads (each with its own GIL acquisition).
 rosup build
   │
   ├─ Built-in tasks (pure Rust, no Python)
-  │   ├─ ament_cmake  → cmake + cmake --build + ament_index
-  │   ├─ ament_python  → pip install + ament_index
-  │   └─ cmake         → cmake + cmake --build
+  │   ├─ ament_cmake  → cmake configure/build/install + post_install()
+  │   └─ ament_python → pip install + ament layer + post_install()
   │
   ├─ Subprocess tasks (rosup-task-* on $PATH)
   │   └─ JSON protocol, any language
@@ -160,12 +164,18 @@ rosup build
       └─ Report result back to Rust executor
 ```
 
-### Task resolution order (updated)
+### Task resolution order
 
-1. Built-in Rust task (`ament_cmake`, `ament_python`, `cmake`)
+This matches the authoritative order in `native-builder.md` §3:
+
+1. Built-in Rust task (`ament_cmake`, `ament_python`)
 2. Subprocess plugin (`rosup-task-<type>` on `$PATH`)
 3. PyO3 bridge (colcon Python plugin for this package type)
 4. Error: "unsupported build type"
+
+There is no built-in plain `cmake` task; packages with
+`<build_type>cmake</build_type>` resolve through steps 2 and 3 (for
+example colcon-cmake's `CmakeBuildTask` via the bridge).
 
 ### When PyO3 is NOT available
 
@@ -190,7 +200,8 @@ is skipped. Users must either install `rosup-task-*` binaries or use
 
 Use **both**, in this priority order:
 
-1. Built-in Rust tasks — zero overhead, covers 95%
+1. Built-in Rust tasks (`ament_cmake`, `ament_python`) — zero overhead,
+   covers ~95%
 2. Subprocess plugins — for new Rust-native plugins (no Python needed)
 3. PyO3 bridge — automatic fallback for any installed colcon plugin
 

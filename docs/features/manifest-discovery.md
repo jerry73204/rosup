@@ -3,7 +3,7 @@
 > **Status:** Implemented. `--manifest-path` global flag added, filesystem
 > boundary detection (home directory + device ID) added to the upward search.
 > Implicit `-p` scoping (section 4) is not yet implemented — planned in
-> Phase 15.5.
+> Phase 5.4.
 
 ---
 
@@ -64,20 +64,15 @@ directory or from the workspace root. rosup should mirror this:
 #### Implicit `-p` scoping
 
 When the current directory is inside a workspace member package, rosup may
-optionally default `-p` to that package (like `cargo build` in a workspace
-member defaults to the current package). This should be opt-in or clearly
-documented, as it differs from colcon behaviour.
-
-## Known Issue: Current Behaviour Inconsistency
-
-The upward search is implemented but the stop conditions (filesystem boundary,
-home directory) are not. This can cause unexpected behaviour when rosup is run
-from inside `/home/<user>/` and finds a stale `rosup.toml` from a different
-project.
-
-**Workaround:** Always run rosup from the project root.
+default `-p` to that package (like `cargo build` in a workspace member
+defaults to the current package), with `--workspace` to build everything.
+Because this differs from colcon, rosup prints the scope at the start of the
+command. Planned in Phase 5.4.
 
 ## Implementation Notes
+
+Implemented as described below (`find_root` in `project.rs` stops at the home
+directory and at device boundaries); only implicit `-p` scoping remains.
 
 - Add `--manifest-path: Option<PathBuf>` to the top-level `Cli` struct in
   `rosup-cli`.

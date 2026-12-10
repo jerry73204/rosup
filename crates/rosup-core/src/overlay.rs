@@ -1,6 +1,6 @@
 //! Ament overlay environment activation.
 //!
-//! Sources `setup.sh` from each configured overlay prefix in underlay→overlay
+//! Sources `setup.bash` (with `bash`) from each configured overlay prefix in underlay→overlay
 //! order and captures the resulting environment. The captured env is then
 //! applied to all rosup subprocess invocations (colcon, rosdep, git).
 
@@ -11,7 +11,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum OverlayError {
-    #[error("overlay prefix `{0}` has no setup.sh")]
+    #[error("overlay prefix `{0}` has no setup.bash")]
     NoSetupScript(PathBuf),
     #[error("failed to run shell to source overlays: {0}")]
     Io(#[from] std::io::Error),
@@ -19,7 +19,7 @@ pub enum OverlayError {
     Shell(String),
 }
 
-/// Build the subprocess environment by sourcing each overlay's `setup.sh` in
+/// Build the subprocess environment by sourcing each overlay's `setup.bash` in
 /// underlay-first order (index 0 = lowest priority, last = highest).
 ///
 /// Returns the full captured environment that should be applied to subprocesses.

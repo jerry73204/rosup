@@ -38,7 +38,7 @@ members = [
     "src/my_robot_bringup",
     "src/my_robot_navigation",
 ]
-exclude = ["src/experimental_*"]
+exclude = ["src/experimental"]
 ```
 
 ### `[workspace]`
@@ -46,7 +46,7 @@ exclude = ["src/experimental_*"]
 | Field     | Type     | Required | Description                                      |
 |-----------|----------|----------|--------------------------------------------------|
 | `members` | string[] | no       | Glob patterns for member package dirs. When absent, rosup discovers packages using Colcon's rules. |
-| `exclude` | string[] | no       | Directory path globs to exclude from workspace member discovery. Only affects workspace members — external packages cannot be excluded. |
+| `exclude` | string[] | no       | Directory paths (relative to the workspace root) to exclude from member discovery; everything under an entry is excluded. Entries are plain paths, not globs — `rosup exclude` expands a `*` in the last segment into concrete paths. Only affects workspace members — external packages cannot be excluded. |
 
 ### Auto-discovery (no `members`)
 
@@ -59,7 +59,7 @@ Colcon's package discovery rules:
   are skipped entirely (including descendants).
 - `build/`, `install/`, `log/`, `.rosup/`, and hidden directories (`.git`, etc.)
   are always skipped.
-- `exclude` patterns are applied after discovery.
+- `exclude` entries prune their directory and everything below it.
 
 ```toml
 # Minimal workspace manifest — auto-discovers all packages.
@@ -78,7 +78,7 @@ root:
 [workspace]
 members = ["src/*"]          # direct children of src/ only
 # members = ["src/**"]       # all descendants of src/
-exclude = ["src/experimental_*"]
+exclude = ["src/experimental"]
 ```
 
 A pattern that matches zero directories emits a warning but does not cause an
@@ -106,14 +106,14 @@ overlays = [
     "/opt/ros/humble",
     "/opt/autoware/1.5.0",
 ]
-source-preference = "binary"   # "binary" | "source" | "auto"
+source-preference = "auto"     # "auto" | "binary" | "source"
 ```
 
 | Field               | Type     | Default  | Description                                    |
 |---------------------|----------|----------|------------------------------------------------|
 | `ros-distro`        | string   | auto     | ROS distribution to resolve against. Auto-detected from `ROS_DISTRO` env var if omitted. |
-| `overlays`          | string[] | `[]`     | Ament install prefixes to activate, in underlay→overlay order. rosup sources `setup.sh` from each and applies the resulting environment to all subprocesses. |
-| `source-preference` | enum     | `"auto"` | `"auto"`: try binary first, fall back to source. `"binary"`: prefer rosdep. `"source"`: force source pull. |
+| `overlays`          | string[] | `[]`     | Ament install prefixes to activate, in underlay→overlay order. rosup sources `setup.bash` from each (with `bash`) and applies the resulting environment to `resolve`, `build`, `test`, `run`, and `launch`. When empty, the project's own `install/` is used if it exists. |
+| `source-preference` | enum     | `"auto"` | `"auto"`: rosdep binary first, rosdistro source as fallback. `"binary"`: rosdep binary only — never pull rosdistro source. `"source"`: skip rosdep, always pull source. Overrides and `[[resolve.sources]]` apply in every mode. |
 
 ### `ignore-deps`
 
@@ -205,14 +205,20 @@ symlink-install = true
 
 ### `[build.overrides.<pkg_name>]`
 
-Per-package build overrides. Only valid in workspace mode.
+Per-package build overrides. A package with an override is built in its own
+`colcon build --packages-select <pkg>` invocation.
 
 ```toml
 [build.overrides.my_msgs]
 cmake-args = ["-DCMAKE_BUILD_TYPE=Debug"]
 ```
 
-Fields are the same as `[build]`.
+| Field           | Type     | Description |
+|-----------------|----------|-------------|
+| `cmake-args`    | string[] | CMake arguments for this package. **Replaces** `[build] cmake-args` (CLI `--cmake-args`, `--release`, `--debug` are still appended). |
+| `parallel-jobs` | integer  | Overrides `[build] parallel-jobs` for this invocation. |
+
+`symlink-install` always comes from `[build]`.
 
 ### `[test]`
 
@@ -236,7 +242,7 @@ retest-until-pass = 2
 ```toml
 [workspace]
 members = ["src/*"]
-exclude = ["src/experimental_*"]
+exclude = ["src/experimental"]
 
 [resolve]
 ros-distro = "humble"

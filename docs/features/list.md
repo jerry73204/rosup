@@ -1,6 +1,6 @@
 # Feature: Package and Node Listing (`rosup list`)
 
-> **Status:** Not implemented — planned in Phase 15.3.
+> **Status:** Not implemented — planned in Phase 5.3.
 
 ## Problem
 

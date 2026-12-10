@@ -1,5 +1,15 @@
 # Colcon Rewrite in Rust — Design Proposal
 
+> **Status:** This is the original proposal for replacing colcon delegation
+> with a Rust build engine. `native-builder.md` is the authoritative design
+> and supersedes this document wherever the two differ (task resolution
+> order, subprocess protocol, executor). The engine's building blocks are
+> implemented in `crates/rosup-core/src/build/` but are not yet wired into
+> `rosup build`, which still delegates to colcon; see
+> `docs/phases/3-build.md` 3.3–3.5 and `docs/phases/7-testing.md` 7.3.
+> `colcon-build-architecture.md` and `colcon-install-layout.md` are
+> reference studies of colcon itself.
+
 ## Why rewrite
 
 Colcon is ~27 Python packages with a plugin system based on `setuptools`
@@ -74,9 +84,12 @@ pub trait BuildTask: Send + Sync {
 
 These cover ~95% of ROS 2 packages and have zero overhead:
 
-- `AmentCmakeBuildTask` — cmake configure/build/install + ament index
-- `AmentPythonBuildTask` — pip install + ament index
-- `CmakeBuildTask` — plain cmake (non-ROS)
+- `AmentCmakeBuildTask` — cmake configure/build/install + colcon post-install layer
+- `AmentPythonBuildTask` — pip install + ament layer + colcon post-install layer
+
+A built-in plain `cmake` task (non-ROS CMake packages) was part of the
+original proposal but is **not implemented**; it remains a possible future
+addition.
 
 ### External task plugins (loaded at runtime)
 
@@ -102,27 +115,10 @@ rosup-task-catkin
 rosup-task-custom-whatever
 ```
 
-rosup discovers these on `$PATH` (like git's subcommand model). The
-protocol is structured JSON on stdin/stdout:
-
-```bash
-# rosup calls:
-echo '{
-  "action": "build",
-  "package_name": "my_pkg",
-  "source_path": "/ws/src/my_pkg",
-  "build_base": "/ws/build/my_pkg",
-  "install_base": "/ws/install/my_pkg",
-  "cmake_prefix_path": "/opt/ros/humble:...",
-  "ament_prefix_path": "/opt/ros/humble:...",
-  "symlink_install": true,
-  "cmake_args": ["-DCMAKE_BUILD_TYPE=Release"],
-  "env": { "ROS_DISTRO": "humble", ... }
-}' | rosup-task-cargo-ros2
-
-# Plugin returns exit code 0/1
-# stdout: JSON build result or plain log output
-```
+rosup discovers these on `$PATH` (like git's subcommand model) and passes
+the build context as JSON. The protocol (field names, stdin-only input,
+exit code as the result) is defined in `native-builder.md` §3, "Subprocess
+plugin protocol"; this document does not define its own variant.
 
 **Why subprocess over PyO3:**
 
@@ -133,69 +129,64 @@ echo '{
   the existing colcon plugin — same Rust code, two frontends
 - Plugin crashes don't bring down rosup
 
-**Colcon fallback** — for plugins that haven't been ported to the subprocess
-protocol, rosup can still delegate to colcon:
-
-```rust
-struct ColconFallbackTask {
-    package_type: String,
-}
-
-impl BuildTask for ColconFallbackTask {
-    fn build(&self, ctx: &BuildContext) -> Result<()> {
-        // Invoke colcon for this single package
-        Command::new("colcon")
-            .args(["build", "--packages-select", &ctx.pkg.name,
-                   "--build-base", &ctx.build_base,
-                   "--install-base", &ctx.install_base])
-            .status()?;
-        Ok(())
-    }
-}
-```
+**No per-package colcon fallback.** An earlier draft of this proposal
+delegated unported build types to `colcon build --packages-select <pkg>`.
+That has been dropped: it would bring back colcon's per-package start-up
+cost inside a native build. Installed colcon plugins are reached through the
+PyO3 bridge instead (`pyo3-plugin-bridge.md`), and `rosup build --colcon`
+remains the escape hatch for the whole workspace.
 
 ### Task resolution order
 
-When rosup encounters a package with build type `T`:
+The authoritative order is in `native-builder.md` §3:
 
-1. Check built-in tasks (`ament_cmake`, `ament_python`, `cmake`)
-2. Check `$PATH` for `rosup-task-T`
-3. Fall back to `colcon build --packages-select` (if colcon is installed)
+1. Built-in task (`ament_cmake`, `ament_python`)
+2. Subprocess plugin `rosup-task-<type>` on `$PATH`
+3. PyO3 bridge to an installed colcon Python plugin (when built with the
+   `pyo3` feature)
 4. Error: "unsupported build type: T"
 
 ### Source tree layout
 
+As implemented in `crates/rosup-core/src/build/` (files marked *planned*
+do not exist yet):
+
 ```
 build/
-  mod.rs              — public API, task trait, task resolution
-  discovery.rs        — package discovery (existing colcon_scan)
-  identification.rs   — package type detection (existing package_xml)
-  topo.rs             — topological ordering (Kahn's algorithm)
+  mod.rs              — module declarations
+  topo.rs             — PackageNode, BuildGraph (Kahn's algorithm)
   selection.rs        — --packages-select/skip/up-to logic
-  executor.rs         — parallel dep-aware job scheduler
+  executor.rs         — parallel dep-aware job scheduler (std threads)
+  fingerprint.rs      — incremental build fingerprints
+  dsv.rs              — DSV parser and per-package environment builder
+  environment.rs      — ament environment/ hooks + local_setup.* (ament_python)
+  ament_index.rs      — ament index package marker (ament_python)
+  post_install.rs     — colcon hook/ layer, package.dsv, colcon-core/packages
+  install_scripts.rs  — top-level setup.*, local_setup.*, _local_setup_util_sh.py
   task/
-    mod.rs            — BuildTask trait + built-in registry
+    mod.rs            — BuildTask trait, BuildContext, run_command
     ament_cmake.rs    — cmake configure/build/install
-    ament_python.rs   — pip install + ament index
-    cmake.rs          — plain cmake (non-ROS)
-    subprocess.rs     — external plugin via JSON protocol
-    colcon_fallback.rs — delegate to colcon CLI
-  environment.rs      — generate setup.bash/local_setup.bash
-  ament_index.rs      — write ament index entries
+    ament_python.rs   — pip install + ament layer
+    subprocess.rs     — external plugin via JSON protocol (planned, phase 3.4)
+    pyo3_bridge.rs    — colcon Python plugins via PyO3 (planned, phase 3.3)
 ```
+
+Package discovery stays in `init::colcon_scan()` and `package.xml` parsing in
+`package_xml.rs`.
 
 ### CLI
 
 ```
 rosup build [options]
-  --native          Use rosup's built-in build tasks (default)
-  --colcon          Delegate entirely to colcon (current behavior)
+  --native          Use rosup's native build engine
+  --colcon          Delegate entirely to colcon (current behavior, default)
   --continue-on-error
   --merge-install
 ```
 
-The `--colcon` flag preserves the current behavior as an escape hatch.
-`--native` (default when implemented) uses the Rust build pipeline.
+Neither flag exists yet (phase 3.5). `--colcon` stays the default until the
+compatibility suite in `docs/phases/7-testing.md` 7.3 passes; after that
+`--native` becomes the default and `--colcon` remains as an escape hatch.
 
 ---
 
@@ -212,11 +203,12 @@ pub fn topological_sort(packages: &[PackageNode]) -> Result<Vec<&PackageNode>> {
     // 5. Error if cycle detected (remaining nodes > 0)
 }
 
-pub struct PackageNode {
+pub struct PackageNode {           // as implemented in topo.rs
     pub name: String,
     pub path: PathBuf,
-    pub build_type: BuildType,  // ament_cmake, ament_python, cmake, cargo_ros2
-    pub deps: PackageDeps,      // build, run, test dep sets
+    pub build_type: Option<String>,   // from <export><build_type>
+    pub build_deps: HashSet<String>,  // depend, build_depend, buildtool_depend
+    pub all_deps: HashSet<String>,    // including run and test deps
 }
 ```
 
@@ -303,47 +295,14 @@ fn build_ament_python(ctx: &BuildContext) -> Result<()> {
 
 ## Parallel Executor
 
-```rust
-pub struct ParallelExecutor {
-    max_workers: usize,
-}
-
-impl ParallelExecutor {
-    pub async fn execute(&self, jobs: Vec<Job>) -> Result<Vec<JobResult>> {
-        let mut pending: HashMap<String, Job> = ...;
-        let mut in_progress: FuturesUnordered<JoinHandle<JobResult>> = ...;
-        let mut completed: HashSet<String> = HashSet::new();
-
-        loop {
-            // Find jobs whose deps are all completed
-            let ready: Vec<Job> = pending.drain_filter(|name, job| {
-                job.deps.iter().all(|d| completed.contains(d))
-            }).map(|(_, j)| j).collect();
-
-            // Spawn up to max_workers
-            for job in ready {
-                while in_progress.len() >= self.max_workers {
-                    let result = in_progress.next().await;
-                    completed.insert(result.name.clone());
-                }
-                in_progress.push(tokio::spawn(job.run()));
-            }
-
-            // Wait for at least one to complete
-            if let Some(result) = in_progress.next().await {
-                completed.insert(result.name.clone());
-                if result.is_err() && !continue_on_error {
-                    break;
-                }
-            }
-
-            if pending.is_empty() && in_progress.is_empty() {
-                break;
-            }
-        }
-    }
-}
-```
+The original proposal sketched an async (tokio) `ParallelExecutor`. The
+implementation in `executor.rs` does not use an async runtime: `Executor::execute`
+spawns worker threads inside `std::thread::scope`, collects results over an
+`mpsc` channel, and drives `BuildGraph::ready()` / `mark_dispatched()` /
+`mark_done()` / `mark_failed()` from the main thread. Results are
+`BuildResult::{Success, Cached, Failed, Skipped}`, and failure handling is
+`OnError::Stop` or `OnError::SkipDownstream`. See `native-builder.md` §4 for
+the full description.
 
 ---
 
@@ -379,32 +338,35 @@ in the right order. Must match colcon's format for interoperability.
 
 ## Compatibility Strategy
 
-### Phase 1: Hybrid (current + escape hatch)
+These stages are internal to this proposal; they are not the numbered phases
+in `docs/phases/`. The current tracking is in `docs/phases/3-build.md`
+3.2–3.5 and `docs/phases/7-testing.md` 7.3.
 
-Keep the current colcon delegation as the default. Add `--colcon` flag to
-force it once native tasks exist. Start implementing `ament_cmake` task.
+### Stage 1: Hybrid (current + escape hatch)
 
-### Phase 2: Native for ament_cmake and ament_python
+Keep the current colcon delegation as the default. Add `--native` and
+`--colcon` flags once the native tasks are wired in.
+
+### Stage 2: Native for ament_cmake and ament_python
 
 These two cover ~95% of ROS 2 packages. Test against real workspaces
 (Autoware 455 packages) to verify output compatibility. Key test:
 source colcon's output and rosup's output, diff the environment.
 
-### Phase 3: Subprocess plugin protocol
+### Stage 3: Subprocess plugin protocol
 
-Define the JSON stdin/stdout protocol. Port `colcon-cargo-ros2` to ship
-a `rosup-task-cargo-ros2` binary alongside the existing colcon plugin.
+Implement the JSON protocol defined in `native-builder.md` §3. Port
+`colcon-cargo-ros2` to ship a `rosup-task-cargo-ros2` binary alongside the
+existing colcon plugin.
 
-### Phase 4: Colcon fallback for unported plugins
+### Stage 4: PyO3 bridge for unported plugins
 
 Any package type with no built-in task and no `rosup-task-*` binary on
-`$PATH` falls back to:
-```
-colcon build --packages-select <pkg> --build-base <dir> --install-base <dir>
-```
-
-This preserves compatibility with all existing colcon plugins without
-requiring any changes to them.
+`$PATH` is built through the PyO3 bridge, which loads the installed colcon
+Python plugin for that type (`pyo3-plugin-bridge.md`). This preserves
+compatibility with existing colcon plugins without requiring changes to
+them. If rosup is built without the `pyo3` feature, such packages are an
+error and the user can fall back to `rosup build --colcon`.
 
 ---
 
@@ -416,7 +378,8 @@ requiring any changes to them.
 - **ament_cmake** CMake modules — the actual CMake code that ament provides
   (`ament_cmake_auto`, `ament_cmake_pytest`, etc.). rosup just invokes cmake;
   the cmake modules are part of the ROS install.
-- **catkin build type** — ROS 1 legacy. Support via fallback only.
+- **catkin build type** — ROS 1 legacy. Support only through the PyO3
+  bridge to `colcon-ros`'s catkin task.
 
 ---
 

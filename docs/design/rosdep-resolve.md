@@ -104,12 +104,17 @@ installer types that rosup doesn't handle directly.
 
 New public API:
 
-- `resolve_all(keys, distro)` — batch-resolve all keys, group by installer,
-  collect failures separately.
-- `install_direct(resolved, dry_run, yes)` — call `apt-get install` / `pip
-  install` directly from grouped results.
-- `ResolveAllResult` — result struct with `by_installer` map and `failures`.
-- `InstalledPackage` — tracks the rosdep key → system package mapping.
+- `resolve(key, distro)` — one `rosdep resolve` call; used while planning,
+  and its installer + packages are stored in `ResolutionMethod::Binary`.
+- `install_direct(resolved, dry_run, yes)` — call `sudo apt-get install` /
+  `pip install` directly, one call per installer.
+- `ResolveAllResult` / `InstalledPackage` — packages grouped by installer,
+  keeping the rosdep key → system package mapping.
+- `is_system_package_installed(installer, pkg)` — `dpkg-query` / `pip show`
+  check used by `Resolver::missing()`.
 
-The resolver's `execute()` now calls `resolve_all()` + `install_direct()`
-instead of `rosdep::install()`.
+The resolver's `execute()` groups the packages already in the plan
+(`group_binary`) and calls `install_direct()`; rosdep is not queried again.
+`resolve_all(keys, distro)` (batch resolve) remains available but is not
+used by the resolver. `rosdep::install()` is the fallback for installers
+other than apt and pip.

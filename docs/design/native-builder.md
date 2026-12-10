@@ -4,26 +4,51 @@ A Rust-native build engine replacing colcon delegation, with DSV-based
 environment setup, incremental builds via fingerprinting, and colcon
 plugin compatibility.
 
+This document is the authoritative design for the native build engine.
+`colcon-rewrite.md` is the original proposal and `pyo3-plugin-bridge.md` is
+the feasibility study for the Python bridge; where they differ from this
+document, this document wins.
+
+## Status
+
+The building blocks of the native engine live in
+`crates/rosup-core/src/build/` and are implemented and unit-tested:
+topological ordering (`topo.rs`), package selection (`selection.rs`), the
+`ament_cmake` and `ament_python` build tasks (`task/`), the colcon
+post-install hook layer (`post_install.rs`), the top-level install scripts
+including colcon's `_local_setup_util_sh.py` (`install_scripts.rs`), the DSV
+parser and environment builder (`dsv.rs`), fingerprinting
+(`fingerprint.rs`), and the parallel executor (`executor.rs`).
+
+They are **not yet wired into `rosup build`**, which still shells out to
+colcon (`crates/rosup-core/src/builder.rs`). The remaining work is tracked in
+`docs/phases/3-build.md`: 3.3 (PyO3 bridge), 3.4 (subprocess plugin
+protocol), and 3.5 (wiring, with `--native` / `--colcon` flags). The default
+stays `--colcon` until the native engine compatibility suite in
+`docs/phases/7-testing.md` 7.3 passes.
+
+There is no built-in plain `cmake` task. Only `ament_cmake` and
+`ament_python` are built in.
+
 ---
 
 ## Overview
 
 ```
-rosup build
+rosup build --native            (planned, phase 3.5)
   │
-  ├─ 1. Discover packages    (colcon_scan — existing)
-  ├─ 2. Parse deps & topo    (BuildGraph — existing)
-  ├─ 3. Apply selection      (SelectionFilter — existing)
-  ├─ 4. Fingerprint check    (skip unchanged packages) ← NEW
-  ├─ 5. For each ready package (parallel executor):
-  │     ├─ 5a. Build env from DSV files             ← NEW
-  │     ├─ 5b. Dispatch to build task
-  │     │      ├─ Built-in: ament_cmake, ament_python, cmake
-  │     │      ├─ Subprocess: rosup-task-<type>
-  │     │      └─ PyO3: colcon Python plugins
-  │     ├─ 5c. Generate colcon hooks (hook/ dir)     ← NEW
-  │     └─ 5d. Update fingerprint
-  └─ 6. Generate top-level install scripts           ← NEW
+  ├─ 1. Discover packages    (colcon_scan)
+  ├─ 2. Parse deps & topo    (BuildGraph, topo.rs)
+  ├─ 3. Apply selection      (apply_selection, selection.rs)
+  ├─ 4. For each ready package (Executor, executor.rs):
+  │     ├─ 4a. Fingerprint check → report Cached if unchanged (fingerprint.rs)
+  │     ├─ 4b. Build env from deps' DSV files (dsv.rs)
+  │     ├─ 4c. Resolve and run the build task (see §3):
+  │     │      built-in → subprocess → PyO3 → error
+  │     │      (built-in tasks run post_install() themselves: hook/ dir,
+  │     │       package.dsv, colcon-core/packages, ament index extras)
+  │     └─ 4d. Save fingerprint
+  └─ 5. Generate top-level install scripts once (install_scripts.rs)
 ```
 
 ---
@@ -114,38 +139,50 @@ This replaces the 25-second bash subprocess with a ~1ms Rust operation.
 |-----------------------------------|------------------------------------------------|-----------------------------------------|
 | `package.xml`                     | SHA-256 of content                             | Dep changes trigger rebuild             |
 | `CMakeLists.txt`                  | SHA-256 of content                             | Build config changes                    |
-| Source files (`src/`, `include/`) | SHA-256 of each file's mtime+size              | Faster than full content hash           |
-| `rosup.toml` build config         | Hash of `cmake_args`, `symlink_install`        | Config changes trigger rebuild          |
-| Dependency fingerprints           | Hash of dep install paths + their fingerprints | Dep rebuild triggers downstream rebuild |
+| Source files (`src/`, `include/`) | SHA-256 over each file's mtime+size (sorted by path) | Faster than full content hash     |
+| `rosup.toml` build config         | SHA-256 of `cmake_args` and `symlink_install`  | Config changes trigger rebuild          |
+| Dependency fingerprints           | SHA-256 of `(dep name, dep summary hash)` pairs, sorted by name; workspace members only | Dep rebuild triggers downstream rebuild |
+
+A missing file (for example `CMakeLists.txt` in an `ament_python` package)
+hashes to the empty string.
 
 ### Fingerprint file
 
-Stored at `build/<pkg>/.rosup_fingerprint`:
+Stored at `<build_base>/.rosup_fingerprint`, i.e.
+`build/<pkg>/.rosup_fingerprint`. The values are bare lowercase hex SHA-256
+digests, with no algorithm prefix and no timestamp. This is exactly what
+`serialize_fingerprint()` in `fingerprint.rs` writes:
 
 ```toml
 [fingerprint]
-package_xml = "sha256:abc123..."
-cmake_lists = "sha256:def456..."
-source_hash = "sha256:789..."
-build_config = "sha256:..."
-dep_hash = "sha256:..."
-timestamp = "2026-04-02T12:00:00Z"
+package_xml = "5d41402abc4b2a76..."
+cmake_lists = "9f86d081884c7d65..."
+source_hash = "2c26b46b68ffc68f..."
+build_config = "fcde2b2edba56bf4..."
+dep_hash = "e3b0c44298fc1c14..."
 ```
+
+(Each value is a full 64-character digest; they are shortened here.)
+
+A file that is missing, unparsable, or lacks any of the five keys is treated
+as "no previous fingerprint".
 
 ### Build decision
 
 ```rust
-fn should_rebuild(pkg: &PackageNode, build_base: &Path) -> bool {
-    let fp_path = build_base.join(&pkg.name).join(".rosup_fingerprint");
-    let old_fp = Fingerprint::load(&fp_path);
-    let new_fp = Fingerprint::compute(pkg);
-
-    match old_fp {
-        None => true,      // never built
-        Some(old) => old != new,  // changed
+pub fn should_rebuild(inputs: &FingerprintInputs<'_>, build_base: &Path) -> bool {
+    let new_fp = Fingerprint::compute(inputs);
+    match Fingerprint::load(build_base) {
+        None => true,                 // never built, or unreadable file
+        Some(old_fp) => old_fp != new_fp,
     }
 }
 ```
+
+`Fingerprint::summary_hash()` collapses a package's fingerprint into one hash;
+downstream packages feed it into their `dep_hash`, so a rebuilt dependency
+invalidates its dependents. The fingerprint is saved only after a successful
+build.
 
 ### Interaction with cmake's own caching
 
@@ -166,58 +203,100 @@ This two-level approach gives us the best of both worlds.
 
 ## 3. Plugin System for 3rd Party Build Types
 
-### Task dispatch order
+### Task resolution order
+
+This is the single task-resolution order for the native engine.
+`colcon-rewrite.md` and `pyo3-plugin-bridge.md` defer to it. When rosup
+encounters a package whose `<build_type>` is `T`:
+
+1. **Built-in task** compiled into rosup: `ament_cmake` (`ros.ament_cmake`)
+   or `ament_python` (`ros.ament_python`).
+2. **Subprocess plugin**: an executable named `rosup-task-<T>` on `$PATH`
+   (phase 3.4).
+3. **PyO3 bridge**: an installed colcon Python plugin registered for `T`
+   under the `colcon_core.task.build` entry point group, available only when
+   rosup is compiled with the `pyo3` cargo feature (phase 3.3).
+4. **Error**: "unsupported build type: T". The user can fall back to
+   `rosup build --colcon` for the whole workspace.
+
+There is no per-package colcon fallback inside the native engine: mixing a
+per-package `colcon build --packages-select` into a native build would
+reintroduce the per-package colcon start-up cost this engine exists to
+remove.
+
+A built-in plain `cmake` task (for non-ROS CMake packages with
+`<build_type>cmake</build_type>`) is **not implemented**. It is a possible
+future addition; until then such packages go through steps 2 and 3 like any
+other non-built-in type.
+
+The dispatch function does not exist yet; it is part of phase 3.5. A sketch:
 
 ```rust
-fn get_build_task(build_type: &str) -> Box<dyn BuildTask> {
+fn resolve_build_task(build_type: &str) -> Result<Box<dyn BuildTask>, TaskError> {
     match build_type {
         // 1. Built-in tasks (compiled into rosup)
-        "ament_cmake" | "ros.ament_cmake" => Box::new(AmentCmakeBuildTask),
-        "ament_python" | "ros.ament_python" => Box::new(AmentPythonBuildTask),
-        "cmake" => Box::new(CmakeBuildTask),
+        "ament_cmake" | "ros.ament_cmake" => Ok(Box::new(AmentCmakeBuildTask)),
+        "ament_python" | "ros.ament_python" => Ok(Box::new(AmentPythonBuildTask)),
 
         // 2. Subprocess plugins (rosup-task-<type> on $PATH)
         _ if find_subprocess_plugin(build_type).is_some() => {
-            Box::new(SubprocessTask::new(build_type))
+            Ok(Box::new(SubprocessTask::new(build_type)))
         }
 
         // 3. PyO3 bridge (colcon Python plugins)
         #[cfg(feature = "pyo3")]
         _ if find_pyo3_plugin(build_type).is_some() => {
-            Box::new(PyO3Task::new(build_type))
+            Ok(Box::new(PyO3Task::new(build_type)))
         }
 
         // 4. Error
-        _ => panic!("unsupported build type: {build_type}"),
+        _ => Err(TaskError::Other(format!("unsupported build type: {build_type}"))),
     }
 }
 ```
 
 ### Built-in tasks share a common post-install step
 
-After any built-in task completes cmake/pip install, a shared
-`post_install()` function generates the colcon hook layer:
+Each built-in task calls `post_install::post_install()` at the end of its
+own `build()`, after `cmake --install` or `pip install` has finished. It
+generates the colcon layer that cmake and pip do not produce:
 
 ```rust
-fn post_install(ctx: &BuildContext) -> Result<()> {
-    // Generate hook/ directory
-    generate_colcon_hooks(&ctx.install_base, &ctx.pkg_name)?;
-    // Write colcon-core/packages/<name>
-    write_runtime_deps(&ctx.install_base, &ctx.pkg_name, &ctx.runtime_deps)?;
-    // Write ament index if not already done by cmake
-    ensure_ament_index(&ctx.install_base, &ctx.pkg_name)?;
-    // Write .catkin marker
-    write_catkin_marker(&ctx.install_base)?;
-    // Update fingerprint
-    Fingerprint::save(&ctx.build_base, &ctx.pkg_name, &new_fingerprint)?;
+pub fn post_install(
+    install_base: &Path,
+    pkg_name: &str,
+    runtime_deps: &[String],
+    ament_prefix_path: Option<&str>,
+) -> Result<(), PostInstallError> {
+    let hooks = generate_colcon_hooks(install_base, pkg_name)?; // hook/*.{dsv,sh}
+    write_package_dsv(install_base, pkg_name, &hooks)?;         // overwrites ament's package.dsv
+    write_package_shell_scripts(install_base, pkg_name, &hooks)?; // package.{sh,bash,zsh}
+    write_runtime_deps(install_base, pkg_name, runtime_deps)?;  // share/colcon-core/packages/<pkg>
+    write_ament_index_entries(install_base, pkg_name, runtime_deps, ament_prefix_path)?;
+                                    // parent_prefix_path, package_run_dependencies
+    write_catkin_marker(install_base)?;                         // .catkin
     Ok(())
 }
 ```
 
+The ament layer is not touched by `post_install()`. For `ament_cmake`
+packages, `cmake --install` already produces it. For `ament_python`
+packages, where pip does not, the task itself writes `package.xml`, the
+ament index `packages/<pkg>` marker (`ament_index.rs`), and the
+`environment/` hooks and `local_setup.*` files (`environment.rs`) before
+calling `post_install()`.
+
+Saving the fingerprint is **not** part of `post_install()`. The executor's
+build closure saves it after the task returns successfully (step 4d in the
+overview).
+
 ### Subprocess plugin protocol
 
-External plugins are standalone binaries. rosup passes build context
-as JSON on stdin:
+This is a proposal; the protocol is implemented in phase 3.4. It is the
+only subprocess protocol definition; `colcon-rewrite.md` points here.
+
+External plugins are standalone binaries named `rosup-task-<build_type>`.
+rosup passes the build context as a single JSON object on stdin:
 
 ```json
 {
@@ -234,8 +313,10 @@ as JSON on stdin:
 }
 ```
 
-The plugin does its work (cargo build, etc.) and exits with 0/1.
-rosup runs `post_install()` afterwards to generate hooks.
+The plugin does its work (cargo build, etc.) and reports the result through
+its exit code alone: 0 is success, anything else is failure. Its stdout and
+stderr are treated as build log output and are not parsed. After a
+successful exit, rosup runs `post_install()` to generate the colcon layer.
 
 ### PyO3 plugin bridge
 
@@ -264,73 +345,64 @@ fn build_via_pyo3(build_type: &str, ctx: &BuildContext) -> Result<()> {
 
 ## 4. Parallel Executor
 
-### Design
+Implemented in `executor.rs`. It uses plain `std` threads, not an async
+runtime: worker threads are spawned inside `std::thread::scope` (so they can
+borrow the build closure) and report back over an `mpsc` channel. The main
+thread owns the `BuildGraph` and does all scheduling.
 
 ```rust
-pub struct Executor {
-    max_workers: usize,
-    on_error: OnError,
+pub enum OnError {
+    Stop,           // stop spawning new jobs, wait for running ones, return
+    SkipDownstream, // --continue-on-error: skip dependents of the failed
+                    // package, keep building independent packages
 }
 
-pub enum OnError {
-    Stop,           // default: stop on first failure
-    SkipDownstream, // --continue-on-error: skip dependents of failed
+pub enum BuildOutcome { Built, Cached }   // returned by the build closure
+
+pub enum BuildResult {
+    Success { name: String, duration: Duration },
+    Cached  { name: String },
+    Failed  { name: String, error: String, duration: Duration },
+    Skipped { name: String, reason: String },   // downstream of a failure
+}
+
+pub struct Executor {
+    pub max_workers: usize,
+    pub on_error: OnError,
 }
 
 impl Executor {
-    pub fn run(
-        &self,
-        graph: &mut BuildGraph,
-        build_fn: impl Fn(&PackageNode) -> Result<()> + Send + Sync,
-    ) -> Vec<BuildResult> {
-        let pool = ThreadPool::new(self.max_workers);
-        let (tx, rx) = channel();
-        let mut results = Vec::new();
-
-        loop {
-            // Get packages with all deps satisfied
-            let ready = graph.ready();
-            if ready.is_empty() && graph.is_empty() {
-                break;
-            }
-
-            // Spawn ready packages
-            for pkg in ready {
-                let tx = tx.clone();
-                let pkg = pkg.clone();
-                pool.execute(move || {
-                    let result = build_fn(&pkg);
-                    tx.send((pkg.name.clone(), result)).unwrap();
-                });
-            }
-
-            // Wait for any completion
-            let (name, result) = rx.recv().unwrap();
-            match &result {
-                Ok(()) => {
-                    graph.mark_done(&name);
-                }
-                Err(e) => {
-                    match self.on_error {
-                        OnError::Stop => {
-                            results.push(BuildResult::Failed(name, e));
-                            break;
-                        }
-                        OnError::SkipDownstream => {
-                            // Remove this package and all dependents
-                            graph.mark_failed(&name);
-                            results.push(BuildResult::Failed(name, e));
-                        }
-                    }
-                }
-            }
-            results.push(BuildResult::Success(name));
-        }
-
-        results
-    }
+    pub fn execute<F, P>(&self, graph: &mut BuildGraph, build_fn: F, progress_fn: P)
+        -> BuildSummary
+    where
+        F: Fn(&PackageNode) -> Result<BuildOutcome, String> + Send + Sync,
+        P: FnMut(&ProgressEvent);
 }
 ```
+
+The scheduling loop in `execute()`:
+
+1. Unless spawning has been stopped, take up to `max_workers - active_jobs`
+   packages from `graph.ready()`, call `graph.mark_dispatched()` on each so
+   it is not returned again, emit `ProgressEvent::Starting`, and spawn a
+   scoped thread that runs `build_fn` and sends the outcome on the channel.
+2. If no jobs are active and nothing is ready, exit the loop.
+3. Otherwise block on the channel for one result.
+   - `Ok(Built)` / `Ok(Cached)`: `graph.mark_done()` releases dependents;
+     record `Success` or `Cached`; emit `ProgressEvent::Finished`.
+   - `Err(message)`: record `Failed`; emit `ProgressEvent::Failed`. With
+     `OnError::Stop`, no new jobs are spawned and the loop drains the jobs
+     already running. With `OnError::SkipDownstream`, `graph.mark_failed()`
+     removes the failed package's transitive dependents and each is
+     recorded as `Skipped` with the reason "dependency <name> failed".
+
+`execute()` returns a `BuildSummary` holding all results and the total
+duration, with `succeeded()`, `cached()`, `failed()`, `skipped()`, and
+`has_failures()` helpers.
+
+The fingerprint check lives inside `build_fn`: the closure returns
+`Ok(BuildOutcome::Cached)` without running the task when
+`should_rebuild()` is false.
 
 ### Progress output
 
@@ -375,7 +447,7 @@ who install additional packages after the build would not see them.
 
 | Context                                         | Method             | Dynamic?              | Performance |
 |-------------------------------------------------|--------------------|-----------------------|-------------|
-| **Build-time** env setup (step 5a)              | DSV parser in Rust | No (exact deps known) | ~1ms        |
+| **Build-time** env setup (step 4b)              | DSV parser in Rust | No (exact deps known) | ~1ms        |
 | **Source-time** env setup (`source setup.bash`) | Python helper      | Yes (scans directory) | ~0.5s       |
 
 The DSV parser handles build-time (where performance matters and deps
@@ -385,7 +457,11 @@ interactive operation).
 
 ### Implementation
 
-- Copy colcon's `_local_setup_util_sh.py` to `install/` unchanged.
+Implemented in `install_scripts.rs` (`generate_install_scripts()`), which
+runs once after all packages are built:
+
+- Ship colcon's `_local_setup_util_sh.py` to `install/` verbatim (embedded from
+  `install_scripts_local_setup_util_sh.py`).
   This guarantees compatibility with colcon's ecosystem (e.g.
   `colcon test-result`, IDE integrations that source the workspace).
 - Generate `install/setup.{bash,sh,zsh}` — sources chained prefixes
@@ -400,7 +476,7 @@ interactive operation).
 ## 6. Full Build Flow
 
 ```
-rosup build
+rosup build --native            (planned, phase 3.5)
   │
   ├─ Load rosup.toml
   ├─ Discover packages (colcon_scan)
@@ -409,17 +485,17 @@ rosup build
   ├─ Build dependency graph (BuildGraph)
   ├─ Load base env (source overlays via DSV)
   │
-  ├─ For each package (parallel, respecting deps):
-  │   ├─ Check fingerprint → skip if unchanged
+  ├─ Executor::execute — for each package (parallel, respecting deps):
+  │   ├─ Check fingerprint → return Cached if unchanged
   │   ├─ Build env from deps' DSV files (Rust, ~1ms)
-  │   ├─ Dispatch to build task:
-  │   │   ├─ ament_cmake: cmake configure → build → install
-  │   │   ├─ ament_python: pip install
-  │   │   └─ others: subprocess or PyO3
-  │   ├─ Post-install: generate hook/ + colcon-core/packages/
-  │   └─ Save fingerprint
+  │   ├─ Resolve and run the build task (built-in → subprocess → PyO3 → error):
+  │   │   ├─ ament_cmake: cmake configure → build → install → post_install()
+  │   │   ├─ ament_python: pip install → ament layer → post_install()
+  │   │   └─ others: subprocess or PyO3 plugin, then post_install()
+  │   └─ Save fingerprint (on success only)
   │
-  ├─ Generate top-level setup.bash (static, no Python)
+  ├─ Generate top-level install scripts once: setup.*, local_setup.*,
+  │  and colcon's _local_setup_util_sh.py (Python is needed at source time)
   └─ Print summary (built/cached/failed/skipped)
 ```
 
@@ -427,16 +503,17 @@ rosup build
 
 ## Implementation Order
 
-| Phase | What                                 | Deps    | Effort |
-|-------|--------------------------------------|---------|--------|
-| A     | DSV parser + env builder             | none    | Small  |
-| B     | Fingerprint + skip logic             | none    | Medium |
-| C     | Colcon hook generation (`hook/` dir) | A       | Small  |
-| D     | Top-level install scripts            | A, C    | Medium |
-| E     | Wire into executor loop              | A, B, C | Medium |
-| F     | Parallel executor                    | E       | Medium |
-| G     | Subprocess plugin protocol           | E       | Small  |
-| H     | PyO3 bridge                          | E       | Medium |
+| Step | What                                 | Deps    | Status                      |
+|------|--------------------------------------|---------|-----------------------------|
+| A    | DSV parser + env builder             | none    | Done (`dsv.rs`)             |
+| B    | Fingerprint + skip logic             | none    | Done (`fingerprint.rs`)     |
+| C    | Colcon hook generation (`hook/` dir) | A       | Done (`post_install.rs`)    |
+| D    | Top-level install scripts            | A, C    | Done (`install_scripts.rs`) |
+| E    | Parallel executor                    | none    | Done (`executor.rs`)        |
+| F    | PyO3 bridge                          | E       | Open: phase 3.3             |
+| G    | Subprocess plugin protocol           | E       | Open: phase 3.4             |
+| H    | Wire into `rosup build` (`--native`) | A–E     | Open: phase 3.5             |
 
-Start with A (DSV parser) — it unblocks everything else and delivers
-the biggest performance win immediately.
+`--native` becomes the default only after the compatibility suite in
+`docs/phases/7-testing.md` 7.3 passes; until then `rosup build` keeps
+delegating to colcon.

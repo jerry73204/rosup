@@ -6,7 +6,8 @@ released, and keeping all external sources and artifacts out of the user's
 project directory.
 
 Related: `docs/design/build-environment.md`, `docs/design/build-profiles.md`,
-`docs/phases/14-cargo-like-workflow.md`.
+`docs/phases/2-dependency-resolution.md` (2.5–2.8),
+`docs/phases/3-build.md` (3.7).
 
 ---
 
@@ -33,16 +34,16 @@ Related: `docs/design/build-environment.md`, `docs/design/build-profiles.md`,
 
 ---
 
-## Current state (as of commit 605cde7)
+## Starting point (commit 605cde7; rows marked fixed changed since)
 
 | Aspect | Today | Problem |
 |---|---|---|
-| Auto install | ~~`cmd_build` calls `check_deps_resolved`, which only fails on *unresolvable* deps~~ | Fixed in Phase 14.1 |
+| Auto install | ~~`cmd_build` calls `check_deps_resolved`, which only fails on *unresolvable* deps~~ | Fixed (Phase 2.5) |
 | Source version | `rosdistro.rs` uses `source.version` (dev branch, e.g. `humble`) | Builds unreleased code that drifts daily and differs from the apt binary |
 | Version constraints | `version_gte`/`version_lt`/... parsed in `package_xml.rs` | Never checked |
 | Source location | Bare clone in `~/.rosup/src/<repo>.git`, worktree in `<project>/.rosup/src/<repo>` | External sources live inside the user project |
 | Dep artifacts | `<project>/.rosup/build`, `<project>/.rosup/install` | Rebuilt per project; one merged prefix |
-| Dep layer rebuild | ~~`build_dep_layer` skips if `.rosup/install` is non-empty~~ | Fixed in Phase 14.1 |
+| Dep layer rebuild | ~~`build_dep_layer` skips if `.rosup/install` is non-empty~~ | Fixed (Phase 2.5) |
 | Index location | Hard-coded rosdistro cache URL | No private registry support |
 
 ---
@@ -62,14 +63,20 @@ what each step checks.
 7. Unresolved                 error
 ```
 
-`source-preference = "source"` skips step 5. A new value `"dev"` makes step 6
-use `source.url` @ `source.version` (today's behaviour) instead of the release
-tag.
+`source-preference = "source"` skips step 5; `"binary"` skips step 6.
+Which ref step 6 checks out is a separate setting, so it combines with any
+`source-preference`:
+
+```toml
+[resolve]
+source-ref = "release"   # default: release repo @ release tag
+# source-ref = "dev"     # source.url @ source.version (development branch; today's behaviour)
+```
 
 ### Plan vs. satisfied
 
 The resolver's `plan()` classifies deps. `missing()` (implemented in Phase
-14.1) reports which planned deps are not yet **satisfied** on this machine:
+2.5) reports which planned deps are not yet **satisfied** on this machine:
 
 | Method | Satisfied when |
 |---|---|
@@ -284,7 +291,9 @@ everything. `rosup cache list` shows size per distro/package.
 ```
 
 `rosup resolve` keeps running steps 2–7 without building the workspace, for
-CI images and for warming the cache. `--no-resolve` on `build` skips 2–7.
+CI images and for warming the cache. `--no-resolve` on `build` skips 2–6
+(no install, no fetch) but still runs step 7 for source deps that are
+already fetched, as today.
 
 ---
 
@@ -294,7 +303,8 @@ CI images and for warming the cache. `--no-resolve` on `build` skips 2–7.
   is discouraged on modern Ubuntu (PEP 668). Options: `--user`, a per-distro
   venv under the cache, or refuse with a hint. Proposal: per-distro venv
   added to the build environment.
-- **Non-Debian hosts.** `satisfy()` for binary deps assumes `dpkg-query`.
+- **Non-Debian hosts.** `missing()` checks binary deps with `dpkg-query`
+  (apt) and `pip show` (pip) only.
   Other installers (dnf, brew) report "unknown" and fall back to letting the
   installer decide.
 - **Shared cache on CI.** The cache root is position-independent except for

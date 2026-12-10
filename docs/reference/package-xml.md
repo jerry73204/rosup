@@ -113,17 +113,24 @@ included based on environment variables.
 ### Syntax
 
 ```
-expression := condition | binop
+expression := condition | binop | '(' expression ')'
 condition  := term operator term
 binop      := expression 'and' expression | expression 'or' expression
 operator   := '==' | '!=' | '>=' | '>' | '<=' | '<'
 term       := $VARIABLE | "literal" | 'literal' | bare_literal
 ```
 
-- Variables are prefixed with `$`. Unknown variables resolve to `""`.
+- Variables are prefixed with `$`. `and` binds tighter than `or`;
+  parentheses group.
 - Comparisons are **lexicographic strings**, not numeric — use with care on
   version numbers (`"2" > "10"` is `True`).
-- Parentheses are **not** supported.
+- In `catkin_pkg`, variables come from the environment and unknown ones
+  resolve to `""`.
+
+**rosup's evaluation** (`condition.rs`): only `$ROS_VERSION` is bound (to
+`"2"`). A comparison involving any other variable — including
+`$ROS_DISTRO` — evaluates to `true`, so the dependency is kept
+(conservative). Malformed expressions also keep the dependency.
 
 ### Standard ROS 2 condition variables
 
@@ -133,7 +140,8 @@ term       := $VARIABLE | "literal" | 'literal' | bare_literal
 | `$ROS_DISTRO` | `"jazzy"`, `"iron"`, `"rolling"` | Distribution name |
 | `$ROS_PYTHON_VERSION` | `"3"` | Always `"3"` in ROS 2 |
 
-Any environment variable is accessible. Missing variables default to `""`.
+In `catkin_pkg` any environment variable is accessible; rosup binds only
+`$ROS_VERSION` (see above).
 
 ### Examples
 

@@ -6,9 +6,12 @@ Discovered by testing rosup against three production workspaces:
 - **AutoSDV** — 113 packages, nested sub-workspaces, sensor drivers
 - **cuda_ndt_matcher** — 5 packages, mixed Rust + ROS workspace
 
+All cases below are covered by tests (Phase 7.2) and the bugs in 9–11 are
+fixed; the "current"/"fixed" notes record what was found at the time.
+
 ---
 
-## Edge Cases to Cover in Tests
+## Edge Cases
 
 ### 1. Nested test packages pollute auto-discovery
 
@@ -20,8 +23,10 @@ copy of another project (66 `package.xml` files) for benchmarking. No
 Colcon's behavior. The fix is for the user to add a `COLCON_IGNORE` marker
 or use `exclude` patterns.
 
-**Test idea:** Verify that `exclude = ["src/**/tests/**"]` correctly filters
-deeply nested test packages from discovery.
+**Test:** `exclude` entries are concrete directory paths (globs and `**` are
+not supported), so the nested copies are excluded by listing their
+directories, e.g. `exclude = ["src/a/tests", "src/b/tests"]`
+(`deep_exclude_*` tests in `project.rs`).
 
 ### 2. Packages-do-not-nest rule with sub-workspaces
 
@@ -82,13 +87,14 @@ and the `interleaved_depend.xml` fixture.
 ### 6. Workspace member depends on sibling package
 
 **Scenario:** `pkg_launch` depends on `pkg_core`, and both are workspace
-members. In workspace mode, `collect_dep_names` should exclude `pkg_core`
-from the external resolver because Colcon builds it from source.
+members. `Project::external_deps()` excludes `pkg_core` from the external
+resolver because Colcon builds it from source.
 
 **Expected:** `pkg_core` does not appear in the resolver's dependency list.
 
 **Test idea:** Create a workspace with two packages where one depends on the
-other. Run `collect_dep_names` and verify the sibling dep is excluded.
+other. Verify the sibling dep is not sent to the resolver
+(`workspace_sibling_deps_excluded_from_resolve`).
 
 ### 7. Large workspace discovery count (450+ packages)
 
@@ -100,26 +106,26 @@ discovered members are sorted lexicographically.
 **Status:** Performance is confirmed fast. No unit test needed for this
 specific count, but the sorting guarantee should be tested.
 
-### 8. `exclude` with deep glob patterns
+### 8. `exclude` of deeply nested directories
 
-**Scenario:** `exclude = ["src/**/tests/**"]` should filter packages nested
-multiple levels deep under any `tests/` directory.
+**Scenario:** Packages nested several levels deep under a `tests/`
+directory must be excluded.
 
-**Expected:** Packages under `src/localization/cuda_ndt_matcher/tests/` are
-excluded from discovery even though they're 4 levels deep.
-
-**Test idea:** Create a deep directory tree with packages at various depths.
-Apply `exclude = ["**/tests/**"]` and verify correct filtering.
+**Expected:** An exclude entry for the directory
+(`src/localization/cuda_ndt_matcher/tests`) prunes everything below it.
+Glob patterns such as `src/**/tests/**` are **not** supported in
+`exclude`; `rosup exclude` rejects `**` and expands a `*` in the last
+segment into concrete paths.
 
 ### 9. HTTP 404 from rosdistro for invalid distro name
 
 **Scenario:** `rosup search --distro nonexistent` downloads a 404 page and
 tries to gunzip it.
 
-**Expected (current):** "failed to decompress cache: invalid gzip header" —
-misleading.
+**Found:** "failed to decompress cache: invalid gzip header" — misleading.
 
-**Expected (fixed):** "distro `nonexistent` not found" or similar.
+**Now:** `distro "nonexistent" not found in rosdistro index (HTTP 404)`
+(KI-008, fixed).
 
 **Test idea:** Unit test `fetch_and_store` with a mock HTTP response
 returning 404. Verify a clear error, not a gzip error.
@@ -129,9 +135,10 @@ returning 404. Verify a clear error, not a gzip error.
 **Scenario:** `rosup.toml` has `overlays = ["/opt/autoware/1.5.0"]` but
 the binary is not installed on this dev machine.
 
-**Expected (current):** Every rosup command fails (even `search`, `sync`).
+**Found:** Every rosup command failed (even `search`, `sync`).
 
-**Expected (fixed):** Commands that don't need overlays should still work.
+**Now:** Only `resolve`, `build`, `test`, `run`, and `launch` apply overlays
+(KI-009, fixed).
 
 **Test idea:** Configure an overlay pointing to a non-existent path. Verify
 `sync`, `search`, and `add` still work (or produce a warning, not a hard
@@ -142,10 +149,9 @@ error). Verify `build` and `test` do fail (they need overlays).
 **Scenario:** Workspace uses auto-discovery (`members` absent). User runs
 `rosup add dep -p pkg_name`.
 
-**Expected (current):** Always fails — `find_member_xml` skips auto-discovery.
+**Found:** Always failed — `find_member_xml` skipped auto-discovery.
 
-**Expected (fixed):** Discovers the package via `colcon_scan` or
-`project.members()`.
+**Now:** Discovers the package via `colcon_scan` (KI-007, fixed).
 
 **Test idea:** Create an auto-discovery workspace. Call the equivalent of
 `find_member_xml` with a valid package name. Verify it finds the package.
@@ -157,5 +163,4 @@ The repository is cloned into `$CWD/nav2_core/`. Colcon does not mandate
 `src/` — packages can live anywhere in the workspace tree.
 
 **Expected:** Clone lands at `$CWD/<repo_name>`. This is correct behavior.
-Users who prefer `src/` should `cd src/` first or use `--destination src/`
-(planned, see KI-005/KI-011).
+Users who prefer `src/` use `--destination src/` (KI-005, fixed).

@@ -1,5 +1,11 @@
 # Builder Architecture — How rosup interacts with Colcon components
 
+> **Status:** `rosup build` today runs the pipeline below by shelling out to
+> colcon (`crates/rosup-core/src/builder.rs`). The native engine's building
+> blocks in `crates/rosup-core/src/build/` are implemented and unit-tested
+> but not yet wired in; see `native-builder.md` (authoritative design) and
+> `docs/phases/3-build.md` 3.3–3.5.
+
 ## The Build Pipeline
 
 ```
@@ -83,8 +89,9 @@ The result: `CMAKE_PREFIX_PATH`, `AMENT_PREFIX_PATH`, `LD_LIBRARY_PATH`,
 `AMENT_PREFIX_PATH` manually. This works because colcon handles the per-
 package env internally.
 
-**rosup's native builder needs to:** Replicate this per-package environment
-setup (see "Critical Path" below).
+**rosup's native builder:** Replicates this per-package environment setup
+by reading the dependencies' DSV files in Rust (`build/dsv.rs`,
+`build_package_env()`); see "The critical path" below.
 
 #### 2b. Run cmake configure + build + install
 
@@ -101,7 +108,7 @@ ament_cmake generates during install:
 - `share/<pkg>/cmake/` — CMake config files
 - `share/ament_index/` — ament index entries
 
-**rosup equivalent:** `AmentCmakeBuildTask`. Already implemented.
+**rosup equivalent:** `AmentCmakeBuildTask` (`build/task/ament_cmake.rs`).
 
 #### 2c. Post-install: colcon adds its hooks
 
@@ -117,9 +124,14 @@ After cmake install, the build task:
 
 3. **Writes `colcon-core/packages/<pkg>`** — runtime deps for topo sourcing
 
-These files are generated per-package, immediately after that package's
-build completes. This means the NEXT package in the build order can
-source this package's `package.sh` in step 2a.
+These files are generated per package, immediately after that package's
+install step, inside the package's own build task. This means the next
+package in the build order can source this package's `package.sh` in
+step 2a. Only the top-level install scripts (Step 3) are generated once, at
+the end of the whole build.
+
+**rosup equivalent:** `post_install::post_install()` (`build/post_install.rs`),
+called at the end of each built-in task's `build()`.
 
 ### Step 3: Top-level install scripts (once, after all packages)
 
@@ -151,36 +163,34 @@ eval "${_colcon_ordered_commands}"
 
 ## What rosup needs to implement for native builds
 
-### Already done ✅
+All components below are implemented in `crates/rosup-core/src/build/` (or
+existing modules) and unit-tested. What remains is wiring them into
+`rosup build` (phase 3.5) plus the plugin paths (3.3 PyO3, 3.4 subprocess).
 
-| Component                        | rosup module                 |
-|----------------------------------|------------------------------|
-| Package discovery                | `init::colcon_scan()`        |
-| Package.xml parsing              | `package_xml.rs`             |
-| Topological sort                 | `build/topo.rs`              |
-| Package selection                | `build/selection.rs`         |
-| ament index markers              | `build/ament_index.rs`       |
-| ament env hooks (`environment/`) | `build/environment.rs`       |
-| colcon runtime deps file         | `build/ament_index.rs`       |
-| cmake configure/build/install    | `build/task/ament_cmake.rs`  |
-| pip install                      | `build/task/ament_python.rs` |
+| Component                                    | rosup module                 |
+|----------------------------------------------|------------------------------|
+| Package discovery                            | `init::colcon_scan()`        |
+| Package.xml parsing                          | `package_xml.rs`             |
+| Topological sort                             | `build/topo.rs`              |
+| Package selection                            | `build/selection.rs`         |
+| ament index marker (ament_python)            | `build/ament_index.rs`       |
+| ament env hooks (`environment/`, ament_python) | `build/environment.rs`     |
+| cmake configure/build/install                | `build/task/ament_cmake.rs`  |
+| pip install                                  | `build/task/ament_python.rs` |
+| Build environment setup (2a)                 | `build/dsv.rs`               |
+| colcon hooks (`hook/` dir) (2c)              | `build/post_install.rs`      |
+| `package.dsv` / `package.{sh,bash,zsh}` (2c) | `build/post_install.rs`      |
+| colcon runtime deps file (2c)                | `build/post_install.rs`      |
+| Top-level install scripts (Step 3)           | `build/install_scripts.rs`   |
+| Incremental build (fingerprints)             | `build/fingerprint.rs`       |
+| Parallel executor                            | `build/executor.rs`          |
 
-### Not yet done ❌
+### The critical path: build environment (2a)
 
-| Component                              | Approach                                                                         |
-|----------------------------------------|----------------------------------------------------------------------------------|
-| **Build environment setup** (3a)       | Source dep `package.sh` scripts or construct env from DSV files                  |
-| **colcon hooks** (`hook/` dir) (3d)    | Generate `cmake_prefix_path`, `pkg_config_path`, `ros_package_path` DSV+sh files |
-| **`package.dsv` update**               | Include `hook/` entries alongside `local_setup` entries                          |
-| **Top-level install scripts** (Step 4) | Copy `_local_setup_util_sh.py`, generate `setup.bash`                            |
-| **Parallel executor**                  | Dep-aware job scheduler using `BuildGraph::ready()`/`mark_done()`                |
-
-### The critical path: build environment (3a)
-
-The most important missing piece is how rosup sets up the environment
-for each package's cmake invocation. Currently it only sets
-`AMENT_PREFIX_PATH`. It needs to also set `CMAKE_PREFIX_PATH`,
-`LD_LIBRARY_PATH`, `PKG_CONFIG_PATH`, etc.
+The most important piece is how rosup sets up the environment for each
+package's cmake invocation. The colcon-delegating builder only sets
+`AMENT_PREFIX_PATH` and lets colcon do the rest. The native engine must also
+set `CMAKE_PREFIX_PATH`, `LD_LIBRARY_PATH`, `PKG_CONFIG_PATH`, etc.
 
 Two approaches:
 
@@ -234,12 +244,14 @@ interpreter startup and ROS env chain sourcing dominate.
 The no-op rebuild goes from 25s to ~0.2s. This is the primary
 motivation for the native builder.
 
-### Recommendation
+### Decision
 
-**Start with Approach B (DSV parsing).** The DSV format is simple
+**Approach B (DSV parsing) was chosen and is implemented in `build/dsv.rs`.** The DSV format is simple
 (`action;VAR;suffix`), we already know all the action types, and
-the performance win is massive. Use diff tests against Approach A's
-output to verify correctness.
+the performance win is massive. Correctness is to be verified by diffing
+against Approach A's output (`docs/phases/7-testing.md` 7.3).
 
-Approach A (sourcing package.sh) remains as a `--compat` fallback for
-edge cases where DSV parsing doesn't produce identical results.
+Approach A (sourcing package.sh) is not implemented. If the compatibility
+suite finds cases where DSV parsing does not produce identical results, it
+could be added as an opt-in fallback; until then `rosup build --colcon` is
+the escape hatch.

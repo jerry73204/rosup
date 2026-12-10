@@ -50,49 +50,44 @@ repos. The `git` form points to a single repo using Cargo's
 
 ### Resolution order
 
-```
-1. Workspace member       (colcon builds from source)
-2. User override          ([resolve.overrides])
-3. Ament-installed        (AMENT_PREFIX_PATH)
-4. rosdep binary          (apt/pip)
-5. .repos / git sources   ([resolve.sources])     ← THIS FEATURE
-6. rosdistro source       (ros2 distribution index)
-7. Unresolved
-```
+Registered sources are checked right after `[resolve.overrides]` and before
+the ament environment, rosdep, and rosdistro — like Cargo's `[patch]`, they
+are explicit user intent. The full order is defined in
+`dependency-model.md` ("Resolution Order in rosup").
 
 ### Package → repo mapping
 
-For each source, rosup builds an index mapping package names to repo
-entries. Two strategies:
+For a `.repos` source, rosup builds an index mapping package names to repo
+entries (`repos_file::build_package_index`). Three strategies, each filling
+gaps left by the previous one:
 
-1. **rosdistro URL match** — if a rosdistro package's source URL matches
-   a repo entry's URL, that repo provides that package. Works for
-   multi-package repos when the packages are in rosdistro.
+1. **Git scan** — bare-clone the repo (`--filter=blob:none`) into
+   `~/.rosup/src/` and read every `package.xml` from the tree at the entry's
+   version (`ls-tree` + `show`). Finds every package, including private
+   multi-package repos.
+2. **rosdistro URL match** — a rosdistro package whose source URL matches
+   the entry's URL belongs to that repo.
+3. **Path fallback** — the last segment of the entry's path is taken as a
+   package name.
 
-2. **Path-based fallback** — the last segment of the repo path is treated
-   as a package name. Works for single-package repos.
+For a direct `git` source, the rosdistro URL match is used; otherwise the
+source's `name` is taken as the package name (single-package repo).
 
-**Limitation:** Multi-package repos not in rosdistro (e.g. private repos)
-can only be matched by the path fallback. A future improvement will clone
-the repo and scan for `package.xml` files to build a complete index.
+**Cost:** the git scan bare-clones **every** repo listed in a `.repos` file
+at plan time (once; later runs fetch). Checkouts (worktrees) are still
+created only for repos that provide a needed dep.
 
 ### What we DON'T do
 
 - **No `rosup import` command** — use `vcs import` for workspace assembly.
-- **No cloning of ALL repos** — only repos needed by deps are pulled.
+- **No checkout of ALL repos** — only repos needed by deps get a worktree
+  (the index step does keep a bare clone of each, see above).
 - **No modification of `.repos` files** — rosup reads them, never writes.
 
 ### Lockfile integration
 
-The lockfile records the origin:
-
-```toml
-[[deps]]
-name = "autoware_core"
-source = "git+https://github.com/autowarefoundation/autoware_core.git#abc123"
-origin = "repos:autoware"
-branch = "1.5.0"
-```
+The lockfile records which source a dep came from (`origin`); see
+`lockfile.md`.
 
 ---
 

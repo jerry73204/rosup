@@ -1,7 +1,7 @@
 # Feature: Shell Completion
 
 > **Status:** Static completions implemented (`rosup completions`). Dynamic
-> completions are planned in Phase 15.4.
+> completions are planned in Phase 5.5.
 
 ## Problem
 
@@ -10,31 +10,18 @@ remember exact flag names and rely on `--help`. Completion also enables
 workspace-aware suggestions such as completing package names from the current
 project's member list.
 
-## Proposed UX
-
-### Generation
+## UX (implemented)
 
 ```bash
-# Bash
-rosup completions bash >> ~/.bash_completion.d/rosup
-
-# Zsh
-rosup completions zsh > ~/.zfunc/_rosup
-
-# Fish
-rosup completions fish > ~/.config/fish/completions/rosup.fish
+rosup completions <shell>            # print installation instructions
+rosup completions <shell> --install  # write the script to the shell's directory
+rosup completions <shell> --print    # print the raw script (for piping)
 ```
 
-All three major shells are supported from a single command.
-
-### Verification
-
-```bash
-$ rosup completions --list
-bash
-zsh
-fish
-```
+`--install` writes to `~/.local/share/bash-completion/completions/rosup`
+(bash), `~/.zfunc/_rosup` (zsh), or `~/.config/fish/completions/rosup.fish`
+(fish). `--print` works for every shell `clap_complete` supports (also
+elvish, powershell).
 
 ## Static Completions (Phase 1)
 
@@ -98,7 +85,7 @@ partial command line and emits candidates.
 
 ```bash
 # ~/.bashrc or ~/.bash_completion.d/rosup
-source <(rosup completions bash)
+source <(rosup completions bash --print)
 ```
 
 ### Zsh
@@ -112,7 +99,7 @@ autoload -Uz compinit && compinit
 Then run:
 
 ```zsh
-rosup completions zsh > ~/.zfunc/_rosup
+rosup completions zsh --print > ~/.zfunc/_rosup
 ```
 
 ### Fish
@@ -120,14 +107,13 @@ rosup completions zsh > ~/.zfunc/_rosup
 Fish auto-loads completions from `~/.config/fish/completions/`:
 
 ```fish
-rosup completions fish > ~/.config/fish/completions/rosup.fish
+rosup completions fish --print > ~/.config/fish/completions/rosup.fish
 ```
 
 ## Implementation Notes
 
-- Phase 1 is straightforward: add `clap_complete` and a `Command::Completions
-  { shell: clap_complete::Shell }` variant.
-- Phase 2 requires `rosup list` (see `features/list.md`) to be implemented
+- Static completions are done (`Command::Completions` with `clap_complete`).
+- Dynamic completions require `rosup list` (see `features/list.md`) to be implemented
   first, as it provides the data source for dynamic candidates.
 - The hidden `__complete` subcommand should be excluded from `--help` output
   (`#[clap(hide = true)]`).

@@ -15,17 +15,20 @@ experience.
    single package or a multi-package workspace, there is exactly one `rosup.toml`.
    No per-package sidecar files inside a workspace.
 
-3. **Automatic dependency resolution.** Every command that needs dependencies
-   (build, test, run) resolves them transparently before proceeding.
+3. **Automatic dependency resolution.** `build` and `test` install missing
+   binary deps and fetch missing source deps before running; already
+   satisfied deps are skipped. `run` and `launch` use what is installed.
 
-4. **Binary first, source as fallback.** Dependencies are resolved in order:
-   ament environment → rosdep (binary) → source pull from rosdistro.
+4. **Explicit config first, then binary, then source.** Overrides and
+   registered sources win; otherwise ament environment → rosdep binary →
+   rosdistro source. The authoritative order is in `dependency-model.md`
+   ("Resolution Order in rosup").
 
-5. **Require base ROS environment.** rosup expects the user to have sourced the
-   base ROS installation (`/opt/ros/{distro}/setup.bash`). This sets
-   `AMENT_PREFIX_PATH` and is the standard ROS 2 convention. rosup warns clearly
-   if the base environment is not detected and does not attempt to source it
-   automatically.
+5. **Require base ROS environment (current).** rosup expects the user to have
+   sourced the base ROS installation (`/opt/ros/{distro}/setup.bash`), or
+   lists it in `[resolve] overlays`, and warns if `AMENT_PREFIX_PATH` is
+   empty. Planned to change: rosup will activate the distro from
+   `ros-distro` itself (`build-environment.md`, Phase 4.3).
 
 ## Project Modes
 
@@ -69,26 +72,12 @@ Detected when `rosup.toml` contains a `[workspace]` section.
 
 ## Dependency Resolution
 
-Resolution runs before build, test, and run commands. For each dependency
-declared in `package.xml` files:
-
-```
-1. Is it already available in the current ament environment (AMENT_PREFIX_PATH)?
-   └─ yes → done
-   └─ no  → continue
-
-2. Can rosdep resolve it to a system binary package?
-   └─ yes → install via system package manager → done
-   └─ no  → continue
-
-3. Is there a user override in [resolve.overrides] in rosup.toml?
-   └─ yes → use override URL/branch
-   └─ no  → look up source URL in rosdistro distribution cache
-
-4. Clone/update source repo into per-project .rosup/src/
-   └─ found → clone → done
-   └─ not found → error
-```
+Resolution runs before `build` and `test` (and explicitly via
+`rosup resolve`). Each external dependency in the members' `package.xml`
+files is classified — override, registered source, ament-installed, rosdep
+binary, rosdistro source, or unresolved — in the order defined in
+`dependency-model.md`. Only deps not yet satisfied on this machine are then
+installed (binary) or cloned (source).
 
 ### Source Package Resolution
 
@@ -107,6 +96,10 @@ Users can override any dependency via `[resolve.overrides]` in `rosup.toml`,
 which is the escape hatch for private or custom forks not listed in rosdistro.
 
 ## Storage Layout
+
+Current layout below. Planned: external sources and dep builds move to a
+shared user cache (`~/.cache/rosup`) and `<project>/.rosup/` goes away — see
+`dependency-cache.md` (Phases 2.8, 3.7).
 
 ### Global store (`~/.rosup/`)
 
@@ -153,31 +146,33 @@ repository without conflicts or redundant downloads.
 
 ## Build Flow
 
-`rosup build` runs in two phases:
+This is the design-level copy of the pipeline; `docs/reference/cli.md`
+("`rosup build`") is the user-facing one. Today `rosup build` delegates to
+colcon; the native engine (`native-builder.md`) is built but not yet wired
+in (Phase 3.5).
 
 ```
-Phase 0: Check base ROS environment
-  └─ AMENT_PREFIX_PATH set? → proceed
-  └─ unset? → warn and suggest: source /opt/ros/{distro}/setup.bash
+0. Environment
+   └─ apply [resolve] overlays (bash + setup.bash); warn if AMENT_PREFIX_PATH is empty
 
-Phase 1: Resolve dependencies
-  └─ ament check, rosdep install, source clone/update (see above)
+1. Ensure deps (skipped with --no-resolve)
+   └─ plan → missing → install binary packages / fetch source repos
 
-Phase 2: Build dep layer (only if source deps exist)
-  └─ colcon build \
-       --packages-select <source-pulled-pkgs> \
-       --build-base .rosup/build \
-       --install-base .rosup/install
-     env: AMENT_PREFIX_PATH = /opt/ros/{distro} + existing AMENT_PREFIX_PATH
-  └─ skip if .rosup/install already satisfies all source deps (incremental)
+2. Dep layer (only when source deps exist)
+   └─ colcon build --base-paths .rosup/src \
+        --build-base .rosup/build --install-base .rosup/install \
+        --packages-up-to <source deps>
+   └─ skipped when every needed source dep is already in .rosup/install
+   └─ deps that became workspace members are removed from .rosup/install
 
-Phase 3: Build user workspace
-  └─ colcon build [--symlink-install] [--packages-select ...]
-     env: AMENT_PREFIX_PATH = <project>/.rosup/install + /opt/ros/{distro} + existing
+3. Workspace
+   └─ colcon build [--symlink-install] [--packages-select | --packages-up-to ...]
+      env: AMENT_PREFIX_PATH = <project>/.rosup/install + overlays
 ```
 
-`rosup run` and `rosup launch` source `<project>/.rosup/install/local_setup.bash`
-and `<project>/install/local_setup.bash` before delegating to `ros2`.
+`rosup run` and `rosup launch` apply the overlays, then source
+`<project>/.rosup/install/local_setup.sh` and `<project>/install/local_setup.sh`
+(with `sh`) before delegating to `ros2 run` / `ros2 launch`.
 
 ## Underlying Tools
 

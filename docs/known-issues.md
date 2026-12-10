@@ -2,7 +2,7 @@
 
 ## ~~KI-001 — Workspace member list drifts in large workspaces~~ CLOSED
 
-**Fixed in Phase 8.** `members` is now optional in `[workspace]`. When omitted,
+**Fixed** (Phase 1.6). `members` is now optional in `[workspace]`. When omitted,
 rosup uses Colcon's auto-discovery rules. When an explicit list is desired, use
 `rosup init --workspace --lock` to generate it or `rosup sync` to keep it
 up to date.
@@ -21,7 +21,7 @@ workspace or manually inspect `CMakeLists.txt` and `setup.py` files.
 
 **Workaround:** Inspect source files manually or use `colcon list`.
 
-**Planned fix:** Phase 15.3 — `rosup list pkgs|nodes|launches`, see
+**Planned fix:** Phase 5.3 — `rosup list pkgs|nodes|launches`, see
 `docs/features/list.md`.
 
 ---
@@ -36,7 +36,7 @@ launch files for `rosup run` / `rosup launch`, profile names for `--profile`.
 
 **Impact:** Low.
 
-**Planned fix:** Phase 15.4 — see `docs/features/shell-completion.md`
+**Planned fix:** Phase 5.5 — see `docs/features/shell-completion.md`
 ("Dynamic Completions").
 
 ---
@@ -54,29 +54,21 @@ rosup --manifest-path ~/my_ws/rosup.toml sync --lock --dry-run
 
 ## ~~KI-005 — `rosup clone` always clones into `$CWD`~~ CLOSED
 
-**Fixed in Phase 9.6.** Added `--destination <dir>` flag to `rosup clone`.
+**Fixed** (Phase 5.1). Added `--destination <dir>` flag to `rosup clone`.
 
 ---
 
-## KI-006 — `rosup run` and `rosup launch` are not yet implemented
+## ~~KI-006 — `rosup run` and `rosup launch` are not yet implemented~~ CLOSED
 
-**Symptom:** The `run` and `launch` subcommands are defined in the CLI but
-return an error immediately. They cannot be used.
-
-**Impact:** High for users who want a unified workflow. Currently `ros2 run`
-and `ros2 launch` must be used directly after sourcing the workspace manually.
-
-**Workaround:** Source `install/local_setup.bash` and `.rosup/install/local_setup.bash`
-manually, then use `ros2 run` / `ros2 launch`.
-
-**Planned fix:** Phase 14.5 — `run` / `launch` on the shared build
-environment (`docs/design/build-environment.md`). Phase 6 is superseded.
+**Fixed** (Phase 4.2). Both commands build the environment from the overlays,
+`.rosup/install/`, and `install/`, then delegate to `ros2 run` /
+`ros2 launch`. Moving them onto the shared environment model is Phase 4.5.
 
 ---
 
 ## ~~KI-007 — `rosup add -p` / `rosup remove -p` broken in auto-discovery workspaces~~ CLOSED
 
-**Fixed in Phase 9.1.** `find_member_xml()` now uses `colcon_scan` to
+**Fixed** (Phase 1.5). `find_member_xml()` now uses `colcon_scan` to
 discover packages in auto-discovery mode, matching the behavior of
 `discover_members` in `project.rs`.
 
@@ -84,7 +76,7 @@ discover packages in auto-discovery mode, matching the behavior of
 
 ## ~~KI-008 — Invalid distro name produces a misleading "invalid gzip" error~~ CLOSED
 
-**Fixed in Phase 9.2.** `fetch_and_store()` now checks the HTTP status code
+**Fixed** (Phase 2.1). `fetch_and_store()` now checks the HTTP status code
 before decompressing. A 404 produces:
 `distro "nonexistent" not found in rosdistro index (HTTP 404)`.
 
@@ -92,30 +84,30 @@ before decompressing. A 404 produces:
 
 ## ~~KI-009 — Overlay validation is fatal for all commands~~ CLOSED
 
-**Fixed in Phase 9.3.** Overlay activation moved out of startup into
-`cmd_build` and `cmd_test` only. Non-build commands (`search`, `sync`, `add`,
-`remove`, `clean`, `resolve`, `init`, `clone`) no longer trigger overlay
-validation.
+**Fixed** (Phase 4.1). Overlay activation moved out of startup into the
+commands that need it: `resolve`, `build`, `test`, `run`, and `launch`. Other
+commands (`search`, `sync`, `add`, `remove`, `clean`, `init`, `clone`, ...)
+no longer trigger overlay validation.
 
 ---
 
 ## ~~KI-010 — `rosup init` prompts before checking if `rosup.toml` exists~~ CLOSED
 
-**Fixed in Phase 9.4.** The existence check now runs before the distro
+**Fixed** (Phase 1.4). The existence check now runs before the distro
 prompt in `cmd_init`.
 
 ---
 
 ## ~~KI-011 — `rosup clone` clones into `$CWD`, no `--destination` flag~~ CLOSED
 
-**Fixed in Phase 9.6.** Added `--destination <dir>` flag to `rosup clone`.
-Example: `rosup clone nav2_core --distro humble --destination src/`.
+Duplicate of KI-005. Example: `rosup clone nav2_core --distro humble
+--destination src/`.
 
 ---
 
 ## ~~KI-012 — `search` and `clone` do not fall back to `ROS_DISTRO` env~~ CLOSED
 
-**Fixed in Phase 9.5.** `resolve_distro()` now falls back to `ROS_DISTRO`
+**Fixed** (Phase 2.1). `resolve_distro()` now falls back to `ROS_DISTRO`
 env after checking `--distro` and `rosup.toml`. All commands now have
 consistent distro resolution.
 
@@ -138,5 +130,5 @@ artifacts. The user gets no confirmation the command ran.
 
 **Workaround:** None.
 
-**Planned fix:** Phase 15.6 — print "Nothing to clean." when no artifacts
+**Planned fix:** Phase 5.6 — print "Nothing to clean." when no artifacts
 are found.

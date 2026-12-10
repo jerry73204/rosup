@@ -19,25 +19,52 @@ If no `rosup.toml` is found, most commands will error with a hint to run
 | `--manifest-path <path>` | Path to `rosup.toml`; bypasses the upward directory search. The parent directory of the file is used as the project root. |
 | `-v`, `--verbose` | Increase verbosity (`-v` info, `-vv` debug, `-vvv` trace). |
 
-All commands that need dependencies (build, test, run, launch) resolve them
-automatically before proceeding. They also require the base ROS environment to
-be sourced (`source /opt/ros/{distro}/setup.bash`) and will warn if it is not.
+`build` and `test` install missing binary deps and fetch missing source deps
+before running (see `rosup build`). `run` and `launch` use what is already
+built. These commands expect the base ROS environment to be sourced
+(`source /opt/ros/{distro}/setup.bash`) or listed in `[resolve] overlays`, and
+warn if `AMENT_PREFIX_PATH` is empty.
+
+The ROS distro is taken from, in order: the command's flag where one exists
+(`--ros-distro` on `init`/`new`, `--distro` on `search`/`clone`),
+`[resolve] ros-distro` in `rosup.toml`, the `ROS_DISTRO` environment variable;
+`init` and `new` then prompt, other commands error.
 
 ---
 
 ## Commands
+
+### `rosup new`
+
+Create a new ROS 2 package from a template, with a `rosup.toml`.
+
+```
+rosup new <name> [--build-type ament_cmake|ament_python] [--ros-distro <d>]
+          [--dep <name>]... [--node <name>] [--destination <dir>]
+```
+
+| Option          | Description                                                  |
+|-----------------|--------------------------------------------------------------|
+| `--build-type`  | `ament_cmake` or `ament_python`; prompted if omitted         |
+| `--ros-distro`  | ROS distribution; `ROS_DISTRO` or a prompt if omitted        |
+| `--dep <name>`  | Add a `<depend>` entry (repeatable)                          |
+| `--node <name>` | Generate a starter node with this name                       |
+| `--destination` | Create the package in this directory (default: current dir) |
+
+---
 
 ### `rosup init`
 
 Initialize a new `rosup.toml` for an existing package or workspace.
 
 ```
-rosup init [--workspace] [--lock] [--force]
+rosup init [--workspace] [--lock] [--ros-distro <d>] [--force]
 ```
 
 | Option        | Description                                                    |
 |---------------|----------------------------------------------------------------|
 | `--workspace` | Create a workspace manifest instead of a package one           |
+| `--ros-distro`| ROS distribution; `ROS_DISTRO` or a prompt if omitted          |
 | `--lock`      | Write an explicit locked member list (only with `--workspace`) |
 | `--force`     | Overwrite an existing `rosup.toml`                             |
 
@@ -187,7 +214,8 @@ rosup build --rebuild-deps
 ### `rosup test`
 
 Run tests. Installs/fetches missing dependencies first (same as `rosup build`),
-then delegates to `colcon test`.
+then delegates to `colcon test`. It does not build: run `rosup build` first
+(source deps fetched by `rosup test` are built by the next `rosup build`).
 
 ```
 rosup test [options]
@@ -277,7 +305,7 @@ rosup exclude [<pattern>] [--pkg <name>] [--list]
 
 | Option       | Description                                          |
 |--------------|------------------------------------------------------|
-| `<pattern>`  | Directory path glob to add to the exclude list       |
+| `<pattern>`  | Directory path to exclude; `*` is allowed in the last segment and is expanded to the matching directories. The list stores concrete paths only. |
 | `--pkg`      | Exclude by package name (looks up the directory path) |
 | `--list`     | List current exclude patterns and exit               |
 
@@ -286,14 +314,15 @@ Without arguments or with `--list`, prints the current exclude list.
 **Examples:**
 
 ```bash
-# Exclude by directory path glob
+# Exclude every directory matching the last-segment glob
 rosup exclude 'src/localization/autoware_isaac_localization/*'
 
 # Exclude by package name (rosup finds the path automatically)
 rosup exclude --pkg autoware_isaac_localization_launch
 
-# Exclude test comparison packages
-rosup exclude '**/tests/**'
+# Exclude every test directory under one package (`**` is not supported;
+# `*` only in the last segment)
+rosup exclude 'src/perception/my_pkg/tests'
 
 # List current excludes
 rosup exclude --list
@@ -303,26 +332,26 @@ rosup exclude --list
 
 ### `rosup include`
 
-Remove a pattern from the workspace exclude list (re-include packages).
+Re-include a path (or a package) that is currently excluded.
 
 ```
-rosup include <pattern>
+rosup include <path> | --pkg <name>
 ```
 
-The pattern must match an existing entry in the exclude list exactly.
+- If `<path>` is an entry of the exclude list, the entry is removed.
+- If `<path>` lies **under** an excluded entry, that entry is split: it is
+  replaced by its sibling directories so that only `<path>` comes back.
+- `--pkg <name>` resolves a package name to its directory first.
 
 **Examples:**
 
 ```bash
-# Re-include Isaac packages on ARM64
-rosup include 'src/localization/autoware_isaac_localization/*'
+# Re-include one Isaac package on ARM64
+rosup include src/localization/autoware_isaac_localization/autoware_isaac_localization_launch
+rosup include --pkg autoware_isaac_localization_launch
 ```
 
 ---
-
-### `rosup search`
-
-Search the ROS package index.
 
 ### `rosup ignore`
 
@@ -508,6 +537,22 @@ hint: rerun with --yes to install them (no TTY to prompt on), or run the command
 
 ---
 
+### `rosup completions`
+
+Shell completions (static: subcommands and flags).
+
+```
+rosup completions <shell> [--install | --print]
+```
+
+| Option      | Description                                                         |
+|-------------|---------------------------------------------------------------------|
+| (none)      | Print installation instructions for `<shell>`                       |
+| `--install` | Write the script to the shell's completion directory (bash, zsh, fish) |
+| `--print`   | Print the raw script to stdout (any `clap_complete` shell)          |
+
+---
+
 ### `rosup clean`
 
 Remove build artifacts.
@@ -521,7 +566,7 @@ rosup clean [options]
 | `--all`         | Also remove `install/` (user workspace)                        |
 | `--deps`        | Remove `.rosup/build/` and `.rosup/install/` (dep layer artifacts) |
 | `--deps --src`  | Also remove `.rosup/src/` worktrees (bare clones kept in `~/.rosup/`) |
-| `-p, --packages` | Clean only the specified packages from `build/`               |
+| `-p, --packages` | Clean only the specified packages from `build/` and `install/` |
 
 Default (no flags): removes `build/` and `log/` only.
 

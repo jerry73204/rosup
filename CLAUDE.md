@@ -3,7 +3,7 @@
 ## Project
 
 Cargo-like package manager for ROS 2. See `docs/` for design and reference
-docs, `docs/phases/` for phased work items.
+docs, `docs/phases/` for phased work items (start at `docs/phases/README.md`).
 
 ## Build, check, and test
 
@@ -50,7 +50,7 @@ crates/
 docs/
   design/               # architecture, dependency model, resolution SSoT
   reference/            # rosup.toml and package.xml specs, CLI reference
-  phases/               # phased work items with checkboxes
+  phases/               # work items by topic; README.md has the roadmap
   testing/              # edge case scenarios from real-world testing
 external/               # cloned third-party repos for study (git-ignored)
 tmp/                    # temporary scripts and scratch files (git-ignored)
@@ -102,14 +102,16 @@ use crate::test_helpers::{fixture, fixture_path, copy_fixture, copy_fixture_dir}
 
 ### rosup.toml — `[resolve]` section
 
-- `ros-distro` resolves via: `--ros-distro` flag → `rosup.toml` → `ROS_DISTRO`
-  env → interactive prompt (for `init`) or error (for other commands).
+- `ros-distro` resolves via: command flag (`--ros-distro` on `init`/`new`,
+  `--distro` on `search`/`clone`; other commands have none) → `rosup.toml` →
+  `ROS_DISTRO` env → interactive prompt (`init`/`new`) or error.
 - `overlays` is a list of ament prefix paths sourced in underlay-first order
   using `bash` + `setup.bash` (not `sh` + `setup.sh` — ament's POSIX sh
   scripts have bugs with `AMENT_PREFIX_PATH` propagation).
-- Overlay environments are activated in `cmd_resolve`, `cmd_build`, and
-  `cmd_test` only. Non-build commands (`search`, `sync`, `add`, `exclude`,
-  etc.) do not source overlays.
+- Overlay environments are activated in `cmd_resolve`, `cmd_build`,
+  `cmd_test`, `cmd_run`, and `cmd_launch` only. Other commands (`search`,
+  `sync`, `add`, `exclude`, etc.) do not source overlays. With no overlays
+  configured, the project's own `install/` is sourced if present.
 - `ignore-deps` suppresses specific external dep names during resolution
   (for erroneous or platform-specific deps in unmodifiable `package.xml`
   files). Does not affect workspace members.
@@ -133,14 +135,16 @@ use crate::test_helpers::{fixture, fixture_path, copy_fixture, copy_fixture_dir}
 
 ### Dependency model
 
-See `docs/design/dependency-model.md`. Resolution priority:
+See `docs/design/dependency-model.md` ("Resolution Order in rosup" is the
+single source of truth). Resolution priority:
 
 1. Workspace member (colcon builds from source)
 2. User override (`[resolve.overrides]`)
-3. Ament-installed (in `AMENT_PREFIX_PATH`)
-4. rosdep binary (apt/pip)
-5. rosdistro source (git clone)
-6. Unresolved (error)
+3. Registered source (`[[resolve.sources]]`: `.repos` file or git repo)
+4. Ament-installed (in `AMENT_PREFIX_PATH`)
+5. rosdep binary (apt/pip)
+6. rosdistro source (git clone)
+7. Unresolved (error)
 
 ### Build pipeline
 
@@ -161,7 +165,8 @@ See `docs/design/dependency-model.md`. Resolution priority:
 ### Conditional deps (REP-149)
 
 The `package_xml` parser evaluates `condition` attributes on dependency
-elements. `$ROS_VERSION` is substituted with `2`. Simple comparisons
-(`==`, `!=`) are evaluated; complex expressions with unresolved variables
-are treated conservatively (dep included). ROS 1 conditional deps
-(`$ROS_VERSION == 1`) are skipped.
+elements with the full REP-149 grammar (`condition.rs`: comparisons, `and`,
+`or`, parentheses). Only `$ROS_VERSION` is bound (to `2`); a comparison with
+any other variable (e.g. `$ROS_DISTRO`) or a malformed expression evaluates
+to true, so the dep is kept. ROS 1 conditional deps (`$ROS_VERSION == 1`)
+are skipped.

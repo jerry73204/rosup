@@ -1539,7 +1539,8 @@ fn cmd_test(
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     let opts = TestOptions {
         packages: &packages,
-        retest_until_pass,
+        // CLI flag wins over `[test] retest-until-pass` in rosup.toml.
+        retest_until_pass: retest_until_pass.or(project.config.test.retest_until_pass),
         exclude_packages: &exclude_packages,
     };
     builder::test_workspace(
