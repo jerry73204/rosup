@@ -3,7 +3,9 @@
 //! Records invocations to `$SHIM_LOG_DIR/git-<pid>.json`.
 //! Implements the minimal subset used by rosup:
 //!   - `clone --bare <url> <dest>` → creates `<dest>/objects/`
-//!   - `worktree add --detach <wt> <ref>` → creates `<wt>/`
+//!   - `worktree add --detach <wt> <ref>` → creates `<wt>/` holding an `echo`
+//!     package named after `<wt>`'s parent (version from
+//!     `FAKE_CHECKOUT_VERSIONS`, default 1.0.0)
 //!   - `worktree add --no-checkout --detach <wt> <ref>` → creates `<wt>/` (sparse)
 //!   - `clone --branch <br> <url> <dest>` → creates `<dest>/` with stub package.xml
 //!   - `rev-parse <ref>` → prints a deterministic fake commit SHA for the ref
@@ -93,6 +95,17 @@ fn main() {
                     let gitdir = PathBuf::from(wt).join(".gitdir");
                     let _ = fs::create_dir_all(gitdir.join("info"));
                     let _ = fs::write(&git_file, format!("gitdir: {}", gitdir.display()));
+                    // A full checkout holds one package named after the
+                    // checkout (`<cache>/src/<name>/<commit>`), built with
+                    // the `echo` test plugin. Sparse checkouts stay empty.
+                    if !rest.contains(&"--no-checkout")
+                        && let Some(name) = PathBuf::from(wt)
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str())
+                    {
+                        write_echo_package(Path::new(wt), name);
+                    }
                 }
             }
         }
@@ -135,6 +148,35 @@ fn fake_sha(name: &str) -> String {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{hash:016x}{hash:016x}{:08x}", hash as u32)
+}
+
+/// `FAKE_CHECKOUT_VERSIONS="pkg=1.2.3,other=4.5.6"`; default 1.0.0.
+fn checkout_version(name: &str) -> String {
+    env::var("FAKE_CHECKOUT_VERSIONS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == name)
+        .map_or_else(|| "1.0.0".to_owned(), |(_, v)| v.to_owned())
+}
+
+fn write_echo_package(dir: &Path, name: &str) {
+    let version = checkout_version(name);
+    let xml = format!(
+        r#"<?xml version="1.0"?>
+<package format="3">
+  <name>{name}</name>
+  <version>{version}</version>
+  <description>stub dependency</description>
+  <maintainer email="test@example.com">test</maintainer>
+  <license>MIT</license>
+  <export>
+    <build_type>echo</build_type>
+  </export>
+</package>
+"#
+    );
+    let _ = fs::write(dir.join("package.xml"), xml);
 }
 
 fn write_package_xml(dir: &Path, name: &str) {

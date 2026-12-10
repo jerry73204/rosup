@@ -50,6 +50,14 @@ impl PackageProject {
         self
     }
 
+    /// `.rosup/src/<name>/` holding the fixture package `dep_src/<name>`
+    /// (build type `echo`).
+    pub fn with_dep_package(self, name: &str) -> Self {
+        let src = self.dir.path().join(".rosup/src").join(name);
+        crate::copy_dir(&core_fixture(&format!("dep_src/{name}")), &src);
+        self
+    }
+
     /// Pre-create build/log/install artifact directories.
     pub fn with_artifacts(self) -> Self {
         for dir in ["build", "log", "install"] {

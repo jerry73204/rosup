@@ -1,4 +1,4 @@
-# Phase 3 — Build and Test
+# Phase 3 — Build and Test — DONE
 
 `rosup build`, `rosup test`, `rosup clean`: the colcon-backed pipeline in use
 today, the native Rust build engine that will replace it, build profiles,
@@ -162,22 +162,29 @@ Design: `docs/design/native-builder.md` (engine architecture),
 - [x] `rosup-toml.md` and `cli.md` updated; `init`/`new` no longer write
   `overlays = ["/opt/ros/<d>"]` (Phase 4 activates the distro).
 
-### 3.7 Shared artifact cache for external deps
+### 3.7 Shared artifact cache for external deps — DONE
 
-**Prerequisite:** 3.5 (isolated per-dep prefixes need the native executor)
-and Phase 2.8 (shared source cache).
+**Files:** new `cache.rs`; `ros_env.rs` (dependency prefixes layer),
+`builder.rs` (old dep layer removed), `main.rs` (`build_dep_cache`,
+`rosup cache`); shims `fake-git` (echo packages in checkouts); tests
+`cache` unit tests, `rosup-tests/tests/build.rs`, `auto_install.rs`,
+`shared_cache.rs`; `tmp/smoke-artifact.sh` (real git + Humble)
 
-**Files:** `builder.rs`, `build/fingerprint.rs`, new `cache.rs`
-
-- [ ] Build hash: distro, pkg, ref-key, `profile.deps`, target, dep hashes /
-  installed versions.
-- [ ] Build each external dep into
-  `<cache>/install/<distro>/<pkg>/<build-hash>` (temp dir + rename, lock).
-- [ ] `.rosup-build.toml` metadata; atime refreshed on use.
-- [ ] Environment layers the needed prefixes in topological order (Phase 4).
-- [ ] Remove `<project>/.rosup/`; `--rebuild-deps` rebuilds the project's
-  dep prefixes.
-- [ ] `rosup cache list | gc [--older-than] | clean`.
+- [x] Build hash: distro, pkg, checkout, `profile.deps`, target, build
+  type, dep hashes / installed versions.
+- [x] Each external dep built into
+  `<cache>/install/<distro>/<pkg>/<build-hash>` under a lock; built in
+  place, complete once `.rosup-build.toml` is written (absolute paths
+  make renaming unsafe).
+- [x] `.rosup-build.toml` metadata; its mtime refreshed on use.
+- [x] Environment layers the needed prefixes in topological order.
+- [x] `.rosup/build` and `.rosup/install` removed (`.rosup/src`, `refs`,
+  and the new `dep-prefixes` stay); `--rebuild-deps` rebuilds the
+  project's prefixes.
+- [x] `rosup cache list | gc [--older-than] | clean`.
+- [x] Real-world check: an ament_cmake library from a local git repo
+  (override) is built once and shared by two projects; `rosup run` of the
+  dependent executable works.
 
 ---
 

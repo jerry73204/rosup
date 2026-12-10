@@ -34,7 +34,8 @@ environment themselves — there is no need to source a setup script:
    the shell has the same distro sourced (e.g. a source build), the sourced
    environment is used; otherwise it is an error with an install hint.
 3. `[resolve] overlays`, sourced with `bash` (cached per overlay).
-4. `.rosup/install` (the dependency layer).
+4. The project's dependency prefixes from the artifact cache, in
+   dependency order.
 5. `install/` — `test`, `run`, `launch`, `env`, and `shell` only.
 
 Layers 2, 4, and 5 are applied by reading the packages' DSV files, the
@@ -182,7 +183,8 @@ rosup clone nav2_core --distro humble --destination src/
 ### `rosup build`
 
 Build packages. Installs missing binary deps and fetches missing source deps,
-builds the dep layer if needed, then delegates to `colcon build`.
+builds source deps into the shared artifact cache if needed, then builds the
+workspace with colcon (or `--native`).
 
 ```
 rosup build [options]
@@ -203,7 +205,7 @@ rosup build [options]
 | `--continue-on-error` | Keep building packages that do not depend on a failed one |
 | `--merge-install` | Install every package into `install/` instead of `install/<pkg>` |
 | `--no-resolve`    | Skip dependency resolution (no install, no fetch); already-fetched source deps are still built |
-| `--rebuild-deps`  | Force rebuild of the dep layer from source           |
+| `--rebuild-deps`  | Rebuild this project's source deps in the cache even if built |
 | `-y, --yes`       | Install system packages without prompting            |
 | `--no-install`    | Never run a system installer; fail if packages are missing |
 | `--offline`       | No network: no index refresh, no fetch, no install   |
@@ -224,10 +226,12 @@ built.
    yet installed (checked with `dpkg-query`), source deps without a
    checkout. A second build does no installer or git work. Installing system
    packages prompts on a TTY; without a TTY it requires `--yes`.
-4. Build dep layer: colcon builds source-pulled packages into `.rosup/install/`
-   (skipped when every needed source dep is already installed there).
-5. Build user workspace: colcon builds project packages with `.rosup/install/`
-   on `AMENT_PREFIX_PATH`.
+4. Build source deps: each needed source dep (and its source deps) is built
+   once, with the `deps` profile, into the shared artifact cache
+   (`<cache>/install/<distro>/<pkg>/<hash>`) and reused by every project
+   with the same build; the project's prefixes are recorded in
+   `.rosup/dep-prefixes`. See `rosup cache`.
+5. Build user workspace with the dependency prefixes in the environment.
 
 **Examples:**
 
@@ -641,6 +645,25 @@ rosup completions <shell> [--install | --print]
 
 ---
 
+### `rosup cache`
+
+Manage the shared artifact cache of built source dependencies
+(`$ROSUP_CACHE_DIR/install`, default `~/.cache/rosup/install`).
+
+```
+rosup cache list
+rosup cache gc [--older-than <days>]   # default 30
+rosup cache clean
+```
+
+- `list` — every cached build: distro, package, build hash, size, last use.
+- `gc` — remove builds not used (built or reused by a `rosup build`) for the
+  given number of days, and incomplete builds.
+- `clean` — remove every cached build. Projects rebuild what they need on
+  their next `rosup build`.
+
+---
+
 ### `rosup clean`
 
 Remove build artifacts.
@@ -652,7 +675,7 @@ rosup clean [options]
 | Option          | Description                                                    |
 |-----------------|----------------------------------------------------------------|
 | `--all`         | Also remove `install/` (user workspace)                        |
-| `--deps`        | Remove `.rosup/build/` and `.rosup/install/` (dep layer artifacts) |
+| `--deps`        | Forget the project's dependency prefixes (`.rosup/dep-prefixes`; rebuilt or re-linked on the next build). The cache itself is managed with `rosup cache`. |
 | `--deps --src`  | Also remove the `.rosup/src/` links (checkouts stay in the shared cache) |
 | `-p, --packages` | Clean only the specified packages from `build/` and `install/` |
 

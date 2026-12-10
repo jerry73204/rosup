@@ -292,6 +292,32 @@ build-hash = sha256(
 - `.rosup-build.toml` records the inputs of the hash for `rosup cache` and for
   debugging.
 
+### As implemented (Phase 3.7, `cache.rs`)
+
+- Hash inputs: distro, package, source (the checkout's canonical path,
+  which contains the commit, for checkouts in the shared source cache;
+  otherwise path plus a hash of the source tree), target
+  (`<arch>-<os>`), build type, the `deps` profile's CMake arguments and
+  environment, and per build dependency the dependency's hash (source
+  deps) or installed version (from `AMENT_PREFIX_PATH`; empty if not
+  installed). Recorded in `.rosup-build.toml`.
+- Built **in place** under `<prefix>.lock`, not renamed from a temporary
+  directory: CMake configs and colcon's setup scripts embed absolute
+  paths. `.rosup-build.toml` is written last and marks the prefix
+  complete; an incomplete prefix is wiped and rebuilt. The build
+  directory is `<cache>/build-tmp/<pkg>-<hash>`, removed on success.
+- Tasks: the native ones (`ament_cmake`, `cmake`, `ament_python`,
+  `rosup-task-<type>`, PyO3 bridge); other build types fall back to one
+  `colcon build --merge-install` into the prefix. Prefixes are never
+  symlink installs.
+- The project keeps `.rosup/src` (links) and `.rosup/refs`, plus
+  `.rosup/dep-prefixes` (package, prefix per line, topological order)
+  written by `rosup build`; `.rosup/build` and `.rosup/install` from the
+  old layout are deleted on the next build.
+- `rosup cache gc` uses the mtime of `.rosup-build.toml` (refreshed when
+  a build reuses the prefix) and removes only prefixes; checkouts in
+  `src/` are kept, since projects link to them.
+
 ### Garbage collection
 
 `rosup cache gc` deletes prefixes and checkouts not used for N days (atime

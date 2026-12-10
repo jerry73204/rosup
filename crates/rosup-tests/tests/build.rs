@@ -107,72 +107,87 @@ fn build_cmake_args_from_toml() {
     assert_args_contain(&calls[0], &["--cmake-args", "-DFOO=bar"]);
 }
 
+fn echo_builds(te: &TestEnv) -> Vec<serde_json::Value> {
+    rosup_tests::echo_task_runs(te.log.path())
+        .into_iter()
+        .filter(|(verb, _)| verb == "build")
+        .map(|(_, req)| req)
+        .collect()
+}
+
 #[test]
-fn build_rebuild_deps_rebuilds_dep_layer() {
-    // Pre-create .rosup/src/<repo> and .rosup/install/ so without --rebuild-deps
-    // the dep layer would be skipped.
-    let proj = PackageProject::new("my_pkg")
-        .with_dep_src("some_dep")
-        .with_dep_layer_stub();
+fn source_dep_is_built_once_into_the_cache() {
+    let proj = PackageProject::with_deps("my_pkg", &["some_dep"]).with_dep_package("some_dep");
     let te = env();
 
+    te.cmd(proj.root())
+        .args(["build", "--no-resolve"])
+        .assert()
+        .success();
+    let builds = echo_builds(&te);
+    assert_eq!(builds.len(), 1);
+    let prefix = builds[0]["install_base"].as_str().unwrap().to_owned();
+    assert!(
+        prefix.starts_with(
+            &te.cache_dir()
+                .join("install/unknown/some_dep")
+                .display()
+                .to_string()
+        ),
+        "{prefix}"
+    );
+    assert!(
+        std::path::Path::new(&prefix)
+            .join(".rosup-build.toml")
+            .exists()
+    );
+    let layer = std::fs::read_to_string(proj.root().join(".rosup/dep-prefixes")).unwrap();
+    assert_eq!(layer, format!("some_dep\t{prefix}\n"));
+    // Only the workspace goes through colcon.
+    assert_eq!(te.colcon_calls().len(), 1);
+
+    // Up to date: not built again.
+    te.cmd(proj.root())
+        .args(["build", "--no-resolve"])
+        .assert()
+        .success();
+    assert_eq!(echo_builds(&te).len(), 1);
+
+    // --rebuild-deps forces it.
     te.cmd(proj.root())
         .args(["build", "--no-resolve", "--rebuild-deps"])
         .assert()
         .success();
-
-    // Two colcon calls: dep layer + workspace.
-    let calls = te.colcon_calls();
-    assert_eq!(
-        calls.len(),
-        2,
-        "expected dep layer + workspace colcon calls"
-    );
-    // First call has --base-paths (dep layer).
-    assert_args_contain(&calls[0], &["--base-paths"]);
-    // Second call is the workspace build.
-    assert_eq!(calls[1].args[0], "build");
-    assert!(!calls[1].args.contains(&"--base-paths".to_string()));
+    assert_eq!(echo_builds(&te).len(), 2);
 }
 
 #[test]
-fn build_cleans_stale_dep_that_is_now_workspace_member() {
-    // Simulate: nav2_core was previously resolved into .rosup/install/,
-    // then the user cloned it into the workspace source tree.
-    let ws = WorkspaceProject::auto_discovery(&["pkg_a", "nav2_core"]).with_stale_dep("nav2_core");
-
-    let ament_index = ws
-        .root()
-        .join(".rosup/install/share/ament_index/resource_index/packages/nav2_core");
-    let stale_share = ws.root().join(".rosup/install/share/nav2_core");
-    let stale_lib = ws.root().join(".rosup/install/lib/nav2_core");
-    assert!(
-        ament_index.exists(),
-        "precondition: stale ament index exists"
-    );
-    assert!(stale_share.exists(), "precondition: stale share/ exists");
-
-    env()
-        .cmd(ws.root())
+fn second_project_reuses_the_cached_build() {
+    let te = env();
+    let a = PackageProject::with_deps("my_pkg", &["some_dep"]).with_dep_package("some_dep");
+    te.cmd(a.root())
         .args(["build", "--no-resolve"])
         .assert()
         .success();
+    assert_eq!(echo_builds(&te).len(), 1);
 
-    // After build, the stale dep should be removed.
-    assert!(!ament_index.exists(), "stale ament index should be removed");
-    assert!(!stale_share.exists(), "stale share/ should be removed");
-    assert!(!stale_lib.exists(), "stale lib/ should be removed");
+    // Same dependency, but a copy of the sources at another path: a
+    // different checkout, so a different build. Identical sources in the
+    // shared source cache would be one build; here only the contents decide.
+    let b = PackageProject::with_deps("other_pkg", &["some_dep"]).with_dep_package("some_dep");
+    te.cmd(b.root())
+        .args(["build", "--no-resolve"])
+        .assert()
+        .success();
+    let builds = echo_builds(&te);
+    assert_eq!(builds.len(), 2);
+    assert_ne!(builds[0]["install_base"], builds[1]["install_base"]);
 }
 
 #[test]
-fn build_does_not_remove_non_overlapping_deps() {
-    // external_dep is in .rosup/install/ but NOT a workspace member — should survive.
+fn legacy_per_project_dep_layer_is_removed() {
     let ws = WorkspaceProject::auto_discovery(&["pkg_a"]).with_stale_dep("external_dep");
-
-    let ament_index = ws
-        .root()
-        .join(".rosup/install/share/ament_index/resource_index/packages/external_dep");
-    assert!(ament_index.exists(), "precondition: external_dep exists");
+    assert!(ws.root().join(".rosup/install").exists());
 
     env()
         .cmd(ws.root())
@@ -180,8 +195,7 @@ fn build_does_not_remove_non_overlapping_deps() {
         .assert()
         .success();
 
-    // external_dep is NOT a workspace member, so it should remain.
-    assert!(ament_index.exists(), "non-overlapping dep should survive");
+    assert!(!ws.root().join(".rosup/install").exists());
 }
 
 #[test]

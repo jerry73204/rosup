@@ -76,14 +76,13 @@ Design: `docs/design/build-environment.md`.
 - [x] The `sh` + `local_setup.sh` sourcing is gone; `run` and `launch` use
   the layered environment.
 
-## Open
-
-### 4.6 Profiles and cached dep prefixes in the environment
+### 4.6 Profiles and cached dep prefixes in the environment — DONE
 
 Depends on Phase 3.6 and 3.7.
 
-- [ ] `--profile` / `--release` select `install/<profile>` as the top layer.
-- [ ] Per-dep prefixes from the shared artifact cache replace
+- [x] `--profile` / `--release` select `install/<profile>` as the top layer
+  (with the last built profile as default).
+- [x] Per-dep prefixes from the shared artifact cache replace
   `.rosup/install`, in topological order.
 
 ---

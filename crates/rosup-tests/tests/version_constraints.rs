@@ -9,6 +9,9 @@ use tempfile::TempDir;
 const NO_BINARY: (&str, &str) = ("FAKE_ROSDEP_PACKAGES", "nothing_resolves");
 const TOML: &str = "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n";
 
+/// Versions of the stub checkouts: the released versions in the fixture.
+const CHECKOUT_VERSIONS: &str = "solo_pkg=1.0.0,rclcpp_action=16.0.18";
+
 fn project(fixture: &str) -> TempDir {
     let dir = TempDir::new().unwrap();
     std::fs::copy(
@@ -27,6 +30,7 @@ fn satisfied_constraints_pass_silently() {
 
     te.cmd(proj.path())
         .env(NO_BINARY.0, NO_BINARY.1)
+        .env("FAKE_CHECKOUT_VERSIONS", CHECKOUT_VERSIONS)
         .args(["resolve"])
         .assert()
         .success()
@@ -40,6 +44,7 @@ fn violation_fails_resolve_with_hint() {
 
     te.cmd(proj.path())
         .env(NO_BINARY.0, NO_BINARY.1)
+        .env("FAKE_CHECKOUT_VERSIONS", CHECKOUT_VERSIONS)
         .args(["resolve"])
         .assert()
         .failure()
@@ -58,6 +63,7 @@ fn violation_fails_build_before_colcon() {
 
     te.cmd(proj.path())
         .env(NO_BINARY.0, NO_BINARY.1)
+        .env("FAKE_CHECKOUT_VERSIONS", CHECKOUT_VERSIONS)
         .args(["build"])
         .assert()
         .failure()
@@ -72,6 +78,7 @@ fn dry_run_only_warns() {
 
     te.cmd(proj.path())
         .env(NO_BINARY.0, NO_BINARY.1)
+        .env("FAKE_CHECKOUT_VERSIONS", CHECKOUT_VERSIONS)
         .args(["resolve", "--dry-run"])
         .assert()
         .success()
@@ -87,6 +94,7 @@ fn ignore_flag_downgrades_to_warning() {
 
     te.cmd(proj.path())
         .env(NO_BINARY.0, NO_BINARY.1)
+        .env("FAKE_CHECKOUT_VERSIONS", CHECKOUT_VERSIONS)
         .args(["build", "--ignore-version-constraints"])
         .assert()
         .success()

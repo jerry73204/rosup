@@ -40,6 +40,20 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Subcommand)]
+enum CacheAction {
+    /// List cached dependency builds with size and last use
+    List,
+    /// Remove dependency builds not used recently
+    Gc {
+        /// Remove builds not used for this many days
+        #[arg(long, default_value = "30")]
+        older_than: u64,
+    },
+    /// Remove every cached dependency build
+    Clean,
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum EnvShell {
     Bash,
@@ -255,6 +269,11 @@ enum Command {
         shell: EnvShell,
         #[command(flatten)]
         profile: ProfileArgs,
+    },
+    /// Inspect and prune the shared cache of built dependencies
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
     },
     /// Start a shell ($SHELL) with the project's ROS environment
     Shell {
@@ -646,6 +665,7 @@ fn main() -> Result<()> {
         } => cmd_launch(profile, package_name, launch_file, args),
         Command::Env { shell, profile } => cmd_env(shell, profile),
         Command::Shell { profile } => cmd_shell(profile),
+        Command::Cache { action } => cmd_cache(action),
     }
 }
 
@@ -799,7 +819,7 @@ fn project_env(project: &Project, layers: EnvLayers) -> Result<ros_env::RosEnv> 
         distro: resolve.ros_distro.clone(),
         distro_prefix: resolve.distro_prefix.clone(),
         overlays: resolve.overlays.clone(),
-        dep_install: Some(store.install.clone()),
+        dep_prefixes: rosup_core::cache::DepLayer::load(&store.root).prefixes,
         workspace_install: match &layers {
             EnvLayers::Deps => None,
             EnvLayers::Workspace(p) => Some(workspace_install_dir(project, p.as_deref())?),
@@ -885,6 +905,64 @@ fn env_script(shell: EnvShell, current: &ros_env::Env, target: &ros_env::Env) ->
         }
     }
     out
+}
+
+/// `rosup cache`: the shared artifact cache of built dependencies.
+fn cmd_cache(action: CacheAction) -> Result<()> {
+    use rosup_core::cache::ArtifactCache;
+    let root = GlobalStore::root_dir().map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let cache = ArtifactCache::new(&root);
+    let human = |bytes: u64| -> String {
+        let mut v = bytes as f64;
+        for unit in ["B", "KiB", "MiB", "GiB"] {
+            if v < 1024.0 {
+                return format!("{v:.1} {unit}");
+            }
+            v /= 1024.0;
+        }
+        format!("{v:.1} TiB")
+    };
+    let age = |t: Option<std::time::SystemTime>| -> String {
+        match t.and_then(|t| t.elapsed().ok()) {
+            Some(d) => format!("{}d ago", d.as_secs() / 86_400),
+            None => "incomplete".to_owned(),
+        }
+    };
+    match action {
+        CacheAction::List => {
+            let entries = cache.list();
+            if entries.is_empty() {
+                println!("No cached dependency builds in {}", cache.root.display());
+            }
+            let mut total = 0;
+            for e in &entries {
+                total += e.size;
+                println!(
+                    "{:<8} {:<32} {:<16} {:>10}  {}",
+                    e.distro,
+                    e.package,
+                    e.hash,
+                    human(e.size),
+                    age(e.last_used)
+                );
+            }
+            if !entries.is_empty() {
+                println!("{} build(s), {}", entries.len(), human(total));
+            }
+        }
+        CacheAction::Gc { older_than } => {
+            let removed = cache
+                .gc(std::time::Duration::from_secs(older_than * 86_400))
+                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+            let freed: u64 = removed.iter().map(|e| e.size).sum();
+            println!("Removed {} build(s), freed {}", removed.len(), human(freed));
+        }
+        CacheAction::Clean => {
+            cache.clean().map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+            println!("Removed {}", cache.root.display());
+        }
+    }
+    Ok(())
 }
 
 /// `rosup shell`: run `$SHELL` in the project environment.
@@ -1792,6 +1870,9 @@ fn cmd_build(
     let project_store = ProjectStore::open(&project.root);
     let build_profile = resolve_profile(&project, &selection)?;
 
+    // Dependency prefixes are recomputed below; build them in an
+    // environment without the previous ones.
+    rosup_core::cache::DepLayer::remove(&project_store.root);
     let overlay_env = activate_env(EnvLayers::Deps)?;
 
     // Phase 0: warn if base ROS environment is not sourced.
@@ -1815,34 +1896,16 @@ fn cmd_build(
     } else {
         resolve_deps(&project, &install, &ResolveOpts::default())?.source_dep_names()
     };
-    builder::build_dep_layer(
-        &project.root,
-        &project_store,
-        rebuild_deps,
-        &overlay_env,
-        &source_dep_names,
-        deps_profile(&project)?.as_ref(),
-    )
-    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-
-    // Phase 2.5: remove stale deps from .rosup/install/ that are now workspace members.
-    let member_names: Vec<String> = project
-        .members()
-        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
-        .iter()
-        .map(|m| m.name.clone())
-        .collect();
-    builder::clean_stale_deps(&project_store, &member_names)
-        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    build_dep_cache(&project, &project_store, &source_dep_names, rebuild_deps)?;
+    // The environment now includes the dependency prefixes.
+    let overlay_env = activate_env(EnvLayers::Deps)?;
 
     // Phase 3: build the user workspace.
     let exclude_packages = project
         .excluded_package_names()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if engine.engine(&project) == rosup_core::config::BuildEngine::Native {
-        // The dep layer may have just been built: rebuild the environment
-        // so it includes `.rosup/install`.
-        let env = activate_env(EnvLayers::Deps)?;
+        let env = overlay_env;
         let opts = native_options(
             &project,
             &build_profile,
@@ -1867,6 +1930,89 @@ fn cmd_build(
     builder::build_workspace(&project.root, &project_store, &opts, &overlay_env)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
+    Ok(())
+}
+
+/// Build the project's source dependencies into the shared artifact cache
+/// and record their prefixes in `.rosup/dep-prefixes`.
+fn build_dep_cache(
+    project: &Project,
+    store: &ProjectStore,
+    wanted: &[String],
+    rebuild: bool,
+) -> Result<()> {
+    use rosup_core::cache::{ArtifactCache, DepBuildOptions, build_deps};
+    // Pre-cache layout: per-project dependency build and install trees.
+    for legacy in [&store.build, &store.install] {
+        if legacy.exists() {
+            tracing::info!(
+                "removing {} (dependencies now live in the cache)",
+                legacy.display()
+            );
+            std::fs::remove_dir_all(legacy)
+                .wrap_err_with(|| format!("failed to remove {}", legacy.display()))?;
+        }
+    }
+
+    // Every package in the project's source dependency checkouts.
+    let mut packages = Vec::new();
+    for entry in std::fs::read_dir(&store.src)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let checkout = std::fs::canonicalize(entry.path()).unwrap_or_else(|_| entry.path());
+        // A release repository (or a single-package repository) is the
+        // package itself; otherwise scan it like colcon does.
+        let rel = if checkout.join("package.xml").exists() {
+            vec![String::new()]
+        } else {
+            rosup_core::init::colcon_scan(&checkout, &[])
+                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
+        };
+        for r in rel {
+            let dir = if r.is_empty() {
+                checkout.clone()
+            } else {
+                checkout.join(r)
+            };
+            let manifest = rosup_core::package_xml::parse_file(&dir.join("package.xml"))
+                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+            packages.push((dir, manifest));
+        }
+    }
+    let wanted: Vec<String> = wanted
+        .iter()
+        .filter(|w| packages.iter().any(|(_, m)| &m.name == *w))
+        .cloned()
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+
+    let distro = project
+        .config
+        .resolve
+        .ros_distro
+        .clone()
+        .or_else(|| std::env::var("ROS_DISTRO").ok())
+        .unwrap_or_else(|| "unknown".to_owned());
+    let root = GlobalStore::root_dir().map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let cache = ArtifactCache::new(&root);
+    let profile = deps_profile(project)?.unwrap_or_default();
+    let layer = build_deps(&DepBuildOptions {
+        cache: &cache,
+        distro: &distro,
+        packages,
+        wanted: &wanted,
+        profile: &profile,
+        env: ros_env::process_env().into_iter().collect(),
+        rebuild,
+    })
+    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    layer
+        .save(&store.root)
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     Ok(())
 }
 

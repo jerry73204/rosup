@@ -26,7 +26,8 @@ experience.
 
 5. **rosup builds the environment.** `ros-distro` is enough: rosup applies
    `/opt/ros/<distro>` (or `[resolve] distro-prefix`), the configured
-   overlays, `.rosup/install`, and — for test, run, launch, env, and shell —
+   overlays, the dependency prefixes from the artifact cache, and — for
+   test, run, launch, env, and shell —
    `install/`, without the user sourcing anything. A ROS environment already
    sourced in the shell is replaced unless `--inherit-env` is given
    (`build-environment.md`).
@@ -142,9 +143,8 @@ git-ignored and owned entirely by that project.
 │   ├── src/                      # symlinks into ~/.cache/rosup/src/
 │   │   ├── sensor_msgs -> ~/.cache/rosup/src/sensor_msgs/<sha>
 │   │   └── rclcpp -> ~/.cache/rosup/src/rclcpp/<sha>
-│   ├── refs/                     # URL + ref each link was resolved from
-│   ├── build/                    # colcon build artifacts for dep layer
-│   └── install/                  # colcon install prefix for dep layer
+│   ├── refs/                     # URL + ref + commit each link was resolved from
+│   └── dep-prefixes              # this project's prefixes in the artifact cache
 ├── build/                        # colcon build for user's packages
 ├── install/                      # colcon install for user's packages
 └── log/
@@ -156,32 +156,30 @@ in-project worktree is replaced by a link.
 ## Build Flow
 
 This is the design-level copy of the pipeline; `docs/reference/cli.md`
-("`rosup build`") is the user-facing one. Today `rosup build` delegates to
-colcon; the native engine (`native-builder.md`) is built but not yet wired
-in (Phase 3.5).
+("`rosup build`") is the user-facing one.
 
 ```
-0. Environment
-   └─ apply [resolve] overlays (bash + setup.bash); warn if AMENT_PREFIX_PATH is empty
+0. Environment (build-environment.md)
+   └─ scrub sourced ROS → base distro → overlays → dependency prefixes
 
 1. Ensure deps (skipped with --no-resolve)
-   └─ plan → missing → install binary packages / fetch source repos
+   └─ plan (rosup.lock applied) → missing → install binary packages /
+      fetch source repos → rosup.lock written
 
-2. Dep layer (only when source deps exist)
-   └─ colcon build --base-paths <link targets of .rosup/src/*> \
-        --build-base .rosup/build --install-base .rosup/install \
-        --packages-up-to <source deps>
-   └─ skipped when every needed source dep is already in .rosup/install
-   └─ deps that became workspace members are removed from .rosup/install
+2. Source deps → artifact cache (cache.rs, dependency-cache.md)
+   └─ each needed package built once per build hash into
+      <cache>/install/<distro>/<pkg>/<hash> with the `deps` profile
+      (native tasks; colcon --merge-install for other build types)
+   └─ .rosup/dep-prefixes lists the project's prefixes; the environment
+      is rebuilt with them
 
 3. Workspace
-   └─ colcon build [--symlink-install] [--packages-select | --packages-up-to ...]
-      env: AMENT_PREFIX_PATH = <project>/.rosup/install + overlays
+   └─ colcon build, or the native engine (--native / [build] engine),
+      with the profile's settings (build-profiles.md)
 ```
 
-`rosup run` and `rosup launch` apply the overlays, then source
-`<project>/.rosup/install/local_setup.sh` and `<project>/install/local_setup.sh`
-(with `sh`) before delegating to `ros2 run` / `ros2 launch`.
+`rosup run`, `launch`, `env`, and `shell` use the same environment plus
+`install/` (or `install/<profile>/`).
 
 ## Underlying Tools
 

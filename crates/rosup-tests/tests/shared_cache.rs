@@ -79,19 +79,16 @@ fn dep_layer_builds_from_the_shared_checkouts() {
         .assert()
         .success();
 
-    let colcon = te.colcon_calls();
-    let dep_layer = &colcon[0];
-    let i = dep_layer
-        .args
-        .iter()
-        .position(|a| a == "--base-paths")
-        .unwrap();
-    let base = std::path::Path::new(&dep_layer.args[i + 1]);
+    let runs = rosup_tests::echo_task_runs(te.log.path());
+    let req = &runs[0].1;
+    let source = std::path::Path::new(req["source_path"].as_str().unwrap());
     let cache_src = std::fs::canonicalize(te.cache_dir().join("src/solo_pkg")).unwrap();
     assert!(
-        base.starts_with(&cache_src),
-        "{base:?} not under {cache_src:?}"
+        source.starts_with(&cache_src),
+        "{source:?} not under {cache_src:?}"
     );
+    let install = req["install_base"].as_str().unwrap();
+    assert!(install.contains("/install/humble/solo_pkg/"), "{install}");
 }
 
 #[test]

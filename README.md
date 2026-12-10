@@ -104,8 +104,8 @@ rosup build
 ```
 
 rosup resolves all dependencies declared in `package.xml`, installs binary deps
-via rosdep, pulls any source deps into `.rosup/src/`, builds the dep layer, then
-builds your workspace.
+via rosdep, fetches source deps into the shared cache, builds them once into the
+shared artifact cache (reused by every project), then builds your workspace.
 
 Select specific packages:
 
@@ -189,7 +189,8 @@ initialises a `rosup.toml`.
 ```sh
 rosup clean               # remove build/ and log/
 rosup clean --all         # also remove install/
-rosup clean --deps        # remove .rosup/build/ and .rosup/install/
+rosup clean --deps        # forget this project's dependency prefixes
+rosup cache gc            # remove cached dependency builds unused for 30 days
 autoware_launch/autoware.launch.xml  ns=/rosup clean --deps --src  # also remove .rosup/src/ worktrees
 ```
 
@@ -292,8 +293,10 @@ For each dep in `package.xml`, checked in priority order:
 REP-140 version constraints in `package.xml` (`version_gte`, ...) are checked
 against the versions resolution provides.
 
-Source deps are built as a separate dep layer (`.rosup/build/`, `.rosup/install/`)
-before your workspace, so they are never mixed with your own build artifacts.
+Source deps are built before your workspace, each into its own prefix in the
+shared artifact cache, keyed by everything that affects the build — so they are
+never mixed with your own build artifacts, and a second project needing the same
+build reuses it.
 
 ## Project layout
 
@@ -312,9 +315,8 @@ my_workspace/
 ├── log/
 └── .rosup/       # managed by rosup, git-ignored
     ├── src/      # links to source dep checkouts in the shared cache
-    ├── refs/     # URL + ref of each link
-    ├── build/    # dep layer build artifacts
-    └── install/  # dep layer install prefix
+    ├── refs/     # URL + ref + commit of each link
+    └── dep-prefixes  # this project's prefixes in the artifact cache
 ```
 
 Shared cache (`$ROSUP_CACHE_DIR`, default `~/.cache/rosup`):
@@ -324,6 +326,8 @@ Shared cache (`$ROSUP_CACHE_DIR`, default `~/.cache/rosup`):
 ├── index/        # rosdistro index and distribution caches
 ├── git/          # bare git clones, one per URL
 ├── src/          # checkouts, <name>/<commit>/, shared by projects
+├── install/      # built source deps, <distro>/<pkg>/<build-hash>/
+├── env/          # cached overlay environments
 └── locks/
 ```
 

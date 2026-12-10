@@ -149,12 +149,14 @@ fn build_fetches_missing_source_dep_then_builds_dep_layer() {
     );
     assert!(proj.root().join(".rosup/src/solo_pkg").exists());
 
-    let colcon = te.colcon_calls();
-    assert_eq!(colcon.len(), 2, "dep layer + workspace");
-    assert_args_contain(
-        &colcon[0],
-        &["--base-paths", "--packages-up-to", "solo_pkg"],
-    );
+    // The dependency is built into the cache (echo plugin), the
+    // workspace with colcon.
+    let deps: Vec<String> = rosup_tests::echo_task_runs(te.log.path())
+        .into_iter()
+        .map(|(_, req)| req["package"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(deps, ["solo_pkg"]);
+    assert_eq!(te.colcon_calls().len(), 1);
 }
 
 #[test]

@@ -114,7 +114,8 @@ use crate::test_helpers::{fixture, fixture_path, copy_fixture, copy_fixture_dir}
   prefixes scrubbed (unless `--inherit-env`) → base distro
   (`distro-prefix`, else `$ROSUP_DISTRO_ROOT`/`/opt/ros` + distro, applied
   from DSV files without a shell) → overlays (bash, cached) →
-  `.rosup/install` → `install/` (test/run/launch/env/shell). Other commands
+  dependency prefixes (`.rosup/dep-prefixes`) → `install/` or
+  `install/<profile>/` (test/run/launch/env/shell). Other commands
   (`search`, `sync`, `add`, `exclude`, etc.) do not touch the environment.
   Integration tests get fake distro prefixes via `ROSUP_DISTRO_ROOT`.
 - `ignore-deps` suppresses specific external dep names during resolution
@@ -162,12 +163,16 @@ single source of truth). Resolution priority:
    `--no-install` / `--offline` forbid it. `--no-resolve` skips this phase.
    `rosup.lock` (`lockfile.rs`) is applied to the plan first and rewritten
    afterwards; `--locked` / `--frozen` fail instead of rewriting it.
-2. **Build dep layer** — `colcon build` on `.rosup/src/` → `.rosup/install/`,
-   skipped when every needed source dep is already in `.rosup/install/`.
-   Stale deps (packages now in the workspace source tree) are automatically
-   cleaned from `.rosup/install/` before the workspace build.
-3. **Build workspace** — `colcon build` on the user's packages with
-   `AMENT_PREFIX_PATH` layered: `.rosup/install/` + configured overlays.
+2. **Build source deps into the artifact cache** (`cache.rs`) — each needed
+   package built once per build hash into
+   `<cache>/install/<distro>/<pkg>/<hash>` with the `deps` profile;
+   `.rosup/dep-prefixes` lists the project's prefixes, which the
+   environment layers in dependency order. The old `.rosup/build|install`
+   are removed. In integration tests the fake git writes `echo` packages
+   into checkouts, built by the `rosup-task-echo` shim.
+3. **Build workspace** — `colcon build` (or the native engine with
+   `--native` / `[build] engine = "native"`) with the profile
+   (`profile.rs`) applied.
 
 ### Conditional deps (REP-149)
 

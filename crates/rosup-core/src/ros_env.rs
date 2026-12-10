@@ -8,7 +8,7 @@
 //! 1. Base distro            [resolve] distro-prefix, else $ROSUP_DISTRO_ROOT/<d>
 //!                           (default /opt/ros/<d>)
 //! 2. [resolve] overlays     setup.bash via bash, underlay first (cached)
-//! 3. Dependency layer       <project>/.rosup/install
+//! 3. Dependency prefixes    <cache>/install/<distro>/<pkg>/<hash> (topological)
 //! 4. Workspace install      <project>/install (test, run, launch, env, shell)
 //! ```
 //!
@@ -83,8 +83,9 @@ pub struct EnvRequest {
     pub distro_prefix: Option<PathBuf>,
     /// `[resolve] overlays`, underlay first.
     pub overlays: Vec<PathBuf>,
-    /// `<project>/.rosup/install`.
-    pub dep_install: Option<PathBuf>,
+    /// Dependency prefixes from the artifact cache (package, prefix), in
+    /// topological order.
+    pub dep_prefixes: Vec<(String, PathBuf)>,
     /// `<project>/install`.
     pub workspace_install: Option<PathBuf>,
     /// Keep the inherited ROS environment instead of scrubbing it.
@@ -160,13 +161,13 @@ pub fn build(req: &EnvRequest, inherited: &Env) -> Result<RosEnv, EnvError> {
     if !req.overlays.is_empty() {
         out.env = overlay::source_overlays(&req.overlays, &out.env, req.cache_dir.as_deref())?;
     }
-    for install in [&req.dep_install, &req.workspace_install]
-        .into_iter()
-        .flatten()
+    for (pkg, prefix) in &req.dep_prefixes {
+        apply_package(&mut out.env, prefix, pkg, &mut out.shell_only_hooks);
+    }
+    if let Some(install) = &req.workspace_install
+        && install.is_dir()
     {
-        if install.is_dir() {
-            apply_prefix(&mut out.env, install, &mut out.shell_only_hooks)?;
-        }
+        apply_prefix(&mut out.env, install, &mut out.shell_only_hooks)?;
     }
     Ok(out)
 }

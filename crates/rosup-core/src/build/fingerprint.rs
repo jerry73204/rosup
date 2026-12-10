@@ -129,6 +129,11 @@ fn hash_file_content(path: &Path) -> String {
 ///
 /// Uses mtime+size instead of full content hash for performance.
 /// Files are sorted by path for determinism.
+/// SHA-256 over the mtimes and sizes of a package's source files.
+pub fn source_tree_hash(source_path: &Path) -> String {
+    hash_source_tree(source_path)
+}
+
 fn hash_source_tree(source_path: &Path) -> String {
     let mut entries: BTreeMap<String, String> = BTreeMap::new();
     walk_dir(source_path, source_path, &mut entries);

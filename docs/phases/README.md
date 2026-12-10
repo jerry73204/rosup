@@ -8,8 +8,8 @@ orders the open items across phases.
 |---|---|---|
 | [1](1-project-and-manifest.md) | Project and manifest: config, discovery, `package.xml`, init/add/remove, members, excludes | Done |
 | [2](2-dependency-resolution.md) | Dependency resolution: resolver, source checkouts, `.repos`, binary installs, release tags, version constraints, source cache, lockfile | Done |
-| [3](3-build.md) | Build and test: colcon pipeline, native engine, plugins, profiles, artifact cache | In progress |
-| [4](4-environment-and-run.md) | Environment, run, launch: overlays, base distro, `env`/`shell` | Done except 4.6 (needs 3.6, 3.7) |
+| [3](3-build.md) | Build and test: colcon pipeline, native engine, plugins, profiles, artifact cache | Done |
+| [4](4-environment-and-run.md) | Environment, run, launch: overlays, base distro, `env`/`shell` | Done |
 | [5](5-cli-ux.md) | CLI discovery and ergonomics: search, clone, tree, list, completions | In progress |
 | [6](6-toolchain-and-registry.md) | Toolchain and registry: `rosup distro`, private rosdep keys, publish, private debs | Planned |
 | [7](7-testing.md) | Testing: harness, edge cases, native compatibility suite | In progress |
@@ -18,16 +18,13 @@ orders the open items across phases.
 
 Open items in suggested order. Items on the same line are independent.
 
-Phase 2 is complete.
+Phases 1–4 are complete.
 
-1. ~~**4.3** environment layers · **4.4** `env` / `shell` · **4.5** run/launch~~ (done)
-2. **3.6** build profiles · **4.6** profiles in the environment
-3. **3.3** PyO3 bridge · **3.4** subprocess plugins · **3.5** native engine
-   in `rosup build` · **7.3** compatibility suite · **7.4** smoke tests
-4. **3.7** shared artifact cache (needs 3.5), then the rest of **4.6**
-5. **5.3** `tree` / `list` · **5.4** package-scoped commands · **5.5** dynamic
+1. **7.3** native-engine compatibility suite (start: `just compare-native`)
+   · **7.4** smoke tests · making `--native` the default
+2. **5.3** `tree` / `list` · **5.4** package-scoped commands · **5.5** dynamic
    completions · **5.6**, **7.5** small items
-6. **6.x** toolchain and registry
+3. **6.x** toolchain and registry
 
 ## Former phase numbers
 
