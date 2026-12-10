@@ -6,6 +6,7 @@ use rosup_core::{
     builder::{self, BuildOptions, CleanOptions, TestOptions},
     config::ResolveConfig,
     init::{self, InitMode},
+    lockfile::{self, Lockfile},
     manifest::{self, DepTag},
     new::{self, BuildType, NewOptions},
     overlay,
@@ -239,6 +240,12 @@ enum Command {
         /// cannot switch branches without re-fetching
         #[arg(long)]
         shallow: bool,
+        /// Re-resolve ignoring rosup.lock (all deps, or only the named ones)
+        #[arg(long, num_args = 0.., value_name = "DEP", conflicts_with = "check")]
+        update: Option<Vec<String>>,
+        /// Exit non-zero if rosup.lock is missing or out of date; change nothing
+        #[arg(long, conflicts_with = "dry_run")]
+        check: bool,
     },
     /// Generate shell completions
     Completions {
@@ -283,6 +290,12 @@ struct ResolveArgs {
     /// Never touch the network: no index refresh, no fetch, no install
     #[arg(long)]
     offline: bool,
+    /// Require rosup.lock to be up to date; fail instead of updating it
+    #[arg(long)]
+    locked: bool,
+    /// --locked and --offline together
+    #[arg(long)]
+    frozen: bool,
 }
 
 impl ResolveArgs {
@@ -293,12 +306,20 @@ impl ResolveArgs {
         self.yes || std::io::stdin().is_terminal()
     }
 
+    fn offline(&self) -> bool {
+        self.offline || self.frozen
+    }
+
+    fn locked(&self) -> bool {
+        self.locked || self.frozen
+    }
+
     fn execute_options(&self, shallow: bool) -> ExecuteOptions {
         ExecuteOptions {
             yes: self.yes,
             shallow,
             no_install: self.no_install || !self.can_prompt(),
-            offline: self.offline,
+            offline: self.offline(),
         }
     }
 }
@@ -306,7 +327,7 @@ impl ResolveArgs {
 /// Add a hint to resolver errors that the user can act on.
 fn resolver_error(err: ResolverError, install: &ResolveArgs) -> color_eyre::eyre::Report {
     let hint = match &err {
-        ResolverError::InstallRequired { .. } if install.offline || install.no_install => {
+        ResolverError::InstallRequired { .. } if install.offline() || install.no_install => {
             "hint: run the command(s) above, or drop --no-install / --offline"
         }
         ResolverError::InstallRequired { .. } => {
@@ -423,7 +444,26 @@ fn main() -> Result<()> {
             refresh,
             install,
             shallow,
-        } => cmd_resolve(dry_run, source_only, refresh, install, shallow),
+            update,
+            check,
+        } => {
+            let update = match update {
+                None => lockfile::Update::None,
+                Some(deps) if deps.is_empty() => lockfile::Update::All,
+                Some(deps) => lockfile::Update::Only(deps),
+            };
+            cmd_resolve(
+                dry_run,
+                check,
+                ResolveOpts {
+                    source_only,
+                    refresh,
+                    shallow,
+                    update,
+                },
+                install,
+            )
+        }
         Command::Build {
             packages,
             deps,
@@ -1347,69 +1387,42 @@ fn cmd_remove(dep: String, package: Option<String>) -> Result<()> {
 
 // ── resolve ───────────────────────────────────────────────────────────────────
 
-fn cmd_resolve(
-    dry_run: bool,
+/// Options of `rosup resolve` that `build` and `test` leave at their defaults.
+#[derive(Debug, Default)]
+struct ResolveOpts {
     source_only: bool,
     refresh: bool,
-    install: ResolveArgs,
     shallow: bool,
-) -> Result<()> {
+    update: lockfile::Update,
+}
+
+fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
 
     // Resolve needs overlays sourced so ament checks and rosdep work correctly.
     apply_overlays_from_cwd()?;
 
-    // Try to load a project manifest; fall back to a bare package.xml.
-    let project = Project::load_from(&cwd).ok();
-    let (dep_names, resolve_config, project_root) = match &project {
-        Some(project) => {
-            let (deps, _members) = project
-                .external_deps()
-                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-            (deps, project.config.resolve.clone(), project.root.clone())
-        }
-        None => {
-            let pkg_xml = cwd.join("package.xml");
-            if !pkg_xml.exists() {
-                color_eyre::eyre::bail!(
-                    "no rosup.toml or package.xml found — run `rosup init` or `rosup new`"
-                );
-            }
-            let manifest = rosup_core::package_xml::parse_file(&pkg_xml)
-                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-            let deps = manifest.deps.all().into_iter().map(str::to_owned).collect();
-            let resolve_config = ResolveConfig {
-                ros_distro: std::env::var("ROS_DISTRO").ok(),
-                ..ResolveConfig::default()
-            };
-            (deps, resolve_config, cwd.clone())
-        }
+    let Ok(project) = Project::load_from(&cwd) else {
+        return resolve_bare_package(&cwd, dry_run, &opts, &install);
     };
 
-    if dep_names.is_empty() {
-        println!("No dependencies to resolve.");
-        return Ok(());
+    if check {
+        return check_lockfile(&project, &opts, &install);
     }
 
-    let resolver = Resolver::new(resolve_config, &project_root)?.offline(install.offline);
-
     if dry_run {
-        // For --dry-run, build the plan and show everything: resolved deps
-        // first, then unresolved. Exit non-zero if any are unresolved, but
-        // always show the full picture.
-        let plan = resolver
-            .plan(&dep_names, source_only, refresh)
-            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-
+        let Some((resolver, plan)) = plan_project(&project, &opts, &install)? else {
+            println!("No dependencies to resolve.");
+            return Ok(());
+        };
+        // Show everything: resolved deps first, then unresolved. Exit
+        // non-zero if any are unresolved, but always show the full picture.
         for dep in &plan.resolved {
             println!("would resolve {}: {}", dep.name, format_method(&dep.method));
         }
         // Source checkouts may not exist yet: only known versions are
         // checked, and violations are warnings in a dry run.
-        if let Some(project) = &project {
-            check_version_constraints(project, Some(&resolver), &plan, false)?;
-        }
-
+        check_version_constraints(&project, Some(&resolver), &plan, false)?;
         if !plan.unresolved.is_empty() {
             eprintln!();
             for name in &plan.unresolved {
@@ -1420,30 +1433,75 @@ fn cmd_resolve(
                 plan.unresolved.len()
             );
         }
-    } else {
-        // Non-dry-run: install/fetch what is missing. Abort on unresolved deps.
-        let plan = resolver
-            .resolve(
-                &dep_names,
-                source_only,
-                refresh,
-                &install.execute_options(shallow),
-            )
-            .map_err(|e| resolver_error(e, &install))?;
-
-        for dep in &plan.resolved {
-            println!("resolved {}: {}", dep.name, format_method(&dep.method));
-        }
-        if let Some(project) = &project {
-            check_version_constraints(
-                project,
-                Some(&resolver),
-                &plan,
-                !install.ignore_version_constraints,
-            )?;
-        }
+        return Ok(());
     }
 
+    let plan = resolve_deps(&project, &install, &opts)?;
+    if plan.resolved.is_empty() {
+        println!("No dependencies to resolve.");
+    }
+    for dep in &plan.resolved {
+        println!("resolved {}: {}", dep.name, format_method(&dep.method));
+    }
+    Ok(())
+}
+
+/// `rosup resolve` in a directory with only a `package.xml` (no
+/// `rosup.toml`): no lockfile, distro from `ROS_DISTRO`.
+fn resolve_bare_package(
+    cwd: &std::path::Path,
+    dry_run: bool,
+    opts: &ResolveOpts,
+    install: &ResolveArgs,
+) -> Result<()> {
+    let pkg_xml = cwd.join("package.xml");
+    if !pkg_xml.exists() {
+        color_eyre::eyre::bail!(
+            "no rosup.toml or package.xml found — run `rosup init` or `rosup new`"
+        );
+    }
+    let manifest = rosup_core::package_xml::parse_file(&pkg_xml)
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let deps: Vec<String> = manifest.deps.all().into_iter().map(str::to_owned).collect();
+    if deps.is_empty() {
+        println!("No dependencies to resolve.");
+        return Ok(());
+    }
+    let resolve_config = ResolveConfig {
+        ros_distro: std::env::var("ROS_DISTRO").ok(),
+        ..ResolveConfig::default()
+    };
+    let resolver = Resolver::new(resolve_config, cwd)?.offline(install.offline());
+    if dry_run {
+        let plan = resolver
+            .plan(&deps, opts.source_only, opts.refresh)
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        for dep in &plan.resolved {
+            println!("would resolve {}: {}", dep.name, format_method(&dep.method));
+        }
+        if !plan.unresolved.is_empty() {
+            eprintln!();
+            for name in &plan.unresolved {
+                eprintln!("warning: could not resolve `{name}`");
+            }
+            color_eyre::eyre::bail!(
+                "{} dependency(ies) could not be resolved",
+                plan.unresolved.len()
+            );
+        }
+        return Ok(());
+    }
+    let plan = resolver
+        .resolve(
+            &deps,
+            opts.source_only,
+            opts.refresh,
+            &install.execute_options(opts.shallow),
+        )
+        .map_err(|e| resolver_error(e, install))?;
+    for dep in &plan.resolved {
+        println!("resolved {}: {}", dep.name, format_method(&dep.method));
+    }
     Ok(())
 }
 
@@ -1485,7 +1543,7 @@ fn cmd_build(
             .filter(|name| project_store.src.join(name).exists())
             .collect()
     } else {
-        ensure_deps(&project, &install)?.source_dep_names()
+        resolve_deps(&project, &install, &ResolveOpts::default())?.source_dep_names()
     };
     builder::build_dep_layer(
         &project.root,
@@ -1550,7 +1608,7 @@ fn cmd_test(
     );
 
     if !no_resolve {
-        ensure_deps(&project, &install)?;
+        resolve_deps(&project, &install, &ResolveOpts::default())?;
     }
 
     let exclude_packages = project
@@ -1753,28 +1811,164 @@ fn cmd_clone(
 /// Check that all external deps can be resolved. Only truly unresolvable
 /// deps block the build — deps that resolve to Binary, Source, or Override
 /// are assumed to be satisfied after `rosup resolve`.
-/// Install binary deps and fetch source deps that are missing for `project`.
-///
-/// Returns the full resolution plan. Unresolvable deps are an error. Deps
-/// that are already satisfied are skipped, so a second build does no
-/// installer or git work.
-fn ensure_deps(project: &Project, install: &ResolveArgs) -> Result<ResolutionPlan> {
+/// Plan the project's external deps with `rosup.lock` applied. `None` when
+/// the project has no external deps.
+fn plan_project(
+    project: &Project,
+    opts: &ResolveOpts,
+    install: &ResolveArgs,
+) -> Result<Option<(Resolver, ResolutionPlan)>> {
     let (dep_names, _members) = project
         .external_deps()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if dep_names.is_empty() {
-        // Constraints between workspace members still apply.
-        let plan = ResolutionPlan::default();
-        check_version_constraints(project, None, &plan, !install.ignore_version_constraints)?;
-        return Ok(plan);
+        return Ok(None);
     }
-
     let resolver = Resolver::new(project.config.resolve.clone(), &project.root)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
-        .offline(install.offline);
-    let plan = resolver
-        .plan(&dep_names, false, false)
+        .offline(install.offline());
+    let mut plan = resolver
+        .plan(&dep_names, opts.source_only, opts.refresh)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    if let Some(lock) = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))? {
+        lock.apply(&mut plan, &opts.update);
+    }
+    Ok(Some((resolver, plan)))
+}
+
+/// The project's own packages as (name, version) pairs.
+fn project_packages(project: &Project) -> Result<Vec<(String, String)>> {
+    Ok(project
+        .manifests()
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
+        .into_iter()
+        .map(|m| (m.name, m.version))
+        .collect())
+}
+
+/// The distro of a project without external deps (no resolver needed).
+fn project_distro(project: &Project) -> Option<String> {
+    project
+        .config
+        .resolve
+        .ros_distro
+        .clone()
+        .or_else(|| std::env::var("ROS_DISTRO").ok())
+}
+
+/// The lock the current plan corresponds to, before anything is fetched
+/// (no commits) — what `--check` and `--locked` compare against.
+fn expected_lock(
+    project: &Project,
+    planned: Option<(&Resolver, &ResolutionPlan)>,
+) -> Result<Option<Lockfile>> {
+    let packages = project_packages(project)?;
+    Ok(match planned {
+        Some((resolver, plan)) => Some(Lockfile::from_plan(
+            resolver.distro(),
+            packages,
+            plan,
+            |d| d.locked_commit.clone(),
+            |_| None,
+        )),
+        None => project_distro(project).map(|distro| {
+            Lockfile::from_plan(
+                &distro,
+                packages,
+                &ResolutionPlan::default(),
+                |_| None,
+                |_| None,
+            )
+        }),
+    })
+}
+
+/// Fail unless `rosup.lock` exists and matches `expected`.
+fn verify_lock(project: &Project, expected: Option<&Lockfile>) -> Result<()> {
+    let current = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let Some(current) = current else {
+        color_eyre::eyre::bail!(
+            "{} does not exist\nhint: run `rosup resolve` to create it",
+            lockfile::FILE_NAME
+        );
+    };
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let drift = current.drift(expected);
+    if drift.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = drift.iter().map(|d| format!("  {d}")).collect();
+    color_eyre::eyre::bail!(
+        "{} is out of date:\n{}\nhint: run `rosup resolve` to update it",
+        lockfile::FILE_NAME,
+        list.join("\n")
+    )
+}
+
+/// `rosup resolve --check`: compare `rosup.lock` with the current plan;
+/// change nothing.
+fn check_lockfile(project: &Project, opts: &ResolveOpts, install: &ResolveArgs) -> Result<()> {
+    let planned = plan_project(project, opts, install)?;
+    if let Some((_, plan)) = &planned
+        && !plan.unresolved.is_empty()
+    {
+        color_eyre::eyre::bail!(
+            "{} dependency(ies) could not be resolved: {}",
+            plan.unresolved.len(),
+            plan.unresolved.join(", ")
+        );
+    }
+    let expected = expected_lock(project, planned.as_ref().map(|(r, p)| (r, p)))?;
+    verify_lock(project, expected.as_ref())?;
+    println!("{} is up to date", lockfile::FILE_NAME);
+    Ok(())
+}
+
+/// Write `rosup.lock` for an executed plan (unless `--locked`).
+fn write_lock(project: &Project, lock: &Lockfile, install: &ResolveArgs) -> Result<()> {
+    if install.locked() {
+        return Ok(());
+    }
+    let existed = project.root.join(lockfile::FILE_NAME).exists();
+    let changed = lock
+        .save(&project.root)
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    if changed {
+        let verb = if existed { "Updated" } else { "Created" };
+        eprintln!("{verb} {}", lockfile::FILE_NAME);
+    }
+    Ok(())
+}
+
+/// Install binary deps and fetch source deps that are missing for
+/// `project`, honouring and updating `rosup.lock`.
+///
+/// Returns the full resolution plan. Unresolvable deps are an error. Deps
+/// that are already satisfied are skipped, so a second build does no
+/// installer or git work.
+fn resolve_deps(
+    project: &Project,
+    install: &ResolveArgs,
+    opts: &ResolveOpts,
+) -> Result<ResolutionPlan> {
+    let planned = plan_project(project, opts, install)?;
+    let fatal_constraints = !install.ignore_version_constraints;
+
+    let Some((resolver, plan)) = planned else {
+        // No external deps: constraints between members still apply, and
+        // the lock still records the members.
+        let plan = ResolutionPlan::default();
+        check_version_constraints(project, None, &plan, fatal_constraints)?;
+        let expected = expected_lock(project, None)?;
+        if install.locked() {
+            verify_lock(project, expected.as_ref())?;
+        } else if let Some(lock) = &expected {
+            write_lock(project, lock, install)?;
+        }
+        return Ok(plan);
+    };
 
     if !plan.unresolved.is_empty() {
         for name in &plan.unresolved {
@@ -1786,18 +1980,40 @@ fn ensure_deps(project: &Project, install: &ResolveArgs) -> Result<ResolutionPla
         ));
     }
 
-    if !install.offline {
+    if install.locked() {
+        let expected = expected_lock(project, Some((&resolver, &plan)))?;
+        verify_lock(project, expected.as_ref())?;
+    }
+    execute_plan(project, resolver, plan, install, opts)
+}
+
+fn execute_plan(
+    project: &Project,
+    resolver: Resolver,
+    plan: ResolutionPlan,
+    install: &ResolveArgs,
+    opts: &ResolveOpts,
+) -> Result<ResolutionPlan> {
+    if !install.offline() {
         resolver
             .prune(&plan)
             .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     }
-    let missing = resolver.missing(&plan);
-    if !missing.resolved.is_empty() {
-        for dep in &missing.resolved {
+    let mut todo = resolver.missing(&plan);
+    if opts.refresh {
+        // Re-pull every source dep, not only the missing ones.
+        for dep in &plan.resolved {
+            if dep.method.is_source() && !todo.resolved.iter().any(|d| d.name == dep.name) {
+                todo.resolved.push(dep.clone());
+            }
+        }
+    }
+    if !todo.resolved.is_empty() {
+        for dep in &todo.resolved {
             eprintln!("missing {}: {}", dep.name, format_method(&dep.method));
         }
         resolver
-            .execute(&missing, &install.execute_options(false))
+            .execute(&todo, &install.execute_options(opts.shallow))
             .map_err(|e| resolver_error(e, install))?;
     }
 
@@ -1807,6 +2023,15 @@ fn ensure_deps(project: &Project, install: &ResolveArgs) -> Result<ResolutionPla
         &plan,
         !install.ignore_version_constraints,
     )?;
+
+    let lock = Lockfile::from_plan(
+        resolver.distro(),
+        project_packages(project)?,
+        &plan,
+        |d| resolver.checkout_commit(d),
+        |d| resolver.provided_version(d),
+    );
+    write_lock(project, &lock, install)?;
     Ok(plan)
 }
 

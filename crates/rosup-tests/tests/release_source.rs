@@ -70,10 +70,15 @@ fn source_dep_checks_out_release_tag() {
     );
     assert!(target.is_dir());
     let recorded = std::fs::read_to_string(proj.path().join(".rosup/refs/solo_pkg")).unwrap();
+    let lines: Vec<&str> = recorded.lines().collect();
     assert_eq!(
-        recorded,
-        "https://github.com/ros2-gbp/solo_pkg-release.git\nrelease/humble/1.0.0-1\n"
+        lines[..2],
+        [
+            "https://github.com/ros2-gbp/solo_pkg-release.git",
+            "release/humble/1.0.0-1"
+        ]
     );
+    assert_eq!(lines[2].len(), 40, "resolved commit recorded");
 }
 
 #[test]

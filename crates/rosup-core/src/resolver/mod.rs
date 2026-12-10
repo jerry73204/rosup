@@ -108,6 +108,8 @@ pub struct ResolvedDep {
     /// release version (release and ROS binary packages). Source checkouts
     /// are only known after fetching — see [`Resolver::provided_version`].
     pub version: Option<String>,
+    /// Commit pinned by `rosup.lock` for a source dep.
+    pub locked_commit: Option<String>,
 }
 
 /// The full resolution plan for a set of dependencies.
@@ -219,6 +221,16 @@ impl Resolver {
             project_root: project_root.to_owned(),
             offline: false,
         })
+    }
+
+    /// The ROS distro this resolver resolves against.
+    pub fn distro(&self) -> &str {
+        &self.distro
+    }
+
+    /// The commit a source dep's link points at (from `.rosup/refs/`).
+    pub fn checkout_commit(&self, dep: &ResolvedDep) -> Option<String> {
+        self.project.read_commit(&worktree_name(dep)?)
     }
 
     /// Never fetch the rosdistro cache from the network; use what is on disk.
@@ -343,12 +355,14 @@ impl Resolver {
                     name: dep.clone(),
                     method: ResolutionMethod::WorkspaceMember,
                     version: None,
+                    locked_commit: None,
                 });
             } else {
                 match self.resolve_one(dep, &cache, &repos_index, source_only) {
                     Some(method) => plan.resolved.push(ResolvedDep {
                         name: dep.clone(),
                         version: planned_version(dep, &method, &cache),
+                        locked_commit: None,
                         method,
                     }),
                     None => plan.unresolved.push(dep.clone()),
@@ -375,6 +389,7 @@ impl Resolver {
                 Some(method) => plan.resolved.push(ResolvedDep {
                     name: dep.clone(),
                     version: planned_version(dep, &method, &cache),
+                    locked_commit: None,
                     method,
                 }),
                 None => plan.unresolved.push(dep.clone()),
@@ -472,7 +487,12 @@ impl Resolver {
         else {
             return false;
         };
-        self.project.is_linked(&name) && self.project.read_ref(&name) == Some((url, target))
+        self.project.is_linked(&name)
+            && self.project.read_ref(&name) == Some((url, target))
+            && dep
+                .locked_commit
+                .as_ref()
+                .is_none_or(|c| self.project.read_commit(&name).as_ref() == Some(c))
     }
 
     /// The version `dep` provides on this machine: read from the checked-out
@@ -663,6 +683,7 @@ impl Resolver {
                             rev: None,
                             sparse_paths: Vec::new(),
                             bare_name: None,
+                            commit: dep.locked_commit.clone(),
                         });
                 }
                 ResolutionMethod::Source { repo, url, branch } => {
@@ -674,6 +695,7 @@ impl Resolver {
                             rev: None,
                             sparse_paths: Vec::new(),
                             bare_name: None,
+                            commit: dep.locked_commit.clone(),
                         });
                     // Multi-package repo: package lives in a subdirectory
                     // named after itself (standard ROS convention).
@@ -693,6 +715,7 @@ impl Resolver {
                             rev: None,
                             sparse_paths: Vec::new(),
                             bare_name: Some(format!("{repo}-release")),
+                            commit: dep.locked_commit.clone(),
                         });
                 }
                 ResolutionMethod::Override { url, branch, rev } => {
@@ -705,6 +728,7 @@ impl Resolver {
                             rev: rev.clone(),
                             sparse_paths: Vec::new(),
                             bare_name: None,
+                            commit: dep.locked_commit.clone(),
                         });
                 }
             }
@@ -736,9 +760,13 @@ impl Resolver {
                     repo.bare_name.as_deref().unwrap_or(repo_name),
                     repo_name,
                     &repo.url,
+                    repo.commit
+                        .as_deref()
+                        .or(repo.rev.as_deref())
+                        .unwrap_or(&repo.branch),
                     repo.rev.as_deref().unwrap_or(&repo.branch),
-                    // Release tags and pinned revs never move.
-                    repo.bare_name.is_some() || repo.rev.is_some(),
+                    // Release tags, pinned revs, and locked commits never move.
+                    repo.bare_name.is_some() || repo.rev.is_some() || repo.commit.is_some(),
                     &repo.sparse_paths,
                     opts.shallow,
                 )?;
@@ -776,6 +804,8 @@ struct SourceRepo {
     /// Bare clone name when it differs from the worktree name (release
     /// repositories: `<repo>-release`).
     bare_name: Option<String>,
+    /// Commit pinned by `rosup.lock`.
+    commit: Option<String>,
 }
 
 /// The version of `dep` known at plan time.
@@ -860,8 +890,10 @@ fn worktree_name(dep: &ResolvedDep) -> Option<String> {
 /// checkout; packages needed later are added to the same checkout.
 ///
 /// # Project link (`<project>/.rosup/src/<name>`)
-/// A symlink to the shared checkout, plus the URL and ref in
-/// `.rosup/refs/<name>`.
+/// A symlink to the shared checkout, plus the URL, `record_ref` (the tag or
+/// branch as configured), and the commit in `.rosup/refs/<name>`. `target`
+/// is what gets checked out: the same ref, or a commit pinned by
+/// `rosup.lock`.
 ///
 /// Work on one bare clone is serialised with a lock file, so concurrent rosup
 /// processes cannot corrupt it.
@@ -877,6 +909,7 @@ pub fn source_pull(
     name: &str,
     url: &str,
     target: &str,
+    record_ref: &str,
     immutable: bool,
     sparse_paths: &[String],
     shallow: bool,
@@ -948,7 +981,7 @@ pub fn source_pull(
 
     // ── Step 3: project link ────────────────────────────────────────────────
     project.link(name, &checkout)?;
-    project.write_ref(name, url, target)?;
+    project.write_ref(name, url, record_ref, &sha)?;
     Ok(checkout)
 }
 

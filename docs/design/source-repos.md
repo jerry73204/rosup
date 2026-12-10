@@ -86,8 +86,8 @@ created only for repos that provide a needed dep.
 
 ### Lockfile integration
 
-The lockfile records which source a dep came from (`origin`); see
-`lockfile.md`.
+The lockfile records such deps with `source = "repos"`, their URL, ref,
+and the commit checked out; see `lockfile.md`.
 
 ---
 

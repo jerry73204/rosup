@@ -25,7 +25,7 @@ Open items in suggested order. Items on the same line are independent.
 4. **3.3** PyO3 bridge · **3.4** subprocess plugins · **3.5** native engine
    in `rosup build` · **7.3** compatibility suite · **7.4** smoke tests
 5. **3.7** shared artifact cache (needs 2.8 and 3.5)
-6. **2.9** lockfile
+6. ~~**2.9** lockfile~~ (done)
 7. **5.3** `tree` / `list` · **5.4** package-scoped commands · **5.5** dynamic
    completions · **5.6**, **7.5** small items
 8. **6.x** toolchain and registry

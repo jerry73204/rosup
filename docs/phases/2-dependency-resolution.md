@@ -160,24 +160,28 @@ skipped by the cache parser.
   a violated constraint fails with the hint. (Sparse checkout applies to
   development-branch rosdistro deps only; overrides are full checkouts.)
 
-### 2.9 Lockfile
+### 2.9 Lockfile — DONE
 
-**Files:** new `lockfile.rs`, `resolver/mod.rs`, `main.rs`;
-design `docs/design/lockfile.md` (to be rewritten first)
+**Files:** new `lockfile.rs`, `resolver/{mod,store}.rs` (locked commits,
+commit recorded in `.rosup/refs/`), `main.rs`; design
+`docs/design/lockfile.md` (rewritten); tests `rosup-tests/tests/lockfile.rs`,
+fixtures `lockfiles/`
 
-- [ ] Rewrite `lockfile.md` to lock **inputs**: rosdistro index pinned to a
-  commit, optional apt snapshot date (snapshots.ros.org), per dep the rosdep
-  key → system packages, release version, source ref
-  (`release+<url>#<tag>` / `git+<url>#<sha>`), origin. Not the per-machine
-  category (ament vs binary).
-- [ ] `Lockfile` read/write (`toml_edit`), `version = 1`, `[[members]]`.
-- [ ] Resolver uses the locked index commit and refs; new deps appended,
-  removed deps dropped.
-- [ ] `rosup resolve --update [-p <dep>]`, `--check` (exit 1 when stale).
-- [ ] `--locked` and `--frozen` (`--locked` + `--offline`) on `build`,
-  `test`, `resolve`.
-- [ ] Fixtures under `tests/fixtures/lockfiles/`; integration tests for
-  create, stable re-resolve, `--check` drift, `--locked` failure.
+- [x] Design rewritten to lock inputs: per source dep `source`, `url`, `ref`,
+  `commit`, `version`; system deps by name; project packages. No index pin
+  needed — each source dep carries its own ref and commit.
+- [x] `Lockfile` read/write (generated with `toml`, sorted, rewritten only
+  on change), `version = 1`, `[[package]]`, `[[dependency]]`.
+- [x] Lock applied to every plan: rosdistro deps keep their locked
+  ref/commit; `.repos`/override deps only while their configured ref is
+  unchanged.
+- [x] `rosup resolve --update [<dep>...]`, `--check`.
+- [x] `--locked` and `--frozen` on `build`, `test`, `resolve`; checked
+  before any work is done.
+- [x] Members-only projects get a lock too.
+- [x] Unit tests (from_plan, roundtrip against fixture, apply, update,
+  drift) and integration tests (create, stable, pin across rosdistro
+  update, `--update`, `--update <dep>`, `--check`, `--locked`, `--frozen`).
 
 ### 2.10 Open questions
 

@@ -155,6 +155,8 @@ single source of truth). Resolution priority:
    (binary: `dpkg-query`; source: worktree present), and `resolver.execute()`
    installs/fetches only that. Installing needs a TTY or `--yes`;
    `--no-install` / `--offline` forbid it. `--no-resolve` skips this phase.
+   `rosup.lock` (`lockfile.rs`) is applied to the plan first and rewritten
+   afterwards; `--locked` / `--frozen` fail instead of rewriting it.
 2. **Build dep layer** — `colcon build` on `.rosup/src/` → `.rosup/install/`,
    skipped when every needed source dep is already in `.rosup/install/`.
    Stale deps (packages now in the workspace source tree) are automatically

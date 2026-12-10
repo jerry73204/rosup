@@ -184,6 +184,8 @@ rosup build [options]
 | `--no-install`    | Never run a system installer; fail if packages are missing |
 | `--offline`       | No network: no index refresh, no fetch, no install   |
 | `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
+| `--locked`      | Fail if `rosup.lock` is missing or out of date; never write it |
+| `--frozen`      | `--locked` and `--offline` together |
 | `--release`       | Shorthand for `-DCMAKE_BUILD_TYPE=Release`           |
 | `--debug`         | Shorthand for `-DCMAKE_BUILD_TYPE=Debug`             |
 
@@ -231,6 +233,8 @@ rosup test [options]
 | `--no-install`        | Never run a system installer               |
 | `--offline`           | No network: no fetch, no install           |
 | `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
+| `--locked`      | Fail if `rosup.lock` is missing or out of date; never write it |
+| `--frozen`      | `--locked` and `--offline` together |
 
 **Examples:**
 
@@ -516,9 +520,13 @@ rosup resolve [options]
 | `--no-install`  | Never run a system installer                      |
 | `--offline`     | No network: use the cached index, no fetch/install |
 | `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
+| `--locked`      | Fail if `rosup.lock` is missing or out of date; never write it |
+| `--frozen`      | `--locked` and `--offline` together |
 | `--source-only` | Force source pull for all deps (skip rosdep)      |
 | `--refresh`     | Re-download the rosdistro cache and re-fetch existing source checkouts |
 | `--shallow`     | Shallow (`--depth=1`) bare clones                 |
+| `--update [<dep>...]` | Re-resolve ignoring `rosup.lock` (all deps, or only the named ones) and rewrite it |
+| `--check`       | Exit 1 if `rosup.lock` is missing or out of date; change nothing |
 
 **Workflow:**
 
@@ -527,6 +535,18 @@ rosup resolve --dry-run    # preview what will be installed
 rosup resolve              # interactive: apt prompts, sudo may ask for a password
 rosup resolve -y           # non-interactive: no prompts (CI, scripts)
 rosup resolve --refresh    # update rosdistro index and source checkouts
+```
+
+`rosup resolve`, `rosup build`, and `rosup test` create or update
+`rosup.lock`, which pins the URL, ref, and commit of every source dependency
+(see `docs/design/lockfile.md`). While it exists, rosdistro updates do not
+move locked deps; `rosup resolve --update` takes them in.
+
+```bash
+rosup resolve --update            # re-resolve everything
+rosup resolve --update nav2_core  # re-resolve one dep
+rosup resolve --check             # CI: is rosup.lock current?
+rosup build --locked              # CI: build exactly what is locked
 ```
 
 Without a TTY and without `--yes`, or with `--no-install`, missing system

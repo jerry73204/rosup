@@ -4,6 +4,7 @@ pub mod condition;
 pub mod config;
 pub mod git;
 pub mod init;
+pub mod lockfile;
 pub mod manifest;
 pub mod new;
 pub mod overlay;

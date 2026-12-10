@@ -245,19 +245,29 @@ impl ProjectStore {
         Some((lines.next()?.to_owned(), lines.next()?.to_owned()))
     }
 
-    /// Record the URL and ref a worktree was checked out from.
+    /// The commit a link points at, as recorded by [`ProjectStore::write_ref`].
+    pub fn read_commit(&self, worktree_name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.refs.join(worktree_name)).ok()?;
+        text.lines()
+            .nth(2)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Record the URL, ref, and resolved commit a link was checked out from.
     pub fn write_ref(
         &self,
         worktree_name: &str,
         url: &str,
         target: &str,
+        commit: &str,
     ) -> Result<(), StoreError> {
         std::fs::create_dir_all(&self.refs).map_err(|e| StoreError::Io {
             path: self.refs.clone(),
             source: e,
         })?;
         let path = self.refs.join(worktree_name);
-        std::fs::write(&path, format!("{url}\n{target}\n"))
+        std::fs::write(&path, format!("{url}\n{target}\n{commit}\n"))
             .map_err(|e| StoreError::Io { path, source: e })
     }
 
@@ -415,8 +425,10 @@ mod tests {
                 "rclcpp",
                 "https://x/rclcpp-release.git",
                 "release/humble/rclcpp/1-1",
+                "abc123",
             )
             .unwrap();
+        assert_eq!(store.read_commit("rclcpp").as_deref(), Some("abc123"));
         assert_eq!(
             store.read_ref("rclcpp"),
             Some((
