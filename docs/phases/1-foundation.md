@@ -56,5 +56,5 @@ tooling.
 - [x] `rosup.toml` with `[package]` parses correctly; rejects simultaneous `[workspace]`
 - [x] `rosup.toml` with `[workspace]` discovers members by scanning for `package.xml`
 - [x] `package.xml` format 3 parses into structured dep lists
-- [ ] Running `rosup` outside a project prints a helpful error pointing to `rosup init`
+- [x] Running `rosup` outside a project prints a helpful error pointing to `rosup init`
 - [x] Unit tests cover config parsing, project discovery, and package.xml parsing

@@ -1,5 +1,7 @@
 # Feature: Package and Node Listing (`rosup list`)
 
+> **Status:** Not implemented — planned in Phase 15.3.
+
 ## Problem
 
 There is no way to inspect the contents of a rosup workspace without building

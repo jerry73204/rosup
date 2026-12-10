@@ -1,0 +1,301 @@
+# Dependency Cache — automatic install, release versions, shared store
+
+Design for making `rosup build` fetch, install, and build every external
+dependency automatically, using the versions the ROS distribution actually
+released, and keeping all external sources and artifacts out of the user's
+project directory.
+
+Related: `docs/design/build-environment.md`, `docs/design/build-profiles.md`,
+`docs/phases/14-cargo-like-workflow.md`.
+
+---
+
+## Goals
+
+1. `rosup build` on a fresh checkout works with no prior `rosup resolve`.
+2. External deps follow the resolution ladder: binary package first, source
+   checkout as fallback.
+3. Source deps are checked out at the **released** version of the distro, and
+   checked against version constraints in `package.xml` (REP-140).
+4. Source checkouts and built dep artifacts live in a shared user cache, not in
+   the project. The project directory contains only the user's own `build/`,
+   `install/`, `log/`.
+5. Reuse existing ROS formats and services only: rosdistro, bloom release
+   repos, rosdep, apt. No new server or index format.
+
+## Non-goals
+
+- A version solver. A ROS distro holds exactly one released version per
+  repository; that version is the answer. Alternative versions come from
+  `[resolve.overrides]` or `[[resolve.sources]]`.
+- Hosting packages. A private registry is a fork of rosdistro (see
+  "Index location" below).
+
+---
+
+## Current state (as of commit 605cde7)
+
+| Aspect | Today | Problem |
+|---|---|---|
+| Auto install | `cmd_build` calls `check_deps_resolved`, which only fails on *unresolvable* deps | Binary deps not installed and source deps not cloned unless the user runs `rosup resolve` first |
+| Source version | `rosdistro.rs` uses `source.version` (dev branch, e.g. `humble`) | Builds unreleased code that drifts daily and differs from the apt binary |
+| Version constraints | `version_gte`/`version_lt`/... parsed in `package_xml.rs` | Never checked |
+| Source location | Bare clone in `~/.rosup/src/<repo>.git`, worktree in `<project>/.rosup/src/<repo>` | External sources live inside the user project |
+| Dep artifacts | `<project>/.rosup/build`, `<project>/.rosup/install` | Rebuilt per project; one merged prefix |
+| Dep layer rebuild | `build_dep_layer` skips if `.rosup/install` is non-empty | Newly added source deps are not built without `--rebuild-deps` |
+| Index location | Hard-coded rosdistro cache URL | No private registry support |
+
+---
+
+## Resolution ladder
+
+Unchanged in order; refined in what each step checks.
+
+```
+1. Workspace member           colcon/native builder builds it
+2. [resolve.overrides]        git url + branch/tag/rev
+3. Ament-installed            present on AMENT_PREFIX_PATH (incl. base distro)
+4. rosdep binary              rosdep resolve → apt/pip package
+5. [[resolve.sources]]        .repos / git sources
+6. rosdistro release          release repo @ release tag      ← changed
+7. Unresolved                 error
+```
+
+`source-preference = "source"` skips step 4. A new value `"dev"` makes step 6
+use `source.url` @ `source.version` (today's behaviour) instead of the release
+tag.
+
+### Plan vs. satisfied
+
+The resolver's `plan()` classifies deps. A new `satisfy()` step reports, for
+each planned dep, whether it is already **satisfied** on this machine:
+
+| Method | Satisfied when |
+|---|---|
+| Ament | always (by definition) |
+| Binary | every system package is installed (`dpkg-query -W` for apt; `pip show` for pip) |
+| Source / override / repos source | the cache holds a built install prefix for the exact (repo, ref, build hash) — see "Artifact cache" |
+
+`rosup build` and `rosup test` run `plan()` → `satisfy()` and then execute only
+the unsatisfied part. When nothing is missing, no network access and no
+subprocess other than the cheap installed checks occur.
+
+---
+
+## Release versions from rosdistro
+
+The rosdistro distribution cache already carries everything needed:
+
+```yaml
+rclcpp:
+  release:
+    packages: [rclcpp, rclcpp_action, rclcpp_components, rclcpp_lifecycle]
+    tags:
+      release: release/humble/{package}/{version}
+    url: https://github.com/ros2-gbp/rclcpp-release.git
+    version: 16.0.18-1
+  source:
+    type: git
+    url: https://github.com/ros2/rclcpp.git
+    version: humble
+```
+
+For package `rclcpp_action`, the checkout target is:
+
+- URL: `release.url` (`https://github.com/ros2-gbp/rclcpp-release.git`)
+- Ref: `release.tags.release` with `{package}` = `rclcpp_action` and
+  `{version}` = `16.0.18-1` → `release/humble/rclcpp_action/16.0.18-1`
+
+Properties of bloom release tags:
+
+- **Immutable.** Safe to share across projects and cache forever.
+- **Per package.** Each tag contains exactly one package at its root, so the
+  multi-package-repo problem disappears — no sparse checkout needed for the
+  release path.
+- **Same code as the apt binary.** A source fallback builds what the buildfarm
+  built.
+
+Single-package repos use `release/{distro}/{version}` (no `{package}`
+placeholder). The template is substituted as given; rosup does not assume a
+shape.
+
+Repos with a `source` entry but no `release` entry (not released into the
+distro) fall back to `source.url` @ `source.version` with a warning:
+`warning: <pkg> has no release in <distro>; using development branch <branch>`.
+
+### Version constraints (REP-140)
+
+For every dependency edge with `version_eq`/`version_gte`/`version_gt`/
+`version_lte`/`version_lt`, rosup compares the constraint against the version
+it will provide:
+
+| Method | Version compared |
+|---|---|
+| Ament | `<version>` from `<prefix>/share/<pkg>/package.xml` |
+| Binary | `<version>` from the rosdistro release entry (Debian revision stripped) |
+| rosdistro release | `release.version` without the `-N` Debian increment |
+| Source / override | `<version>` of the checked-out `package.xml` |
+
+Versions compare as dotted integers (`major.minor.patch`), matching
+`catkin_pkg`'s behaviour.
+
+A violated constraint is an **error** for build/test with a hint:
+
+```
+error: my_nav requires nav2_core >= 1.2.0, but humble provides 1.1.18
+hint: pin a newer version with [resolve.overrides.nav2_core] in rosup.toml
+```
+
+`--ignore-version-constraints` downgrades it to a warning.
+
+---
+
+## Index location
+
+rosup reads the rosdistro **index** instead of a hard-coded cache URL:
+
+1. `[resolve] index = "<url>"` in `rosup.toml`
+2. `ROSDISTRO_INDEX_URL` environment variable (same variable bloom, rosdep,
+   and the `rosdistro` Python library use)
+3. Default: `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`
+
+From `index.yaml`, rosup takes `distributions.<distro>.distribution_cache`
+(gzipped cache URL) and `distribution_status` (for `rosup distro list`, see
+`build-environment.md`). A private registry is a fork of rosdistro with its
+own `index.yaml`; publishing to it is `bloom-release` against that fork.
+
+---
+
+## Cache layout
+
+All external state moves to one user-level cache root:
+
+```
+$ROSUP_CACHE_DIR (default: $XDG_CACHE_HOME/rosup, i.e. ~/.cache/rosup)
+├── index/
+│   ├── <index-hash>/index.yaml
+│   └── <index-hash>/humble-cache.yaml(.timestamp)
+├── git/
+│   └── <url-hash>-<repo>.git/            # bare, partial (--filter=blob:none)
+├── src/
+│   └── <distro>/<pkg>/<ref-key>/         # read-only checkout of one ref
+└── install/
+    └── <distro>/<pkg>/<build-hash>/      # isolated install prefix of one build
+        ├── share/<pkg>/...
+        └── .rosup-build.toml             # what produced this prefix
+```
+
+- `<ref-key>` is the release tag version (`16.0.18-1`) for release checkouts,
+  or the full commit SHA for overrides, `.repos` sources, and `dev` mode.
+  Branch names are resolved to a SHA before checkout, so a moving branch never
+  aliases an old checkout.
+- Checkouts under `src/` are made with `git worktree add --detach` from the
+  bare repo and marked read-only. They are never edited in place.
+- The existing `~/.rosup/` global store migrates to the new root on first run
+  (move `src/*.git` → `git/`, `cache/` → `index/`).
+
+The project keeps only:
+
+```
+<project>/
+├── rosup.toml
+├── rosup.lock          # see docs/design/lockfile.md
+├── build/  install/  log/
+```
+
+`<project>/.rosup/` is removed. A legacy `.rosup/` is ignored and `rosup clean`
+offers to delete it.
+
+### Editing a dependency
+
+Cache checkouts are read-only. To change a dependency, the user brings it into
+the workspace (it becomes a workspace member and wins at step 1), e.g.
+`rosup clone <pkg>`. This mirrors Cargo, where `~/.cargo/registry/src` is not
+edited and `[patch]` points at a local path instead.
+
+---
+
+## Artifact cache
+
+Each source dep is built into its own install prefix (isolated install), keyed
+by a build hash:
+
+```
+build-hash = sha256(
+    distro,
+    pkg name, ref-key,
+    deps profile settings (see build-profiles.md),
+    target triple (os, arch),
+    sorted [(dep name, dep build-hash or ament/binary version) for each build dep],
+)
+```
+
+- Including the dep hashes means rebuilding an upstream dep invalidates every
+  downstream prefix, without timestamps.
+- Ament and binary deps contribute their installed version, so a system
+  upgrade (e.g. `apt upgrade` of `ros-humble-rclcpp`) invalidates source deps
+  built against the old version.
+- The builder is the native builder from `docs/design/native-builder.md`,
+  run with `install-base = <cache>/install/<distro>/<pkg>/<build-hash>`,
+  `build-base` in a temporary directory under the cache (deleted on success).
+- A prefix is written to a temporary name and renamed into place when the
+  build succeeds, so concurrent rosup runs and interrupted builds never see a
+  half-built prefix. A lock file per `<pkg>/<build-hash>` stops two processes
+  building the same prefix.
+- `.rosup-build.toml` records the inputs of the hash for `rosup cache` and for
+  debugging.
+
+### Garbage collection
+
+`rosup cache gc` deletes prefixes and checkouts not used for N days (atime
+of `.rosup-build.toml`, refreshed on every use). `rosup cache clean` deletes
+everything. `rosup cache list` shows size per distro/package.
+
+---
+
+## Binary installs
+
+- Grouped into one `sudo apt-get install` call per build (already the case in
+  `rosdep.rs`).
+- Interactive terminal: print the package list and ask once (`-y`/`--yes`
+  skips the prompt).
+- Non-interactive (no TTY, e.g. CI): fail with the package list unless `--yes`
+  is given.
+- `--no-install`: never install; unsatisfied binary deps are an error that
+  lists the `apt-get` command to run.
+- `--offline`: no network (no index refresh, no fetch, no install). Satisfied
+  deps only.
+
+---
+
+## `rosup build` flow (new)
+
+```
+1. Load project, profile (build-profiles.md), environment (build-environment.md)
+2. plan()        classify external deps (ladder above)
+3. check         version constraints, unresolved → error
+4. satisfy()     find missing binary packages and missing cache prefixes
+5. install       binary packages (prompt / --yes / --no-install)
+6. fetch         bare clones + checkouts for missing source deps
+7. build deps    topological order; each missing prefix built into the cache
+8. environment   base distro + overlays + needed cache prefixes (dep order)
+9. build         workspace members into <project>/build, install
+```
+
+`rosup resolve` keeps running steps 2–7 without building the workspace, for
+CI images and for warming the cache. `--no-resolve` on `build` skips 2–7.
+
+---
+
+## Open questions
+
+- **pip deps.** rosdep may resolve to pip packages. Installing them globally
+  is discouraged on modern Ubuntu (PEP 668). Options: `--user`, a per-distro
+  venv under the cache, or refuse with a hint. Proposal: per-distro venv
+  added to the build environment.
+- **Non-Debian hosts.** `satisfy()` for binary deps assumes `dpkg-query`.
+  Other installers (dnf, brew) report "unknown" and fall back to letting the
+  installer decide.
+- **Shared cache on CI.** The cache root is position-independent except for
+  absolute paths baked into install prefixes by CMake. Moving the cache
+  invalidates it; `ROSUP_CACHE_DIR` must be stable across CI jobs.

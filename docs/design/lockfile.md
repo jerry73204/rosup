@@ -1,5 +1,9 @@
 # Lockfile Design — `rosup.lock`
 
+> **Status:** Not implemented. Being redesigned to lock inputs (rosdistro
+> commit, release tags / SHAs, optional apt snapshot) instead of per-machine
+> resolution categories — see Phase 15.1 / 15.2.
+
 ## Why a lockfile
 
 Without a lockfile, `rosup resolve` produces different results depending on:

@@ -21,22 +21,23 @@ workspace or manually inspect `CMakeLists.txt` and `setup.py` files.
 
 **Workaround:** Inspect source files manually or use `colcon list`.
 
-**Planned fix:** `rosup list pkgs|nodes|launches` — see
+**Planned fix:** Phase 15.3 — `rosup list pkgs|nodes|launches`, see
 `docs/features/list.md`.
 
 ---
 
-## KI-003 — No shell completion
+## KI-003 — Shell completion is static only
 
-**Symptom:** Tab completion is not available for rosup commands, subcommands,
-or flags in Bash, Zsh, or Fish.
+**Status:** Partially fixed. `rosup completions <shell> [--install|--print]`
+generates static completions (subcommands and flags) for Bash, Zsh, and Fish.
 
-**Impact:** Medium. Reduces usability compared to other CLI tools.
+**Remaining:** Dynamic completions — package names for `-p`, node names and
+launch files for `rosup run` / `rosup launch`, profile names for `--profile`.
 
-**Workaround:** None.
+**Impact:** Low.
 
-**Planned fix:** `rosup completions <shell>` — see
-`docs/features/shell-completion.md`.
+**Planned fix:** Phase 15.4 — see `docs/features/shell-completion.md`
+("Dynamic Completions").
 
 ---
 
@@ -68,7 +69,8 @@ and `ros2 launch` must be used directly after sourcing the workspace manually.
 **Workaround:** Source `install/local_setup.bash` and `.rosup/install/local_setup.bash`
 manually, then use `ros2 run` / `ros2 launch`.
 
-**Planned fix:** Phase 6 — see `docs/phases/6-run-and-launch.md`.
+**Planned fix:** Phase 14.5 — `run` / `launch` on the shared build
+environment (`docs/design/build-environment.md`). Phase 6 is superseded.
 
 ---
 
@@ -136,4 +138,5 @@ artifacts. The user gets no confirmation the command ran.
 
 **Workaround:** None.
 
-**Planned fix:** Print "Nothing to clean." when no artifacts are found.
+**Planned fix:** Phase 15.6 — print "Nothing to clean." when no artifacts
+are found.

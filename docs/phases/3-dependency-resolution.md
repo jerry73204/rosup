@@ -29,8 +29,8 @@ layer that backs source dependency management.
 
 - [x] Look up repo name, source URL, and branch from rosdistro cache
 - [x] Support user-defined overrides from `[resolve.overrides]` in `rosup.toml`
-- [ ] **Fix:** rewrite `source_pull` to use two-level bare clone + worktree model (see 3.7)
-- [ ] **Fix:** group source deps by repository before any git operations
+- [x] **Fix:** rewrite `source_pull` to use two-level bare clone + worktree model (see 3.7)
+- [x] **Fix:** group source deps by repository before any git operations
 
 ### 3.5 `rosup resolve` Command
 
@@ -74,7 +74,8 @@ into two types to match the two-level design.
 - [x] rosdep-resolvable deps are installed via system package manager
 - [x] Deps not in rosdep fall back to source clone from rosdistro
 - [x] `[resolve.overrides.X]` in `rosup.toml` overrides the source URL for dep X
-- [x] Resolution runs automatically before `rosup build` unless `--no-resolve` is passed
+- [ ] Resolution runs automatically before `rosup build` unless `--no-resolve` is passed
+  (regressed: `build` now only checks for unresolvable deps — moved to Phase 14.1)
 - [x] `rosup resolve` with no args resolves all deps for all workspace members
 - [x] Errors are clear when a dep is not found in any tier
 - [x] `~/.rosup/src/<repo>.git` is a bare clone; per-project `.rosup/src/<repo>/` is a worktree
@@ -82,3 +83,4 @@ into two types to match the two-level design.
 - [x] Multi-package repos produce one clone and one worktree (not one per package)
 - [x] `.rosup/` is added to `.gitignore` by `rosup init`
 - [ ] Repeated resolution is idempotent (no re-clone, no re-install if already satisfied)
+  — moved to Phase 14.1 (`Resolver::satisfy`)

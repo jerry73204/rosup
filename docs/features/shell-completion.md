@@ -1,5 +1,8 @@
 # Feature: Shell Completion
 
+> **Status:** Static completions implemented (`rosup completions`). Dynamic
+> completions are planned in Phase 15.4.
+
 ## Problem
 
 rosup has many subcommands and flags. Without shell completion, users must

@@ -1,0 +1,125 @@
+# Build Environment — automatic sourcing of the distro and external deps
+
+Design for constructing the environment of every build, test, run, and launch
+from `rosup.toml`, so the user never has to `source` a setup script by hand.
+
+Related: `docs/design/dependency-cache.md`, `docs/design/native-builder.md`.
+
+---
+
+## Goals
+
+1. `ros-distro = "humble"` is enough: rosup activates `/opt/ros/humble`
+   without the user sourcing it.
+2. External deps built into the cache are layered automatically, in
+   dependency order.
+3. One environment model shared by `build`, `test`, `run`, `launch`, and a new
+   `env`/`shell` pair for tools outside rosup.
+
+This replaces architecture principle 5 ("rosup does not attempt to source the
+base environment").
+
+---
+
+## Layers
+
+The environment is built bottom-up. Each layer is an ament prefix applied with
+the DSV environment builder (`crates/rosup-core/src/build/dsv.rs`,
+`environment.rs`), not by spawning `bash` — except for configured overlays,
+see below.
+
+```
+0. Process environment, with ROS variables scrubbed (see "Clean base")
+1. Base distro            /opt/ros/<distro>
+2. [resolve] overlays     in listed order (underlay first)
+3. External dep prefixes  <cache>/install/<distro>/<pkg>/<hash>, topological order
+4. Workspace install      <project>/install[/<profile>]   (run, launch, test, env)
+```
+
+Layer 4 is not applied while building the workspace; the builder adds each
+member's own prefix as it goes, as today.
+
+### Base distro discovery
+
+For `ros-distro = <d>`, the base prefix is the first that exists:
+
+1. `[resolve] distro-prefix = "<path>"` in `rosup.toml` (explicit)
+2. `/opt/ros/<d>`
+3. A rosup-managed install `~/.local/share/rosup/distros/<d>/` (future
+   `rosup distro install`, see below)
+
+Missing base → error: `ROS 2 <d> not found at /opt/ros/<d>`, with the apt
+command to install `ros-<d>-ros-base` as a hint.
+
+If the user has already sourced a different distro (`ROS_DISTRO` set and not
+equal to `<d>`), rosup errors instead of mixing distros. Same distro → the
+already-sourced prefixes are kept below layer 1 so user-sourced overlays still
+work.
+
+### Clean base
+
+Before layering, rosup removes from the inherited environment any
+`AMENT_PREFIX_PATH`, `CMAKE_PREFIX_PATH`, `COLCON_PREFIX_PATH`, `PYTHONPATH`,
+`LD_LIBRARY_PATH`, and `PATH` entries that point into a *different* ROS
+install or into another project's `install/`. This avoids the common
+"forgot I sourced another workspace" failure. `--inherit-env` disables the
+scrub.
+
+### Overlays
+
+Configured `overlays` keep today's behaviour (`bash -c 'source
+<prefix>/setup.bash && env'`) because third-party overlays may ship custom
+shell hooks that the DSV builder does not model. The result is cached per
+(overlay path, mtime of its `setup.bash`) under the cache root, so the ~25 s
+cost is paid once.
+
+The base distro does not need this: `/opt/ros/<d>` is a pure ament/colcon
+prefix and the DSV builder handles it in milliseconds.
+
+### External dep prefixes
+
+Every source dep built into the cache (see `dependency-cache.md`) is an
+isolated install prefix. The environment includes only the prefixes the
+project needs — the transitive closure of the workspace's external source
+deps — in topological order. Prefixes for other projects in the same cache
+are invisible.
+
+---
+
+## Commands
+
+| Command | Layers |
+|---|---|
+| `rosup build` | 0–3 for the dep build and the workspace build |
+| `rosup test` | 0–4 |
+| `rosup run <pkg> <exe>` | 0–4, then `ros2 run` |
+| `rosup launch <pkg> <file>` | 0–4, then `ros2 launch` |
+| `rosup env [--shell bash\|zsh\|fish]` | 0–4, printed as `export` lines for `eval` |
+| `rosup shell` | 0–4, spawns `$SHELL` with the environment applied |
+
+`rosup env` exists for IDEs, `ros2 topic`, and other tools not run through
+rosup:
+
+```bash
+eval "$(rosup env)"
+```
+
+`--profile` selects which `install/<profile>` is layer 4 (see
+`build-profiles.md`).
+
+---
+
+## Distro management (future, `rosup distro`)
+
+Not part of phase 14, recorded here so the environment model has a place for
+it.
+
+- `rosup distro list` — distros from the rosdistro `index.yaml`, with
+  `distribution_status` (active / end-of-life / rolling) and which are
+  installed.
+- `rosup distro install <d>` — options, in order of preference:
+  1. apt (`ros-<d>-ros-base`), when the host OS matches and sudo is available
+  2. The official binary archive from the `ros2/ros2` GitHub release, unpacked
+     to `~/.local/share/rosup/distros/<d>/` (no root; only some distro/OS
+     pairs exist)
+- `ros-distro` in `rosup.toml` plays the role of `rust-toolchain.toml`.

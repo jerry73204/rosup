@@ -2,6 +2,10 @@
 
 Implement `rosup run` and `rosup launch` for executing ROS nodes and launch files.
 
+> **Status:** Superseded by Phase 14.5. `run` and `launch` are built on the
+> shared build environment from `docs/design/build-environment.md`. The work
+> items and acceptance criteria below still apply and are tracked there.
+
 ## Background
 
 `rosup run` and `rosup launch` delegate to `ros2 run` and `ros2 launch`

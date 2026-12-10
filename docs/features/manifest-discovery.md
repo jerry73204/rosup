@@ -2,7 +2,8 @@
 
 > **Status:** Implemented. `--manifest-path` global flag added, filesystem
 > boundary detection (home directory + device ID) added to the upward search.
-> Implicit `-p` scoping (section 4) is not yet implemented.
+> Implicit `-p` scoping (section 4) is not yet implemented — planned in
+> Phase 15.5.
 
 ---
 

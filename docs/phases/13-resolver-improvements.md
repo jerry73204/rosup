@@ -75,6 +75,11 @@ from bare repos on git < 2.38.
 - [ ] Manual test: `du -sh .rosup/src/common_interfaces` is significantly
   smaller than a full checkout.
 
+> After Phase 14.2, rosdistro deps check out per-package bloom release tags
+> and no longer need sparse checkout. Sparse checkout stays in use for
+> `[resolve.overrides]`, `[[resolve.sources]]`, and `source-preference = "dev"`.
+> The manual tests above move to Phase 14.4, run against an override.
+
 ---
 
 ## 13.2 Direct installer invocation via `rosdep resolve` — DONE
