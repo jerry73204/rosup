@@ -18,12 +18,27 @@ If no `rosup.toml` is found, most commands will error with a hint to run
 |------|-------------|
 | `--manifest-path <path>` | Path to `rosup.toml`; bypasses the upward directory search. The parent directory of the file is used as the project root. |
 | `-v`, `--verbose` | Increase verbosity (`-v` info, `-vv` debug, `-vvv` trace). |
+| `--inherit-env` | Keep a ROS environment already sourced in the shell instead of replacing it. Fails if it is a different distro than the project's. |
 
 `build` and `test` install missing binary deps and fetch missing source deps
 before running (see `rosup build`). `run` and `launch` use what is already
-built. These commands expect the base ROS environment to be sourced
-(`source /opt/ros/{distro}/setup.bash`) or listed in `[resolve] overlays`, and
-warn if `AMENT_PREFIX_PATH` is empty.
+built.
+
+`resolve`, `build`, `test`, `run`, `launch`, `env`, and `shell` build the ROS
+environment themselves — there is no need to source a setup script:
+
+1. The inherited environment, with any ROS prefixes sourced earlier removed
+   (`--inherit-env` keeps them).
+2. The base distro: `[resolve] distro-prefix`, else `/opt/ros/<ros-distro>`
+   (`$ROSUP_DISTRO_ROOT/<ros-distro>` when set). If it does not exist but
+   the shell has the same distro sourced (e.g. a source build), the sourced
+   environment is used; otherwise it is an error with an install hint.
+3. `[resolve] overlays`, sourced with `bash` (cached per overlay).
+4. `.rosup/install` (the dependency layer).
+5. `install/` — `test`, `run`, `launch`, `env`, and `shell` only.
+
+Layers 2, 4, and 5 are applied by reading the packages' DSV files, the
+same way `setup.bash` does it, without starting a shell.
 
 The ROS distro is taken from, in order: the command's flag where one exists
 (`--ros-distro` on `init`/`new`, `--distro` on `search`/`clone`),
@@ -464,8 +479,9 @@ rosup source remove my-nav2
 
 ### `rosup run`
 
-Run a ROS node. Sources the workspace and dep layer, then delegates to
-`ros2 run`.
+Run a ROS node in the project environment (base distro, overlays, dep
+layer, `install/`) with `ros2 run`. Fails with a hint when the workspace has
+not been built.
 
 ```
 rosup run <package_name> <executable_name> [-- <args>...]
@@ -482,8 +498,7 @@ rosup run my_robot_nav nav_node -- --ros-args -p use_sim_time:=true
 
 ### `rosup launch`
 
-Launch a ROS launch file. Sources the workspace and dep layer, then delegates
-to `ros2 launch`.
+Launch a ROS launch file in the project environment with `ros2 launch`.
 
 ```
 rosup launch <package_name> <launch_file> [-- <args>...]
@@ -494,6 +509,38 @@ rosup launch <package_name> <launch_file> [-- <args>...]
 ```bash
 rosup launch my_robot_bringup robot.launch.py
 rosup launch my_robot_bringup robot.launch.py -- use_sim_time:=true
+```
+
+---
+
+### `rosup env`
+
+Print the shell commands that turn the current environment into the
+project's ROS environment (all five layers), for tools not run through
+rosup (IDEs, `ros2 topic`, ...).
+
+```
+rosup env [--shell bash|zsh|fish]
+```
+
+```bash
+eval "$(rosup env)"            # bash, zsh
+rosup env --shell fish | source
+```
+
+Only changed variables are printed: `export`/`unset` lines (bash, zsh) or
+`set -gx`/`set -e` (fish, with `*PATH` variables as lists).
+
+---
+
+### `rosup shell`
+
+Start `$SHELL` (default `/bin/bash`) in the project's ROS environment.
+`ROSUP_SHELL` is set to the project root inside it. The shell's exit code is
+rosup's exit code.
+
+```
+rosup shell
 ```
 
 ---

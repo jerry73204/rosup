@@ -31,44 +31,60 @@ Design: `docs/design/build-environment.md`.
   `rosup launch <pkg> <file> [-- args]` → `ros2 launch`; arguments after
   `--` forwarded.
 - [x] Environment: overlays, then `local_setup.sh` of `.rosup/install` and
-  `install/` sourced in that order (each layer once, no re-chaining).
+  `install/` sourced in that order (replaced by the layered environment in
+  4.5).
 - [x] Error with a hint to run `rosup build` when `install/` is missing.
 - [x] Child in the same process group, so terminal SIGINT/SIGTERM reach
   it; non-zero exit propagated.
 
 ---
 
-## Open
+### 4.3 Base distro and environment layers — DONE
 
-### 4.3 Base distro and environment layers
+**Files:** new `ros_env.rs`, `overlay.rs` (`source_overlays`),
+`resolver/store.rs` (`GlobalStore::root_dir`), `config.rs`
+(`distro-prefix`), `main.rs` (`project_env`, `activate_env`); tests
+`ros_env` unit tests, fixtures `ros_prefix/`, `rosup-tests/tests/environment.rs`
 
-**Files:** `overlay.rs`, `build/environment.rs`, `build/dsv.rs`, `main.rs`
+- [x] Base distro: `[resolve] distro-prefix` → `$ROSUP_DISTRO_ROOT/<d>`
+  (default `/opt/ros/<d>`); missing → error with apt hint, unless the
+  shell has that distro sourced from elsewhere. (A rosup-managed install
+  joins with Phase 6.2.)
+- [x] Applied natively: ament merged prefixes and colcon installs
+  (isolated/merged) via their DSV files, no bash.
+- [x] Previously sourced ROS prefixes scrubbed; `--inherit-env` keeps them
+  and errors on a different distro.
+- [x] Overlays sourced with bash on top of the base, cached by path, mtimes,
+  and base environment.
+- [x] Layers: clean base → distro → overlays → `.rosup/install` →
+  `install/` (test, run, launch, env, shell).
+- [x] `architecture.md` principle 5 updated.
+- [x] Acceptance: native vs `source setup.bash` is identical for
+  `/opt/ros/humble` (`just test-ros`; the Phase 7.3 diff test).
 
-- [ ] Base distro discovery: `[resolve] distro-prefix` → `/opt/ros/<distro>`
-  → rosup-managed install (Phase 6.2); missing → error with install hint.
-- [ ] Error when a different `ROS_DISTRO` is already sourced.
-- [ ] Apply the base distro with the DSV builder (no bash).
-- [ ] Scrub foreign ROS prefixes from the inherited environment;
-  `--inherit-env` disables it.
-- [ ] Cache overlay `setup.bash` results keyed by path + mtime.
-- [ ] Layers: clean base → base distro → overlays → external dep prefixes
-  (topological) → workspace `install/` (test, run, launch, env only).
-- [ ] Update `docs/design/architecture.md` principle 5 ("does not source").
-- [ ] Acceptance: the DSV-vs-bash environment diff test in Phase 7.3 passes.
+### 4.4 `rosup env` and `rosup shell` — DONE
 
-### 4.4 `rosup env` and `rosup shell`
+- [x] `rosup env [--shell bash|zsh|fish]` prints the changes as
+  `export`/`unset` (or fish `set -gx`/`set -e`) for `eval`.
+- [x] `rosup shell` spawns `$SHELL` with the environment and `ROSUP_SHELL`
+  set; exit code propagated.
 
-- [ ] `rosup env [--shell bash|zsh|fish]` prints `export` lines for `eval`.
-- [ ] `rosup shell` spawns `$SHELL` with the environment applied.
-
-### 4.5 Move `run` / `launch` onto the shared environment
+### 4.5 Move `run` / `launch` onto the shared environment — DONE
 
 **File:** `runner.rs`
 
-- [ ] Replace the `sh` + `local_setup.sh` sourcing with the layered
-  environment from 4.3 (DSV, no shell), including external dep prefixes
-  from the cache (Phase 3.7) and `install/<profile>` (Phase 3.6).
-- [ ] `--profile` / `--release` select the install tree.
+- [x] The `sh` + `local_setup.sh` sourcing is gone; `run` and `launch` use
+  the layered environment.
+
+## Open
+
+### 4.6 Profiles and cached dep prefixes in the environment
+
+Depends on Phase 3.6 and 3.7.
+
+- [ ] `--profile` / `--release` select `install/<profile>` as the top layer.
+- [ ] Per-dep prefixes from the shared artifact cache replace
+  `.rosup/install`, in topological order.
 
 ---
 

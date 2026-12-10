@@ -113,8 +113,9 @@ source-ref = "release"         # "release" | "dev"
 
 | Field               | Type     | Default  | Description                                    |
 |---------------------|----------|----------|------------------------------------------------|
-| `ros-distro`        | string   | auto     | ROS distribution to resolve against. Auto-detected from `ROS_DISTRO` env var if omitted. |
-| `overlays`          | string[] | `[]`     | Ament install prefixes to activate, in underlay→overlay order. rosup sources `setup.bash` from each (with `bash`) and applies the resulting environment to `resolve`, `build`, `test`, `run`, and `launch`. When empty, the project's own `install/` is used if it exists. |
+| `ros-distro`        | string   | auto     | ROS distribution to resolve against and to activate. Auto-detected from `ROS_DISTRO` env var if omitted. |
+| `distro-prefix`     | path     | `/opt/ros/<ros-distro>` | Install prefix of the base distro, for a distro installed elsewhere (e.g. a source build). Default honours `ROSUP_DISTRO_ROOT`. |
+| `overlays`          | string[] | `[]`     | Extra install prefixes on top of the base distro, in underlay→overlay order. rosup sources `setup.bash` from each (with `bash`, result cached) and applies the resulting environment to `resolve`, `build`, `test`, `run`, `launch`, `env`, and `shell`. The base distro does not need to be listed. |
 | `source-preference` | enum     | `"auto"` | `"auto"`: rosdep binary first, rosdistro source as fallback. `"binary"`: rosdep binary only — never pull rosdistro source. `"source"`: skip rosdep, always pull source. Overrides and `[[resolve.sources]]` apply in every mode. |
 | `source-ref`        | enum     | `"release"` | Which ref of a rosdistro source dep to check out. `"release"`: the bloom release repository at the release tag of the distro's version (`release/<distro>/<pkg>/<version>`) — the same code as the binary package; repos without a release fall back to the development branch with a warning. `"dev"`: the development repository at its branch (`source.url` @ `source.version`). |
 | `index`             | string   | —        | rosdistro `index.yaml` to resolve against: an `https://` URL, `file://` URL, or path. Falls back to the `ROSDISTRO_INDEX_URL` environment variable, then the public index. The distro's `distribution_cache` is read from it (relative entries are resolved against the index location; `.gz` is decompressed). Each index has its own cache under `~/.cache/rosup/index/index-<hash>/`. Used for private registries (a fork of ros/rosdistro). |
@@ -250,7 +251,7 @@ exclude = ["src/experimental"]
 
 [resolve]
 ros-distro = "humble"
-overlays = ["/opt/ros/humble", "/opt/autoware/1.5.0"]
+overlays = ["/opt/autoware/1.5.0"]
 source-preference = "auto"
 
 [resolve.overrides.nav2_core]
@@ -274,7 +275,6 @@ name = "my_robot_nav"
 
 [resolve]
 ros-distro = "humble"
-overlays = ["/opt/ros/humble"]
 
 [build]
 cmake-args = ["-DCMAKE_BUILD_TYPE=Release"]

@@ -49,6 +49,30 @@ pub fn assert_args_contain(inv: &ShimInvocation, expected: &[&str]) {
     }
 }
 
+// ── Fake distros ──
+
+/// Distros that get a fake base prefix in every [`TestEnv`].
+pub const FAKE_DISTROS: [&str; 3] = ["humble", "jazzy", "rolling"];
+
+/// Write a minimal merged ament prefix for `distro` at `prefix`: one
+/// package (`ros_environment`) whose `package.dsv` sets `ROS_DISTRO` and
+/// adds the prefix to `AMENT_PREFIX_PATH`.
+pub fn write_fake_distro(prefix: &Path, distro: &str) {
+    let index = prefix.join("share/ament_index/resource_index/packages");
+    std::fs::create_dir_all(&index).unwrap();
+    std::fs::write(index.join("ros_environment"), "").unwrap();
+    let share = prefix.join("share/ros_environment");
+    std::fs::create_dir_all(&share).unwrap();
+    std::fs::write(
+        share.join("package.dsv"),
+        format!(
+            "set;ROS_DISTRO;{distro}\nset;ROS_VERSION;2\n\
+             prepend-non-duplicate;AMENT_PREFIX_PATH;\n"
+        ),
+    )
+    .unwrap();
+}
+
 // ── TestEnv ───────────────────────────────────────────────────────────────────
 
 /// Bundles a project dir, a fake HOME, and a shim log dir for one test.
@@ -59,10 +83,19 @@ pub struct TestEnv {
 
 impl TestEnv {
     pub fn new() -> Self {
-        Self {
+        let env = Self {
             home: TempDir::new().expect("home tempdir"),
             log: TempDir::new().expect("log tempdir"),
+        };
+        for distro in FAKE_DISTROS {
+            write_fake_distro(&env.distro_root().join(distro), distro);
         }
+        env
+    }
+
+    /// `ROSUP_DISTRO_ROOT` of this test: fake `/opt/ros`.
+    pub fn distro_root(&self) -> std::path::PathBuf {
+        self.home.path().join("opt-ros")
     }
 
     /// Populate fake HOME with the humble rosdistro cache.
@@ -83,6 +116,7 @@ impl TestEnv {
             .env("PATH", &new_path)
             .env("HOME", self.home.path())
             .env("ROSUP_CACHE_DIR", self.cache_dir())
+            .env("ROSUP_DISTRO_ROOT", self.distro_root())
             .env("SHIM_LOG_DIR", self.log.path())
             .env_remove("XDG_CACHE_HOME")
             .env_remove("ROSDISTRO_INDEX_URL")

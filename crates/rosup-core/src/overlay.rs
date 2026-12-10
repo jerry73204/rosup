@@ -1,11 +1,13 @@
 //! Ament overlay environment activation.
 //!
-//! Sources `setup.bash` (with `bash`) from each configured overlay prefix in underlay→overlay
-//! order and captures the resulting environment. The captured env is then
-//! applied to all rosup subprocess invocations (colcon, rosdep, git).
+//! Sources `setup.bash` (with `bash`) from each configured overlay prefix in
+//! underlay→overlay order and captures the resulting environment. Overlays
+//! may ship shell hooks the DSV interpreter in `ros_env` cannot model, so
+//! they are sourced with a real shell; the result is cached (see
+//! [`source_overlays`]).
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
@@ -19,56 +21,84 @@ pub enum OverlayError {
     Shell(String),
 }
 
-/// Build the subprocess environment by sourcing each overlay's `setup.bash` in
-/// underlay-first order (index 0 = lowest priority, last = highest).
+/// Source `overlays` on top of `base` (instead of the process environment)
+/// and return the resulting environment.
 ///
-/// Returns the full captured environment that should be applied to subprocesses.
-/// Returns an empty map when `overlays` is empty (caller inherits process env).
-pub fn build_env(overlays: &[PathBuf]) -> Result<HashMap<String, String>, OverlayError> {
-    if overlays.is_empty() {
-        return Ok(HashMap::new());
-    }
-
+/// With `cache_dir`, the result is stored under `cache_dir/<key>.env`, keyed
+/// by the base environment and the overlays' modification times
+/// ([`crate::ros_env::overlay_cache_key`]), so a large overlay is sourced
+/// once rather than on every command.
+pub fn source_overlays(
+    overlays: &[PathBuf],
+    base: &BTreeMap<String, String>,
+    cache_dir: Option<&Path>,
+) -> Result<BTreeMap<String, String>, OverlayError> {
     for prefix in overlays {
         if !prefix.join("setup.bash").exists() {
             return Err(OverlayError::NoSetupScript(prefix.clone()));
         }
     }
+    let cache_file = cache_dir.map(|dir| {
+        dir.join(format!(
+            "{}.env",
+            crate::ros_env::overlay_cache_key(overlays, base)
+        ))
+    });
+    if let Some(file) = &cache_file
+        && let Ok(bytes) = std::fs::read(file)
+    {
+        tracing::debug!("overlay environment from cache {}", file.display());
+        return Ok(parse_env0(&bytes).into_iter().collect());
+    }
 
-    // Source each overlay in order (underlay first), then dump the env null-terminated.
-    //
-    // Paths are passed as positional parameters ($1, $2, ...) via Command::arg so
-    // they never go through the shell parser — no quoting or injection risk.
     let script = (1..=overlays.len())
         .map(|i| format!("source \"${i}/setup.bash\""))
         .collect::<Vec<_>>()
         .join(" && ");
-
     let mut cmd = std::process::Command::new("bash");
-    cmd.arg("-c").arg(format!("{script} && env -0")).arg("--"); // $0 placeholder
-    for prefix in overlays {
-        cmd.arg(prefix); // becomes $1, $2, ...
-    }
+    cmd.arg("-c")
+        .arg(format!("{script} && env -0"))
+        .arg("--")
+        .args(overlays)
+        .env_clear()
+        .envs(base);
     let output = cmd.output()?;
-
     if !output.status.success() {
         return Err(OverlayError::Shell(
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ));
     }
+    let mut env: BTreeMap<String, String> = parse_env0(&output.stdout).into_iter().collect();
+    // Shell bookkeeping, not part of the overlay environment.
+    for key in ["_", "SHLVL", "PWD", "OLDPWD"] {
+        match base.get(key) {
+            Some(v) => env.insert(key.to_owned(), v.clone()),
+            None => env.remove(key),
+        };
+    }
 
-    let mut env = HashMap::new();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for entry in stdout.split('\0').filter(|s| !s.is_empty()) {
-        if let Some((key, val)) = entry.split_once('=') {
-            env.insert(key.to_owned(), val.to_owned());
+    if let Some(file) = &cache_file {
+        let mut bytes = Vec::new();
+        for (k, v) in &env {
+            bytes.extend_from_slice(format!("{k}={v}\0").as_bytes());
         }
+        // A failed cache write only costs time on the next run.
+        let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))
+            .and_then(|()| std::fs::write(file, bytes));
     }
     Ok(env)
 }
 
-/// Extract `AMENT_PREFIX_PATH` from the overlay env map, falling back to the
-/// current process env when no overlays are configured.
+fn parse_env0(bytes: &[u8]) -> HashMap<String, String> {
+    String::from_utf8_lossy(bytes)
+        .split('\0')
+        .filter_map(|entry| entry.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
+/// Extract `AMENT_PREFIX_PATH` from an environment map, falling back to the
+/// current process env when the map is empty (no project).
 pub fn ament_prefix_path(overlay_env: &HashMap<String, String>) -> String {
     if overlay_env.is_empty() {
         std::env::var("AMENT_PREFIX_PATH").unwrap_or_default()

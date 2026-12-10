@@ -5,6 +5,11 @@ from `rosup.toml`, so the user never has to `source` a setup script by hand.
 
 Related: `docs/design/dependency-cache.md`, `docs/design/native-builder.md`.
 
+> **Status:** Implemented (Phase 4.3–4.5) in
+> `crates/rosup-core/src/ros_env.rs`, except layer 3 per-dep cache prefixes
+> (Phase 3.7; today the dep layer is `<project>/.rosup/install`) and
+> `install/<profile>` (Phase 3.6). See "As implemented" at the end.
+
 ---
 
 ## Goals
@@ -130,3 +135,45 @@ it.
      to `~/.local/share/rosup/distros/<d>/` (no root; only some distro/OS
      pairs exist)
 - `ros-distro` in `rosup.toml` plays the role of `rust-toolchain.toml`.
+
+---
+
+## As implemented (Phase 4.3–4.5)
+
+- **Prefix interpretation.** `ros_env::apply_ament_prefix` ports ament's
+  `_local_setup_util.py`: packages from the ament index, ordered by
+  `package_run_dependencies` (alphabetical among ready packages), each
+  package's `package.dsv` processed with the same rules (`source` lines
+  grouped by basename, a `.dsv` sibling wins, `set` values joined to the
+  prefix only if that path exists, multi-value prepends).
+  `apply_colcon_prefix` ports colcon's `_local_setup_util_sh.py` for
+  isolated and merged installs and adds `COLCON_PREFIX_PATH`. The ignored
+  test `native_matches_bash_for_installed_distro` (`just test-ros`) checks
+  that the result equals `source /opt/ros/<d>/setup.bash` exactly; it does
+  for Humble. Applying Humble takes about 60 ms instead of about a second.
+- **Shell-only hooks** (no `.dsv` sibling) are skipped and logged at debug
+  level. In Humble these are `ros2-argcomplete.sh`,
+  `rosidl-argcomplete.sh` (interactive completion) and
+  `0.ros_distro_check.sh` (a warning) — none affect the environment.
+- **Clean base.** The sourced prefixes are exactly the entries of the
+  inherited `AMENT_PREFIX_PATH` and `COLCON_PREFIX_PATH`. Every entry of
+  the path-list variables at or below one of them is removed, and
+  `ROS_DISTRO`, `ROS_VERSION`, `ROS_PYTHON_VERSION`,
+  `AMENT_CURRENT_PREFIX`, `COLCON_CURRENT_PREFIX` are unset. User settings
+  (`ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION`, ...) stay. This replaces the
+  "different distro → error" rule: a foreign distro is simply replaced.
+  With `--inherit-env` nothing is removed, and a different sourced distro
+  is an error.
+- **Distro not at the default location.** If the base prefix is missing
+  but the shell has the same distro sourced (a source build, say), the
+  sourced environment is used as is. Otherwise: error with the apt hint.
+  `ROSUP_DISTRO_ROOT` replaces `/opt/ros` as the default root (used by the
+  integration tests).
+- **Overlay cache.** `<cache>/env/<key>.env`, key = SHA-256 of the
+  environment the overlays are sourced on, the overlay paths, and the
+  modification times of each overlay's `setup.bash`, `local_setup.bash`,
+  root directory, and package index directories.
+- **Layers per command.** `resolve` and `build` use layers 0–3; `test`,
+  `run`, `launch`, `env`, and `shell` add `install/`. Before this change,
+  `install/setup.bash` was sourced for every command when no overlays were
+  configured.

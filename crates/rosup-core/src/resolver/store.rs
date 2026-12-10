@@ -39,15 +39,22 @@ impl GlobalStore {
     /// Open the cache at its configured location, migrating the pre-cache
     /// `~/.rosup/{cache,src}` layout on first use.
     pub fn open() -> Result<Self, StoreError> {
-        let root = match std::env::var_os("ROSUP_CACHE_DIR").filter(|v| !v.is_empty()) {
-            Some(dir) => PathBuf::from(dir),
-            None => dirs::cache_dir().ok_or(StoreError::NoHome)?.join("rosup"),
-        };
-        let store = Self::at(&root);
+        let store = Self::at(&Self::root_dir()?);
         if let Some(home) = dirs::home_dir() {
             store.migrate_legacy(&home.join(".rosup"));
         }
         Ok(store)
+    }
+
+    /// The configured cache root: `$ROSUP_CACHE_DIR`, else the platform
+    /// cache dir + `rosup`.
+    pub fn root_dir() -> Result<PathBuf, StoreError> {
+        Ok(
+            match std::env::var_os("ROSUP_CACHE_DIR").filter(|v| !v.is_empty()) {
+                Some(dir) => PathBuf::from(dir),
+                None => dirs::cache_dir().ok_or(StoreError::NoHome)?.join("rosup"),
+            },
+        )
     }
 
     /// A store rooted at `root` (no migration).

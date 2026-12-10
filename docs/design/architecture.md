@@ -24,11 +24,12 @@ experience.
    rosdistro source. The authoritative order is in `dependency-model.md`
    ("Resolution Order in rosup").
 
-5. **Require base ROS environment (current).** rosup expects the user to have
-   sourced the base ROS installation (`/opt/ros/{distro}/setup.bash`), or
-   lists it in `[resolve] overlays`, and warns if `AMENT_PREFIX_PATH` is
-   empty. Planned to change: rosup will activate the distro from
-   `ros-distro` itself (`build-environment.md`, Phase 4.3).
+5. **rosup builds the environment.** `ros-distro` is enough: rosup applies
+   `/opt/ros/<distro>` (or `[resolve] distro-prefix`), the configured
+   overlays, `.rosup/install`, and — for test, run, launch, env, and shell —
+   `install/`, without the user sourcing anything. A ROS environment already
+   sourced in the shell is replaced unless `--inherit-env` is given
+   (`build-environment.md`).
 
 ## Project Modes
 

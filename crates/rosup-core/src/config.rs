@@ -65,6 +65,9 @@ pub struct WorkspaceConfig {
 pub struct ResolveConfig {
     /// ROS distribution (e.g. "jazzy"). Auto-detected from environment if absent.
     pub ros_distro: Option<String>,
+    /// Install prefix of the base distro. Defaults to `/opt/ros/<ros-distro>`
+    /// (`$ROSUP_DISTRO_ROOT/<ros-distro>` when that is set).
+    pub distro_prefix: Option<std::path::PathBuf>,
     /// Ament install prefixes to activate, in underlay→overlay order.
     #[serde(default)]
     pub overlays: Vec<std::path::PathBuf>,

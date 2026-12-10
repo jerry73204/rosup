@@ -108,10 +108,15 @@ use crate::test_helpers::{fixture, fixture_path, copy_fixture, copy_fixture_dir}
 - `overlays` is a list of ament prefix paths sourced in underlay-first order
   using `bash` + `setup.bash` (not `sh` + `setup.sh` — ament's POSIX sh
   scripts have bugs with `AMENT_PREFIX_PATH` propagation).
-- Overlay environments are activated in `cmd_resolve`, `cmd_build`,
-  `cmd_test`, `cmd_run`, and `cmd_launch` only. Other commands (`search`,
-  `sync`, `add`, `exclude`, etc.) do not source overlays. With no overlays
-  configured, the project's own `install/` is sourced if present.
+- The ROS environment (`ros_env.rs`, `docs/design/build-environment.md`)
+  is built in `cmd_resolve`, `cmd_build`, `cmd_test`, `cmd_run`,
+  `cmd_launch`, `cmd_env`, and `cmd_shell` only: previously sourced ROS
+  prefixes scrubbed (unless `--inherit-env`) → base distro
+  (`distro-prefix`, else `$ROSUP_DISTRO_ROOT`/`/opt/ros` + distro, applied
+  from DSV files without a shell) → overlays (bash, cached) →
+  `.rosup/install` → `install/` (test/run/launch/env/shell). Other commands
+  (`search`, `sync`, `add`, `exclude`, etc.) do not touch the environment.
+  Integration tests get fake distro prefixes via `ROSUP_DISTRO_ROOT`.
 - `ignore-deps` suppresses specific external dep names during resolution
   (for erroneous or platform-specific deps in unmodifiable `package.xml`
   files). Does not affect workspace members.

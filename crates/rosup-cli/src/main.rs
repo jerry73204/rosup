@@ -16,7 +16,7 @@ use rosup_core::{
         rosdistro::DistroCache,
         store::{GlobalStore, ProjectStore},
     },
-    runner,
+    ros_env, runner,
 };
 
 #[derive(Parser)]
@@ -31,8 +31,20 @@ struct Cli {
     #[arg(long, global = true)]
     manifest_path: Option<std::path::PathBuf>,
 
+    /// Keep an already sourced ROS environment instead of replacing it with
+    /// the one rosup.toml describes
+    #[arg(long, global = true)]
+    inherit_env: bool,
+
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum EnvShell {
+    Bash,
+    Zsh,
+    Fish,
 }
 
 #[derive(Subcommand)]
@@ -222,6 +234,15 @@ enum Command {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Print the project's ROS environment as shell commands, for
+    /// `eval "$(rosup env)"`
+    Env {
+        /// Shell syntax to print
+        #[arg(long, value_enum, default_value = "bash")]
+        shell: EnvShell,
+    },
+    /// Start a shell ($SHELL) with the project's ROS environment
+    Shell,
     /// Resolve dependencies without building
     Resolve {
         /// Show what would be installed without doing it
@@ -404,6 +425,8 @@ fn main() -> Result<()> {
             .wrap_err_with(|| format!("failed to change directory to {}", root.display()))?;
     }
 
+    INHERIT_ENV.store(cli.inherit_env, std::sync::atomic::Ordering::Relaxed);
+
     match cli.command {
         Command::New {
             name,
@@ -520,6 +543,8 @@ fn main() -> Result<()> {
             launch_file,
             args,
         } => cmd_launch(package_name, launch_file, args),
+        Command::Env { shell } => cmd_env(shell),
+        Command::Shell => cmd_shell(),
     }
 }
 
@@ -632,46 +657,138 @@ Add to your PowerShell profile ($PROFILE):
     Ok(())
 }
 
-// ── overlay ───────────────────────────────────────────────────────────────────
+// ── environment ───────────────────────────────────────────────────────────────
 
-/// Try to load the nearest `rosup.toml` and source its configured overlays,
-/// applying the resulting environment to the current process.
-///
-/// This runs once at startup so every subcommand (search, clone, resolve, …)
-/// automatically sees the correct `ROS_DISTRO`, `AMENT_PREFIX_PATH`, etc.
-/// without requiring `ros-distro` to be set explicitly in the config.
-///
-/// Fails hard if overlays are configured but a setup script is missing or
-/// fails.  Silently returns an empty map when there is no project in the CWD
-/// or the project has no overlays.
-fn apply_overlays_from_cwd() -> Result<HashMap<String, String>> {
+/// `--inherit-env`, set once in `main`.
+static INHERIT_ENV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Which layers of the project environment a command needs
+/// (`docs/design/build-environment.md`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnvLayers {
+    /// Base distro, overlays, and `.rosup/install` (resolve, build).
+    Deps,
+    /// Also the workspace `install/` (test, run, launch, env, shell).
+    Workspace,
+}
+
+/// The project's layered ROS environment.
+fn project_env(project: &Project, layers: EnvLayers) -> Result<ros_env::RosEnv> {
+    let store = ProjectStore::open(&project.root);
+    let resolve = &project.config.resolve;
+    let req = ros_env::EnvRequest {
+        distro: resolve.ros_distro.clone(),
+        distro_prefix: resolve.distro_prefix.clone(),
+        overlays: resolve.overlays.clone(),
+        dep_install: Some(store.install.clone()),
+        workspace_install: (layers == EnvLayers::Workspace).then(|| project.root.join("install")),
+        inherit: INHERIT_ENV.load(std::sync::atomic::Ordering::Relaxed),
+        cache_dir: rosup_core::resolver::store::GlobalStore::root_dir()
+            .ok()
+            .map(|root| root.join("env")),
+    };
+    let env = ros_env::build(&req, &ros_env::process_env())
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    if let Some(base) = &env.base {
+        tracing::info!("ROS environment: {}", base.display());
+    }
+    for hook in &env.shell_only_hooks {
+        tracing::debug!("shell-only hook not applied: {}", hook.display());
+    }
+    Ok(env)
+}
+
+/// Build the environment of the project in the current directory and apply
+/// it to this process, so every subprocess (colcon, rosdep, ros2, ...)
+/// inherits it. Returns the environment; empty when there is no project.
+fn activate_env(layers: EnvLayers) -> Result<HashMap<String, String>> {
     let Ok(cwd) = std::env::current_dir() else {
         return Ok(HashMap::new());
     };
     let Ok(project) = Project::load_from(&cwd) else {
         return Ok(HashMap::new());
     };
+    let env = project_env(&project, layers)?.env;
+    apply_to_process(&env);
+    Ok(env.into_iter().collect())
+}
 
-    // Use configured overlays; if none are listed, auto-source the workspace's
-    // own Colcon install/ directory when it exists (standard colcon layout).
-    let overlays = if project.config.resolve.overlays.is_empty() {
-        let install_setup = project.root.join("install").join("setup.bash");
-        if install_setup.exists() {
-            vec![project.root.join("install")]
-        } else {
-            vec![]
+fn apply_to_process(env: &ros_env::Env) {
+    for (key, _) in ros_env::process_env() {
+        if !env.contains_key(&key) {
+            // Safety: single-threaded at this point, no concurrent env reads.
+            unsafe { std::env::remove_var(&key) };
         }
-    } else {
-        project.config.resolve.overlays.clone()
-    };
-
-    let env = overlay::build_env(&overlays).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    for (key, val) in &env {
-        // Safety: single-threaded at this point, no concurrent env reads.
-        unsafe { std::env::set_var(key, val) };
     }
+    for (key, val) in env {
+        if std::env::var(key).ok().as_ref() != Some(val) {
+            // Safety: as above.
+            unsafe { std::env::set_var(key, val) };
+        }
+    }
+}
 
-    Ok(env)
+/// `rosup env`: print the changes the project environment makes to the
+/// current one.
+fn cmd_env(shell: EnvShell) -> Result<()> {
+    let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
+    let project = Project::load_from(&cwd)?;
+    let current = ros_env::process_env();
+    let env = project_env(&project, EnvLayers::Workspace)?.env;
+    print!("{}", env_script(shell, &current, &env));
+    Ok(())
+}
+
+/// Shell commands turning `current` into `target`.
+fn env_script(shell: EnvShell, current: &ros_env::Env, target: &ros_env::Env) -> String {
+    let quote = |v: &str| format!("'{}'", v.replace('\'', "'\\''"));
+    let mut out = String::new();
+    for key in current.keys().filter(|k| !target.contains_key(*k)) {
+        match shell {
+            EnvShell::Fish => out.push_str(&format!("set -e {key};\n")),
+            EnvShell::Bash | EnvShell::Zsh => out.push_str(&format!("unset {key};\n")),
+        }
+    }
+    for (key, val) in target.iter().filter(|(k, v)| current.get(*k) != Some(*v)) {
+        match shell {
+            // fish keeps PATH-like variables as lists.
+            EnvShell::Fish if key.ends_with("PATH") => {
+                let items: Vec<String> = val.split(':').map(quote).collect();
+                out.push_str(&format!("set -gx {key} {};\n", items.join(" ")));
+            }
+            EnvShell::Fish => out.push_str(&format!("set -gx {key} {};\n", quote(val))),
+            EnvShell::Bash | EnvShell::Zsh => {
+                out.push_str(&format!("export {key}={};\n", quote(val)));
+            }
+        }
+    }
+    out
+}
+
+/// `rosup shell`: run `$SHELL` in the project environment.
+fn cmd_shell() -> Result<()> {
+    let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
+    let project = Project::load_from(&cwd)?;
+    if std::env::var_os("ROSUP_SHELL").is_some() {
+        tracing::warn!("already inside a rosup shell; starting a nested one");
+    }
+    let env = project_env(&project, EnvLayers::Workspace)?.env;
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_owned());
+    eprintln!(
+        "Entering the ROS {} environment of {} (exit to leave)",
+        env.get("ROS_DISTRO").map_or("", String::as_str),
+        project.root.display()
+    );
+    let status = std::process::Command::new(&shell)
+        .env_clear()
+        .envs(&env)
+        .env("ROSUP_SHELL", &project.root)
+        .status()
+        .wrap_err_with(|| format!("failed to start {shell}"))?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
 }
 
 // ── new ───────────────────────────────────────────────────────────────────────
@@ -1400,7 +1517,7 @@ fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveAr
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
 
     // Resolve needs overlays sourced so ament checks and rosdep work correctly.
-    apply_overlays_from_cwd()?;
+    activate_env(EnvLayers::Deps)?;
 
     let Ok(project) = Project::load_from(&cwd) else {
         return resolve_bare_package(&cwd, dry_run, &opts, &install);
@@ -1522,7 +1639,7 @@ fn cmd_build(
     let project = Project::load_from(&cwd)?;
     let project_store = ProjectStore::open(&project.root);
 
-    let overlay_env = apply_overlays_from_cwd()?;
+    let overlay_env = activate_env(EnvLayers::Deps)?;
 
     // Phase 0: warn if base ROS environment is not sourced.
     builder::check_ros_env(
@@ -1600,7 +1717,7 @@ fn cmd_test(
     let project = Project::load_from(&cwd)?;
     let project_store = ProjectStore::open(&project.root);
 
-    let overlay_env = apply_overlays_from_cwd()?;
+    let overlay_env = activate_env(EnvLayers::Workspace)?;
 
     builder::check_ros_env(
         project.config.resolve.ros_distro.as_deref(),
@@ -1656,35 +1773,19 @@ fn cmd_clean(all: bool, deps: bool, src: bool, packages: Vec<String>) -> Result<
 fn cmd_run(package_name: String, executable_name: String, args: Vec<String>) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
-    let project_store = ProjectStore::open(&project.root);
-    let overlay_env = apply_overlays_from_cwd()?;
+    let env = activate_env(EnvLayers::Workspace)?;
 
-    runner::run(
-        &project.root,
-        &project_store,
-        &overlay_env,
-        &package_name,
-        &executable_name,
-        &args,
-    )
-    .map_err(|e| color_eyre::eyre::eyre!("{e}"))
+    runner::run(&project.root, &env, &package_name, &executable_name, &args)
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))
 }
 
 fn cmd_launch(package_name: String, launch_file: String, args: Vec<String>) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
-    let project_store = ProjectStore::open(&project.root);
-    let overlay_env = apply_overlays_from_cwd()?;
+    let env = activate_env(EnvLayers::Workspace)?;
 
-    runner::launch(
-        &project.root,
-        &project_store,
-        &overlay_env,
-        &package_name,
-        &launch_file,
-        &args,
-    )
-    .map_err(|e| color_eyre::eyre::eyre!("{e}"))
+    runner::launch(&project.root, &env, &package_name, &launch_file, &args)
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))
 }
 
 // ── search ────────────────────────────────────────────────────────────────────

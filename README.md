@@ -21,8 +21,12 @@ rosup build
   cache (`~/.cache/rosup`); projects link to them instead of copying sources
 - **Workspace support** — manage single packages or multi-package Colcon workspaces
   with one manifest
-- **Ament overlay activation** — declare prefix paths in `rosup.toml` and rosup
-  sources them before every invocation
+- **No manual sourcing** — `ros-distro = "humble"` is enough: rosup activates
+  `/opt/ros/humble`, configured overlays, dependencies, and the workspace
+  install for every command; `eval "$(rosup env)"` or `rosup shell` gives
+  other tools the same environment
+- **Reproducible dependencies** — `rosup.lock` pins the exact commit of every
+  source dependency
 
 ## Requirements
 
