@@ -336,16 +336,25 @@ already fetched, as today.
 
 ---
 
+## Decisions (Phase 2.10)
+
+- **pip deps.** Installed with `python3 -m pip install --user` — the
+  interpreter colcon builds and `ros2 run` use, and a location they see
+  without extra environment setup. A per-distro venv was rejected for now:
+  ament_python builds and installed console scripts run with the system
+  interpreter, so a venv would have to be injected into every build, test,
+  and run environment (revisit with Phase 4.3). On PEP 668
+  ("externally managed") systems pip refuses; rosup then fails with a hint
+  to install the distribution package (`python3-<name>`) or to opt in with
+  `PIP_BREAK_SYSTEM_PACKAGES=1`, which pip honours natively and rosdep's
+  documentation recommends.
+- **Non-Debian hosts.** `missing()` checks installed packages with
+  `dpkg-query` (apt), `python3 -m pip show` (pip), `rpm -q` (dnf/yum), and
+  `brew list --versions` (Homebrew). Other installers count as missing and
+  are delegated to `rosdep install` (now with the correct `--rosdistro`).
+
 ## Open questions
 
-- **pip deps.** rosdep may resolve to pip packages. Installing them globally
-  is discouraged on modern Ubuntu (PEP 668). Options: `--user`, a per-distro
-  venv under the cache, or refuse with a hint. Proposal: per-distro venv
-  added to the build environment.
-- **Non-Debian hosts.** `missing()` checks binary deps with `dpkg-query`
-  (apt) and `pip show` (pip) only.
-  Other installers (dnf, brew) report "unknown" and fall back to letting the
-  installer decide.
 - **Shared cache on CI.** The cache root is position-independent except for
   absolute paths baked into install prefixes by CMake. Moving the cache
   invalidates it; `ROSUP_CACHE_DIR` must be stable across CI jobs.

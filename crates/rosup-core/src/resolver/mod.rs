@@ -784,7 +784,7 @@ impl Resolver {
                     );
                 }
             }
-            rosdep::install_direct(&resolved, false, opts.yes)?;
+            rosdep::install_direct(&resolved, &self.distro, false, opts.yes)?;
         }
 
         Ok(())

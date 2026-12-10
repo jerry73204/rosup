@@ -174,6 +174,7 @@ pub struct InstalledPackage {
 /// output that shows exactly what will be installed.
 pub fn install_direct(
     resolved: &ResolveAllResult,
+    distro: &str,
     dry_run: bool,
     yes: bool,
 ) -> Result<(), RosdepError> {
@@ -191,7 +192,7 @@ pub fn install_direct(
                 // Fall back to rosdep install for unknown installers.
                 tracing::warn!("unknown installer '{other}', falling back to rosdep install");
                 let keys: Vec<&str> = packages.iter().map(|p| p.rosdep_key.as_str()).collect();
-                install(&keys, "", dry_run, yes)?;
+                install(&keys, distro, dry_run, yes)?;
             }
         }
     }
@@ -223,37 +224,54 @@ fn install_apt(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), Rosdep
     Ok(())
 }
 
-fn install_pip(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), RosdepError> {
+fn install_pip(packages: &[&str], dry_run: bool, _yes: bool) -> Result<(), RosdepError> {
     if dry_run {
         let joined = packages.join(" ");
-        tracing::info!("would run: pip install {joined}");
+        tracing::info!("would run: python3 -m pip install --user {joined}");
         return Ok(());
     }
 
-    let mut cmd = Command::new("pip");
-    cmd.arg("install");
-    if yes {
-        // pip has no --yes flag, but it's non-interactive by default.
-        // Nothing to do.
-    }
-    cmd.args(packages);
-
+    // Install for the interpreter ROS uses (`python3`), into the user site,
+    // which colcon builds and `ros2 run` see without extra setup. pip itself
+    // honours PIP_BREAK_SYSTEM_PACKAGES, the switch rosdep documents for
+    // PEP 668 systems.
     tracing::info!("installing {} pip package(s)", packages.len());
-    let status = cmd.status().map_err(RosdepError::Io)?;
-    if !status.success() {
+    let output = Command::new("python3")
+        .args(["-m", "pip", "install", "--user"])
+        .args(packages)
+        .output()
+        .map_err(RosdepError::Io)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() {
+        return Ok(());
+    }
+    eprint!("{stderr}");
+    if is_externally_managed(&stderr) {
         return Err(RosdepError::Other(format!(
-            "pip install failed for: {}",
+            "pip refused to install {} into the system Python (PEP 668, \
+             externally-managed-environment).\n\
+             hint: install the distribution package instead (e.g. apt install python3-<name>), or\n\
+             hint: allow it explicitly: PIP_BREAK_SYSTEM_PACKAGES=1 rosup ...",
             packages.join(", ")
         )));
     }
-    Ok(())
+    Err(RosdepError::Other(format!(
+        "pip install failed for: {}",
+        packages.join(", ")
+    )))
+}
+
+/// pip's error for a PEP 668 "externally managed" interpreter.
+fn is_externally_managed(stderr: &str) -> bool {
+    stderr.contains("externally-managed-environment")
 }
 
 /// Check whether a system package is already installed.
 ///
-/// Returns `None` when the installer is unknown or its query tool is not
-/// available; the caller then treats the package as missing and lets the
-/// installer decide.
+/// Supported: apt (`dpkg-query`), pip (`python3 -m pip show`), dnf/yum
+/// (`rpm -q`), Homebrew (`brew list`). Returns `None` when the installer is
+/// unknown or its query tool is not available; the caller then treats the
+/// package as missing and lets the installer decide.
 pub fn is_system_package_installed(installer: &str, package: &str) -> Option<bool> {
     let output = match installer {
         "apt" => Command::new("dpkg-query")
@@ -261,6 +279,10 @@ pub fn is_system_package_installed(installer: &str, package: &str) -> Option<boo
             .output(),
         "pip" => Command::new("python3")
             .args(["-m", "pip", "show", "-q", package])
+            .output(),
+        "dnf" | "yum" => Command::new("rpm").args(["-q", package]).output(),
+        "homebrew" | "brew" => Command::new("brew")
+            .args(["list", "--versions", package])
             .output(),
         _ => return None,
     };
@@ -284,7 +306,9 @@ pub fn install_command_hint(installer: &str, packages: &[&str]) -> String {
     let joined = packages.join(" ");
     match installer {
         "apt" => format!("sudo apt-get install {joined}"),
-        "pip" => format!("pip install {joined}"),
+        "pip" => format!("python3 -m pip install --user {joined}"),
+        "dnf" | "yum" => format!("sudo {installer} install {joined}"),
+        "homebrew" | "brew" => format!("brew install {joined}"),
         other => format!("{other} install {joined}"),
     }
 }
@@ -337,12 +361,29 @@ mod tests {
     }
 
     #[test]
+    fn detects_pep668_error() {
+        let stderr =
+            "error: externally-managed-environment\n\n× This environment is externally managed";
+        assert!(is_externally_managed(stderr));
+        assert!(!is_externally_managed(
+            "ERROR: No matching distribution found"
+        ));
+    }
+
+    #[test]
     fn install_hint_per_installer() {
         assert_eq!(
             install_command_hint("apt", &["libeigen3-dev", "libpcl-dev"]),
             "sudo apt-get install libeigen3-dev libpcl-dev"
         );
-        assert_eq!(install_command_hint("pip", &["empy"]), "pip install empy");
+        assert_eq!(
+            install_command_hint("pip", &["empy"]),
+            "python3 -m pip install --user empy"
+        );
+        assert_eq!(
+            install_command_hint("dnf", &["eigen3-devel"]),
+            "sudo dnf install eigen3-devel"
+        );
     }
 
     #[test]

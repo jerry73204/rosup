@@ -1,4 +1,4 @@
-# Phase 2 — Dependency Resolution
+# Phase 2 — Dependency Resolution — DONE
 
 Resolve every external dependency in `package.xml` and make it available:
 ament environment, rosdep binary packages, or source checkouts. Pin the
@@ -183,11 +183,19 @@ fixtures `lockfiles/`
   drift) and integration tests (create, stable, pin across rosdistro
   update, `--update`, `--update <dep>`, `--check`, `--locked`, `--frozen`).
 
-### 2.10 Open questions
+### 2.10 pip and non-Debian installers — DONE
 
-- **pip deps** — global `pip install` is blocked on recent Ubuntu (PEP 668).
-  Proposal: per-distro venv under the cache, added to the build environment.
-- **Non-Debian hosts** — binary "installed" checks exist only for apt/pip.
+**File:** `resolver/rosdep.rs`; decisions in `dependency-cache.md`
+("Decisions (Phase 2.10)")
+
+- [x] pip deps installed with `python3 -m pip install --user` (the ROS
+  interpreter, visible to builds and `ros2 run`); on PEP 668 systems a clear
+  error with two ways out (distribution package, or
+  `PIP_BREAK_SYSTEM_PACKAGES=1`). Per-distro venv deferred to Phase 4.3.
+- [x] Installed checks for dnf/yum (`rpm -q`) and Homebrew (`brew list`),
+  besides apt and pip; matching install hints.
+- [x] Fixed: the unknown-installer fallback ran `rosdep install` with an
+  empty `--rosdistro`.
 
 ---
 

@@ -106,12 +106,13 @@ New public API:
 
 - `resolve(key, distro)` — one `rosdep resolve` call; used while planning,
   and its installer + packages are stored in `ResolutionMethod::Binary`.
-- `install_direct(resolved, dry_run, yes)` — call `sudo apt-get install` /
-  `pip install` directly, one call per installer.
+- `install_direct(resolved, distro, dry_run, yes)` — call
+  `sudo apt-get install` / `python3 -m pip install --user` directly, one
+  call per installer; other installers go through `rosdep install`.
 - `ResolveAllResult` / `InstalledPackage` — packages grouped by installer,
   keeping the rosdep key → system package mapping.
-- `is_system_package_installed(installer, pkg)` — `dpkg-query` / `pip show`
-  check used by `Resolver::missing()`.
+- `is_system_package_installed(installer, pkg)` — `dpkg-query`, `pip show`,
+  `rpm -q`, or `brew list` check used by `Resolver::missing()`.
 
 The resolver's `execute()` groups the packages already in the plan
 (`group_binary`) and calls `install_direct()`; rosdep is not queried again.

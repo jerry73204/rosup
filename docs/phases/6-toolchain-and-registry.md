@@ -75,7 +75,8 @@ ros_buildfarm.
 - **Non-Ubuntu hosts:** apt-only installs leave Fedora / macOS / Windows with
   archive installs only. RoboStack (conda) is the other widely used binary
   source; decide whether `rosup distro install --conda` is in scope.
-- **pip deps:** shared with `dependency-cache.md` — per-distro venv proposal.
+- **pip deps:** decided in Phase 2.10 (`--user` install, PEP 668 hint); a
+  per-distro venv may return with the environment work in Phase 4.3.
 
 ---
 
