@@ -72,3 +72,8 @@ setup:
 compare-native *args:
     cargo build -p rosup
     ./scripts/compare-native.sh {{args}}
+
+# Check and test the PyO3 colcon-plugin bridge (needs libpython and colcon)
+test-pyo3:
+    cargo clippy -p rosup --features pyo3 --all-targets -- -D warnings
+    cargo nextest run -p rosup-core --features pyo3 --run-ignored ignored-only -E 'test(pyo3_bridge)'

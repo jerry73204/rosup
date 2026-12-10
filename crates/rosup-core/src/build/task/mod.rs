@@ -6,6 +6,8 @@
 
 pub mod ament_cmake;
 pub mod ament_python;
+#[cfg(feature = "pyo3")]
+pub mod pyo3_bridge;
 pub mod subprocess;
 
 use std::collections::HashMap;

@@ -16,6 +16,10 @@ exclude = ["/tests"]
 name = "rosup"
 path = "src/main.rs"
 
+[features]
+# Build colcon build plugins through an embedded Python (see rosup-core).
+pyo3 = ["rosup-core/pyo3"]
+
 [dependencies]
 rosup-core.workspace = true
 clap.workspace = true

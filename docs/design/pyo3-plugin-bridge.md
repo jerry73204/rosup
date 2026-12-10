@@ -2,10 +2,23 @@
 
 Can rosup load and call existing colcon Python plugins via PyO3?
 
-> **Status:** Feasibility study. The bridge itself is not implemented yet;
-> it is tracked as `docs/phases/3-build.md` 3.3 (`build/task/pyo3_bridge.rs`).
-> `native-builder.md` is the authoritative design for how the bridge fits
-> into the native engine.
+> **Status:** Implemented (Phase 3.3) in
+> `crates/rosup-core/src/build/task/pyo3_bridge.rs` behind the cargo
+> feature `pyo3` (`cargo install --path crates/rosup-cli --features pyo3`;
+> `just test-pyo3`). Verified end to end with colcon-cargo-ros2: an
+> `ament_cargo` package builds with `rosup build --native`, `ros2 run`
+> works, and the second build is up to date. The study below is kept for
+> the reasoning.
+>
+> As implemented: a small Python driver embedded in rosup looks up
+> `ros.<build_type>` or `<build_type>` in `colcon_core.task.build` (or
+> `.test`), fills an `argparse.Namespace` from the task's own
+> `add_arguments` defaults plus rosup's request, sets `os.environ` to the
+> package's build environment, and runs the task with `asyncio.run`.
+> `StdoutLine`/`StderrLine` events are printed. The colcon task writes its
+> own colcon layer, so rosup's post-install step is skipped. In a merged
+> install the dependency names passed to the task are not exact (they are
+> derived from isolated prefix directory names).
 
 **Verdict: Yes, it works.** Tested by constructing a `TaskContext` from
 scratch and calling `AmentCmakeBuildTask.build()` — the full cmake

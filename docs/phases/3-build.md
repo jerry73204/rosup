@@ -78,18 +78,21 @@ Design: `docs/design/native-builder.md` (engine architecture),
 
 ## Open
 
-### 3.3 PyO3 plugin bridge
+### 3.3 PyO3 plugin bridge — DONE
 
-**File:** new `build/task/pyo3_bridge.rs`; design `pyo3-plugin-bridge.md`
+**File:** `build/task/pyo3_bridge.rs`; design `pyo3-plugin-bridge.md`;
+`just test-pyo3`
 
-- [ ] Discover plugins via `importlib.metadata.entry_points(group=
-  "colcon_core.task.build")`.
-- [ ] Build `PackageDescriptor`, `argparse.Namespace`, `TaskContext` from
-  Rust; forward `put_event_into_queue()` to the progress callback.
-- [ ] Run `asyncio.run(task.build())`; map Python exceptions to errors.
-- [ ] Optional cargo feature `pyo3`; without it, unsupported build types
-  error clearly.
-- [ ] `ros.ament_cargo` (colcon-cargo-ros2) builds through the bridge.
+- [x] Discover plugins via `importlib.metadata.entry_points(group=
+  "colcon_core.task.build")` (`ros.<type>` or `<type>`).
+- [x] Build `PackageDescriptor`, `argparse.Namespace` (task defaults +
+  request), `TaskContext`; `put_event_into_queue()` prints output events.
+- [x] Run `asyncio.run(task.build())`; Python exceptions and non-zero
+  return codes become task errors.
+- [x] Optional cargo feature `pyo3` (rosup-core, forwarded by rosup);
+  without it, unsupported build types error with a hint.
+- [x] `ros.ament_cargo` (colcon-cargo-ros2) builds through the bridge
+  (manual end-to-end check; needs cargo and colcon-cargo-ros2).
 
 ### 3.4 Subprocess plugin protocol — DONE
 

@@ -9,7 +9,8 @@ Lookup order for a package's build type (`build/task/mod.rs`,
 1. Built-in tasks: `ament_cmake`, `cmake`, `ament_python`.
 2. A subprocess plugin: an executable `rosup-task-<build_type>` on `PATH`.
 3. With the `pyo3` cargo feature: the colcon build plugin registered for the
-   type (`pyo3-plugin-bridge.md`).
+   type as `ros.<type>` or `<type>` (`pyo3-plugin-bridge.md`); for example
+   `ament_cargo` from colcon-cargo-ros2.
 4. Otherwise the build fails with an error naming what was looked for.
 
 ## Subprocess protocol (version 1)
