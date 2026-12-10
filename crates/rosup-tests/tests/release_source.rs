@@ -48,18 +48,27 @@ fn source_dep_checks_out_release_tag() {
         bare_clone_urls(&te),
         vec!["https://github.com/ros2-gbp/solo_pkg-release.git"]
     );
-    assert!(
-        te.home
-            .path()
-            .join(".rosup/src/solo_pkg-release.git")
-            .exists()
-    );
+    let bares: Vec<String> = std::fs::read_dir(te.cache_dir().join("git"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(bares.len(), 1);
+    assert!(bares[0].ends_with("-solo_pkg-release.git"), "{bares:?}");
     assert!(
         te.git_calls()
             .iter()
-            .any(|c| has_args(c, &["worktree", "add", "release/humble/1.0.0-1"])),
-        "worktree must be added at the release tag"
+            .any(|c| has_args(c, &["rev-parse", "release/humble/1.0.0-1^{commit}"])),
+        "the release tag is resolved to a commit"
     );
+    // The checkout lives in the shared cache, keyed by commit; the project
+    // only holds a link to it.
+    let link = proj.path().join(".rosup/src/solo_pkg");
+    let target = std::fs::read_link(&link).expect(".rosup/src/solo_pkg is a symlink");
+    assert!(
+        target.starts_with(te.cache_dir().join("src/solo_pkg")),
+        "{target:?}"
+    );
+    assert!(target.is_dir());
     let recorded = std::fs::read_to_string(proj.path().join(".rosup/refs/solo_pkg")).unwrap();
     assert_eq!(
         recorded,
@@ -121,7 +130,7 @@ fn source_ref_dev_uses_development_branch() {
     assert!(
         te.git_calls()
             .iter()
-            .any(|c| has_args(c, &["worktree", "add", "main"]))
+            .any(|c| has_args(c, &["rev-parse", "main^{commit}"]))
     );
 }
 

@@ -82,10 +82,18 @@ impl TestEnv {
         cmd.current_dir(project_dir)
             .env("PATH", &new_path)
             .env("HOME", self.home.path())
+            .env("ROSUP_CACHE_DIR", self.cache_dir())
             .env("SHIM_LOG_DIR", self.log.path())
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("ROSDISTRO_INDEX_URL")
             .env_remove("AMENT_PREFIX_PATH")
             .env_remove("ROS_DISTRO");
         cmd
+    }
+
+    /// The shared rosup cache of this test (`ROSUP_CACHE_DIR`).
+    pub fn cache_dir(&self) -> std::path::PathBuf {
+        project::cache_dir(self.home.path())
     }
 
     pub fn log(&self) -> Vec<ShimInvocation> {

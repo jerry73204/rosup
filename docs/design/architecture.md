@@ -97,28 +97,35 @@ which is the escape hatch for private or custom forks not listed in rosdistro.
 
 ## Storage Layout
 
-Current layout below. Planned: external sources and dep builds move to a
-shared user cache (`~/.cache/rosup`) and `<project>/.rosup/` goes away — see
-`dependency-cache.md` (Phases 2.8, 3.7).
+External sources live in a shared user cache; each project keeps only
+links to them plus its own dep-layer build. Planned next: dep builds move to
+the cache as well and `<project>/.rosup/` goes away (`dependency-cache.md`,
+Phase 3.7).
 
-### Global store (`~/.rosup/`)
+### Shared cache (`$ROSUP_CACHE_DIR`, default `~/.cache/rosup`)
 
 Shared across all projects. Contains only data that is safe to share:
 
 ```
-~/.rosup/
-├── cache/                        # rosdistro YAML files (download cache)
-│   ├── humble-cache.yaml
-│   └── humble-cache.timestamp
-└── src/                          # bare git clones (object store cache)
-    ├── common_interfaces-release.git/  # bloom release repo (default source-ref)
-    ├── common_interfaces.git/    # development repo (source-ref = "dev", overrides)
-    └── rclcpp-release.git/
+~/.cache/rosup/
+├── index/                                # rosdistro index + distribution caches
+│   ├── humble-cache.yaml                 # default (public) index
+│   ├── humble-cache.timestamp
+│   └── index-<hash>/                     # one dir per custom index
+├── git/                                  # bare clones, one per URL
+│   ├── <hash>-common_interfaces-release.git/   # bloom release repo
+│   └── <hash>-navigation2.git/           # development repo / override
+├── src/                                  # detached checkouts, keyed by commit
+│   ├── sensor_msgs/<sha>/
+│   └── navigation2/<sha>/                # sparse for multi-package dev repos
+└── locks/                                # one lock file per bare clone
 ```
 
-Bare clones act as a download cache: git objects are fetched once globally and
-reused across all projects that need the same repository. The global store is
-never a colcon workspace — it holds no build or install artifacts.
+A checkout is created once per commit and never moved, so projects can share
+it. Work on one bare clone (clone, fetch, worktree add) is serialised by a
+lock file. The cache is never a colcon workspace — it holds no build or
+install artifacts. The pre-cache layout (`~/.rosup/cache`, `~/.rosup/src`)
+is migrated on first use.
 
 ### Per-project store (`.rosup/`)
 
@@ -130,11 +137,11 @@ git-ignored and owned entirely by that project.
 ├── rosup.toml
 ├── src/
 │   └── my_pkg/package.xml
-├── .rosup/                         # per-project, git-ignored
-│   ├── src/                      # git worktrees backed by ~/.rosup/src/*.git
-│   │   ├── sensor_msgs/          # worktree @ release/humble/sensor_msgs/<version>
-│   │   └── rclcpp/               # worktree @ release/humble/rclcpp/<version>
-│   ├── refs/                     # URL + ref recorded for each worktree
+├── .rosup/                       # per-project, git-ignored
+│   ├── src/                      # symlinks into ~/.cache/rosup/src/
+│   │   ├── sensor_msgs -> ~/.cache/rosup/src/sensor_msgs/<sha>
+│   │   └── rclcpp -> ~/.cache/rosup/src/rclcpp/<sha>
+│   ├── refs/                     # URL + ref each link was resolved from
 │   ├── build/                    # colcon build artifacts for dep layer
 │   └── install/                  # colcon install prefix for dep layer
 ├── build/                        # colcon build for user's packages
@@ -142,9 +149,8 @@ git-ignored and owned entirely by that project.
 └── log/
 ```
 
-Git worktrees give each project an isolated working directory backed by the
-shared object store. Two projects can check out different branches of the same
-repository without conflicts or redundant downloads.
+Links the plan no longer uses are removed on the next resolve, and a legacy
+in-project worktree is replaced by a link.
 
 ## Build Flow
 
@@ -161,7 +167,7 @@ in (Phase 3.5).
    └─ plan → missing → install binary packages / fetch source repos
 
 2. Dep layer (only when source deps exist)
-   └─ colcon build --base-paths .rosup/src \
+   └─ colcon build --base-paths <link targets of .rosup/src/*> \
         --build-base .rosup/build --install-base .rosup/install \
         --packages-up-to <source deps>
    └─ skipped when every needed source dep is already in .rosup/install
@@ -186,6 +192,6 @@ rosup delegates to existing ROS 2 tools rather than reimplementing them:
 | Test orchestration        | colcon test                   |
 | Binary dep install        | rosdep → apt/dnf/brew         |
 | Source repo index         | rosdistro YAML cache          |
-| Source repo object cache  | git (bare clones in ~/.rosup/)  |
+| Source repo object cache  | git (bare clones in ~/.cache/rosup/git) |
 | Per-project working trees | git worktree                  |
 | Package launch            | ros2 run / ros2 launch        |

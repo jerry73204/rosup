@@ -62,7 +62,7 @@ entries (`repos_file::build_package_index`). Three strategies, each filling
 gaps left by the previous one:
 
 1. **Git scan** — bare-clone the repo (`--filter=blob:none`) into
-   `~/.rosup/src/` and read every `package.xml` from the tree at the entry's
+   the shared cache (`git/`) and read every `package.xml` from the tree at the entry's
    version (`ls-tree` + `show`). Finds every package, including private
    multi-package repos.
 2. **rosdistro URL match** — a rosdistro package whose source URL matches

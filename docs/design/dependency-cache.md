@@ -41,7 +41,7 @@ Related: `docs/design/build-environment.md`, `docs/design/build-profiles.md`,
 | Auto install | ~~`cmd_build` calls `check_deps_resolved`, which only fails on *unresolvable* deps~~ | Fixed (Phase 2.5) |
 | Source version | ~~`rosdistro.rs` uses `source.version` (dev branch, e.g. `humble`)~~ | Fixed (Phase 2.6) |
 | Version constraints | ~~`version_gte`/`version_lt`/... parsed in `package_xml.rs`, never checked~~ | Fixed (Phase 2.7) |
-| Source location | Bare clone in `~/.rosup/src/<repo>.git`, worktree in `<project>/.rosup/src/<repo>` | External sources live inside the user project |
+| Source location | ~~Bare clone in `~/.rosup/src/<repo>.git`, worktree in `<project>/.rosup/src/<repo>`~~ | Fixed (Phase 2.8) |
 | Dep artifacts | `<project>/.rosup/build`, `<project>/.rosup/install` | Rebuilt per project; one merged prefix |
 | Dep layer rebuild | ~~`build_dep_layer` skips if `.rosup/install` is non-empty~~ | Fixed (Phase 2.5) |
 | Index location | ~~Hard-coded rosdistro cache URL~~ | Fixed (Phase 2.6) |
@@ -223,6 +223,23 @@ $ROSUP_CACHE_DIR (default: $XDG_CACHE_HOME/rosup, i.e. ~/.cache/rosup)
   bare repo and marked read-only. They are never edited in place.
 - The existing `~/.rosup/` global store migrates to the new root on first run
   (move `src/*.git` → `git/`, `cache/` → `index/`).
+
+**As implemented (Phase 2.8)** — differences from the sketch above:
+
+- Checkouts are `src/<name>/<commit-sha>/` for every kind of source (the
+  release tag is resolved to its commit too); no `<distro>` level, because
+  the commit already identifies the content. `<name>` is the package for
+  release checkouts and the repo for development-branch checkouts.
+- Checkouts are not made read-only on disk. rosup never resets one to
+  another commit; the only change it makes is adding sparse paths to a
+  shared multi-package checkout (additive, safe for other projects).
+- The default index keeps its cache directly in `index/`; custom indexes use
+  `index/index-<hash>/`.
+- Until Phase 3.7, the project keeps `.rosup/` with links (`src/`), the
+  recorded refs (`refs/`), and the dep-layer build (`build/`, `install/`).
+  Legacy in-project worktrees are replaced by links automatically on the next
+  resolve, so `rosup clean` needs no special legacy handling.
+- Locking uses `std::fs::File::lock` (MSRV 1.89), one lock file per URL.
 
 The project keeps only:
 

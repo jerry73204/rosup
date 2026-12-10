@@ -13,49 +13,192 @@ pub enum StoreError {
     },
 }
 
-/// Global store at `~/.rosup/`.
+/// Global store: the shared user cache.
 ///
-/// Shared across all projects. Contains only data that is safe to share:
-/// - `cache/` — rosdistro YAML files (download cache)
-/// - `src/`   — bare git clones (object store cache)
+/// Root: `$ROSUP_CACHE_DIR`, else the platform cache dir + `rosup`
+/// (`$XDG_CACHE_HOME/rosup` or `~/.cache/rosup` on Linux). Contains only data
+/// that is safe to share between projects:
+/// - `index/` — rosdistro index and distribution caches
+/// - `git/`   — bare clones, `<url-hash>-<name>.git` (object store)
+/// - `src/`   — detached checkouts, `<name>/<commit-sha>/`; a checkout is
+///   never moved to another commit, so projects can share it
+/// - `locks/` — lock files serialising work on one bare clone
 #[derive(Debug, Clone)]
 pub struct GlobalStore {
     pub root: PathBuf,
+    /// rosdistro index cache (`index/`).
     pub cache: PathBuf,
+    /// Bare clones (`git/`).
+    pub git: PathBuf,
+    /// Shared checkouts (`src/`).
     pub src: PathBuf,
+    pub locks: PathBuf,
 }
 
 impl GlobalStore {
+    /// Open the cache at its configured location, migrating the pre-cache
+    /// `~/.rosup/{cache,src}` layout on first use.
     pub fn open() -> Result<Self, StoreError> {
-        let home = dirs::home_dir().ok_or(StoreError::NoHome)?;
-        let root = home.join(".rosup");
-        Ok(Self {
-            cache: root.join("cache"),
+        let root = match std::env::var_os("ROSUP_CACHE_DIR").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => dirs::cache_dir().ok_or(StoreError::NoHome)?.join("rosup"),
+        };
+        let store = Self::at(&root);
+        if let Some(home) = dirs::home_dir() {
+            store.migrate_legacy(&home.join(".rosup"));
+        }
+        Ok(store)
+    }
+
+    /// A store rooted at `root` (no migration).
+    pub fn at(root: &Path) -> Self {
+        Self {
+            cache: root.join("index"),
+            git: root.join("git"),
             src: root.join("src"),
-            root,
-        })
+            locks: root.join("locks"),
+            root: root.to_owned(),
+        }
     }
 
     pub fn ensure(&self) -> Result<(), StoreError> {
-        for dir in [&self.root, &self.cache, &self.src] {
-            std::fs::create_dir_all(dir).map_err(|e| StoreError::Io {
-                path: dir.clone(),
-                source: e,
-            })?;
+        for dir in [&self.root, &self.cache, &self.git, &self.src, &self.locks] {
+            create_dir(dir)?;
         }
         Ok(())
     }
 
-    /// Path to the bare clone for a given repository name.
-    pub fn bare_clone(&self, repo_name: &str) -> PathBuf {
-        self.src.join(format!("{repo_name}.git"))
+    /// Path to the bare clone of `url`. `name` only makes the directory
+    /// readable; the URL hash keeps forks with the same name apart.
+    pub fn bare_clone(&self, url: &str, name: &str) -> PathBuf {
+        bare_clone_path(&self.git, url, name)
     }
+
+    /// Path to the shared checkout of `name` at `sha`.
+    pub fn checkout(&self, name: &str, sha: &str) -> PathBuf {
+        self.src.join(name).join(sha)
+    }
+
+    /// Take an exclusive lock for work on the bare clone of `url` (clone,
+    /// fetch, worktree add). Released when the returned file is dropped.
+    pub fn lock(&self, url: &str) -> Result<std::fs::File, StoreError> {
+        create_dir(&self.locks)?;
+        let path = self.locks.join(format!("{}.lock", url_hash(url)));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| StoreError::Io {
+                path: path.clone(),
+                source: e,
+            })?;
+        file.lock()
+            .map_err(|e| StoreError::Io { path, source: e })?;
+        Ok(file)
+    }
+
+    /// Move the old `~/.rosup/cache` (rosdistro) and `~/.rosup/src/*.git`
+    /// (bare clones) into this store. Best effort: anything that cannot be
+    /// moved stays where it is and is simply not used any more.
+    pub fn migrate_legacy(&self, legacy: &Path) {
+        if self.root.starts_with(legacy) || !legacy.is_dir() {
+            return;
+        }
+        let old_cache = legacy.join("cache");
+        if old_cache.is_dir()
+            && !self.cache.exists()
+            && create_dir(&self.root).is_ok()
+            && std::fs::rename(&old_cache, &self.cache).is_ok()
+        {
+            tracing::info!("moved rosdistro cache to {}", self.cache.display());
+        }
+        let old_src = legacy.join("src");
+        if let Ok(entries) = std::fs::read_dir(&old_src) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix(".git"))
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let Some(url) = git_remote_url(&path) else {
+                    continue;
+                };
+                let dest = self.bare_clone(&url, &name);
+                if !dest.exists()
+                    && create_dir(&self.git).is_ok()
+                    && std::fs::rename(&path, &dest).is_ok()
+                {
+                    tracing::info!("moved bare clone {name} to {}", dest.display());
+                }
+            }
+        }
+        // Remove the legacy directories if nothing is left in them.
+        let _ = std::fs::remove_dir(&old_src);
+        let _ = std::fs::remove_dir(legacy);
+    }
+}
+
+/// `<git_dir>/<url-hash>-<name>.git`.
+pub fn bare_clone_path(git_dir: &Path, url: &str, name: &str) -> PathBuf {
+    git_dir.join(format!("{}-{name}.git", url_hash(url)))
+}
+
+/// First 12 hex digits of the SHA-256 of a normalised URL (trailing `/` and
+/// `.git` ignored, so both spellings share one clone).
+fn url_hash(url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let normalized = url.trim_end_matches('/').trim_end_matches(".git");
+    Sha256::digest(normalized.as_bytes())
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn git_remote_url(bare: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["config", "--get", "remote.origin.url"])
+        .current_dir(bare)
+        .output()
+        .ok()?;
+    let url = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !url.is_empty()).then_some(url)
+}
+
+/// Remove a symlink, file, or directory tree; missing paths are fine.
+fn remove_path(path: &Path) -> Result<(), StoreError> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    let result = if meta.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    result.map_err(|e| StoreError::Io {
+        path: path.to_owned(),
+        source: e,
+    })
+}
+
+fn create_dir(dir: &Path) -> Result<(), StoreError> {
+    std::fs::create_dir_all(dir).map_err(|e| StoreError::Io {
+        path: dir.to_owned(),
+        source: e,
+    })
 }
 
 /// Per-project store at `<project_root>/.rosup/`.
 ///
 /// Analogous to Cargo's `target/` — owned by one project, git-ignored.
-/// - `src/`     — git worktrees backed by `~/.rosup/src/*.git`
+/// - `src/`     — one symlink per source dep into the shared checkouts of
+///   the [`GlobalStore`] (no sources live in the project)
+/// - `refs/`    — URL and ref each link was resolved from
 /// - `build/`   — colcon build artifacts for the dep layer
 /// - `install/` — colcon install prefix for the dep layer
 #[derive(Debug, Clone)]
@@ -118,17 +261,31 @@ impl ProjectStore {
             .map_err(|e| StoreError::Io { path, source: e })
     }
 
-    /// Remove a worktree directory and its recorded ref.
+    /// Remove a dep link (or a legacy worktree directory) and its recorded
+    /// ref. Shared checkouts in the cache are left alone.
     pub fn remove_worktree(&self, worktree_name: &str) -> Result<(), StoreError> {
-        let dir = self.worktree(worktree_name);
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).map_err(|e| StoreError::Io {
-                path: dir.clone(),
-                source: e,
-            })?;
-        }
+        remove_path(&self.worktree(worktree_name))?;
         let _ = std::fs::remove_file(self.refs.join(worktree_name));
         Ok(())
+    }
+
+    /// Point `.rosup/src/<name>` at a shared checkout, replacing whatever was
+    /// there (an older link or a legacy in-project worktree).
+    pub fn link(&self, name: &str, checkout: &Path) -> Result<(), StoreError> {
+        create_dir(&self.src)?;
+        let link = self.worktree(name);
+        remove_path(&link)?;
+        std::os::unix::fs::symlink(checkout, &link).map_err(|e| StoreError::Io {
+            path: link.clone(),
+            source: e,
+        })
+    }
+
+    /// Whether `.rosup/src/<name>` is a link to an existing shared checkout.
+    /// Legacy in-project worktrees (real directories) do not count.
+    pub fn is_linked(&self, name: &str) -> bool {
+        let link = self.worktree(name);
+        std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) && link.exists()
     }
 }
 
@@ -138,33 +295,99 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn global_store_paths() {
+    fn global_store_layout() {
         let tmp = TempDir::new().unwrap();
-        let root = tmp.path().join(".rosup");
-        let store = GlobalStore {
-            cache: root.join("cache"),
-            src: root.join("src"),
-            root: root.clone(),
-        };
-        assert_eq!(store.bare_clone("rclcpp"), root.join("src/rclcpp.git"));
+        let store = GlobalStore::at(tmp.path());
+        assert_eq!(store.cache, tmp.path().join("index"));
         assert_eq!(
-            store.bare_clone("common_interfaces"),
-            root.join("src/common_interfaces.git")
+            store.checkout("rclcpp", "abc"),
+            tmp.path().join("src/rclcpp/abc")
+        );
+        let bare = store.bare_clone("https://github.com/ros2/rclcpp.git", "rclcpp");
+        assert!(bare.starts_with(tmp.path().join("git")));
+        assert!(
+            bare.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with("-rclcpp.git")
+        );
+    }
+
+    #[test]
+    fn bare_clone_keyed_by_url() {
+        let store = GlobalStore::at(Path::new("/c"));
+        let a = store.bare_clone("https://github.com/ros2/rclcpp.git", "rclcpp");
+        // `.git` suffix and trailing slash do not matter …
+        assert_eq!(
+            a,
+            store.bare_clone("https://github.com/ros2/rclcpp/", "rclcpp")
+        );
+        // … but a fork with the same name gets its own clone.
+        assert_ne!(
+            a,
+            store.bare_clone("https://github.com/fork/rclcpp.git", "rclcpp")
         );
     }
 
     #[test]
     fn global_store_ensure_creates_dirs() {
         let tmp = TempDir::new().unwrap();
-        let root = tmp.path().join(".rosup");
-        let store = GlobalStore {
-            cache: root.join("cache"),
-            src: root.join("src"),
-            root,
-        };
+        let store = GlobalStore::at(&tmp.path().join("rosup"));
         store.ensure().unwrap();
-        assert!(store.cache.is_dir());
-        assert!(store.src.is_dir());
+        for dir in [&store.cache, &store.git, &store.src, &store.locks] {
+            assert!(dir.is_dir());
+        }
+    }
+
+    #[test]
+    fn lock_is_exclusive_and_released_on_drop() {
+        let tmp = TempDir::new().unwrap();
+        let store = GlobalStore::at(tmp.path());
+        let held = store.lock("https://x/a.git").unwrap();
+        let path = store
+            .locks
+            .join(format!("{}.lock", url_hash("https://x/a.git")));
+        let other = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(
+            other.try_lock().is_err(),
+            "second lock must fail while held"
+        );
+        drop(held);
+        assert!(other.try_lock().is_ok());
+    }
+
+    #[test]
+    fn migrates_legacy_layout() {
+        let tmp = TempDir::new().unwrap();
+        let legacy = tmp.path().join("home/.rosup");
+        std::fs::create_dir_all(legacy.join("cache")).unwrap();
+        std::fs::write(legacy.join("cache/humble-cache.yaml"), "x").unwrap();
+        let bare = legacy.join("src/demo.git");
+        let ok = std::process::Command::new("git")
+            .args(["init", "--quiet", "--bare"])
+            .arg(&bare)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        std::process::Command::new("git")
+            .args(["remote", "add", "origin", "https://example.com/demo.git"])
+            .current_dir(&bare)
+            .status()
+            .unwrap();
+
+        let store = GlobalStore::at(&tmp.path().join("cache/rosup"));
+        store.migrate_legacy(&legacy);
+
+        assert!(store.cache.join("humble-cache.yaml").exists());
+        assert!(
+            store
+                .bare_clone("https://example.com/demo.git", "demo")
+                .join("HEAD")
+                .exists()
+        );
+        assert!(!legacy.exists(), "emptied legacy dir is removed");
     }
 
     #[test]
@@ -206,6 +429,29 @@ mod tests {
         store.remove_worktree("rclcpp").unwrap();
         assert!(!store.worktree("rclcpp").exists());
         assert_eq!(store.read_ref("rclcpp"), None);
+    }
+
+    #[test]
+    fn link_replaces_legacy_dir_and_remove_keeps_checkout() {
+        let tmp = TempDir::new().unwrap();
+        let store = ProjectStore::open(&tmp.path().join("proj"));
+        let checkout = tmp.path().join("cache/src/rclcpp/abc");
+        std::fs::create_dir_all(&checkout).unwrap();
+
+        // A legacy in-project worktree is not a link.
+        std::fs::create_dir_all(store.worktree("rclcpp")).unwrap();
+        assert!(!store.is_linked("rclcpp"));
+
+        store.link("rclcpp", &checkout).unwrap();
+        assert!(store.is_linked("rclcpp"));
+        assert_eq!(
+            std::fs::read_link(store.worktree("rclcpp")).unwrap(),
+            checkout
+        );
+
+        store.remove_worktree("rclcpp").unwrap();
+        assert!(!store.is_linked("rclcpp"));
+        assert!(checkout.exists(), "shared checkout survives");
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //!   - `worktree add --detach <wt> <ref>` → creates `<wt>/`
 //!   - `worktree add --no-checkout --detach <wt> <ref>` → creates `<wt>/` (sparse)
 //!   - `clone --branch <br> <url> <dest>` → creates `<dest>/` with stub package.xml
-//!   - `fetch`, `reset`, `config`, `rev-parse`, `read-tree` → no-op or stub
+//!   - `rev-parse <ref>` → prints a deterministic fake commit SHA for the ref
+//!   - `fetch`, `reset`, `config`, `read-tree` → no-op or stub
 //!   - `sparse-checkout` → no-op (sparse config managed via files in real code)
 //!
 //! For regular clones, sets `FAKE_GIT_PKG_XMLS=pkg_a,pkg_b` to create
@@ -105,6 +106,11 @@ fn main() {
                 } else {
                     println!(".git");
                 }
+            } else if let Some(target) = rest.iter().rfind(|a| !a.starts_with('-')) {
+                // git rev-parse [--verify --quiet] <ref>^{commit} → a stable
+                // fake commit SHA derived from the ref name.
+                let name = target.trim_end_matches("^{commit}");
+                println!("{}", fake_sha(name));
             }
         }
         "config" | "read-tree" | "sparse-checkout" => {
@@ -119,6 +125,16 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     std::process::exit(exit_code);
+}
+
+/// A deterministic 40-hex "commit" for a ref name (FNV-1a, repeated).
+fn fake_sha(name: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}{hash:016x}{:08x}", hash as u32)
 }
 
 fn write_package_xml(dir: &Path, name: &str) {

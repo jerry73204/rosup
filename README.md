@@ -14,10 +14,11 @@ rosup build
 
 - **Package scaffolding** — `rosup new` generates a ready-to-build package with
   `package.xml`, `CMakeLists.txt` (or `setup.py`), and `rosup.toml`
-- **Automatic dependency resolution** — resolves deps from the ament environment,
-  rosdep (binary), and rosdistro source repos before every build
-- **Source dependency caching** — bare git clones in `~/.rosup/` are shared across
-  projects; each project gets an isolated worktree
+- **Automatic dependency resolution** — `rosup build` installs missing binary
+  deps (rosdep) and fetches missing source deps (rosdistro releases, `.repos`
+  files, git overrides); already-satisfied deps are skipped
+- **Source dependency caching** — clones and checkouts live in a shared user
+  cache (`~/.cache/rosup`); projects link to them instead of copying sources
 - **Workspace support** — manage single packages or multi-package Colcon workspaces
   with one manifest
 - **Ament overlay activation** — declare prefix paths in `rosup.toml` and rosup
@@ -276,11 +277,16 @@ For each dep in `package.xml`, checked in priority order:
 
 1. **Workspace member** — another package in the same workspace? Colcon builds it.
 2. **User override** — `[resolve.overrides]` in `rosup.toml` (patched fork, pin).
-3. **Ament environment** — already on `AMENT_PREFIX_PATH`? Done.
-4. **rosdep** — resolves to a system package and installs via apt/pip.
-5. **rosdistro source** — clones the upstream repo into `.rosup/src/`, backed by
-   a bare clone cache in `~/.rosup/src/`.
-6. **Unresolved** — error. Use `rosup ignore <dep>` to suppress.
+3. **Registered source** — `[[resolve.sources]]` (`.repos` file or git repo).
+4. **Ament environment** — already on `AMENT_PREFIX_PATH`? Done.
+5. **rosdep** — resolves to a system package and installs via apt/pip.
+6. **rosdistro source** — the released version from the bloom release repo
+   (or the development branch with `source-ref = "dev"`), checked out in the
+   shared cache and linked into `.rosup/src/`.
+7. **Unresolved** — error. Use `rosup ignore <dep>` to suppress.
+
+REP-140 version constraints in `package.xml` (`version_gte`, ...) are checked
+against the versions resolution provides.
 
 Source deps are built as a separate dep layer (`.rosup/build/`, `.rosup/install/`)
 before your workspace, so they are never mixed with your own build artifacts.
@@ -301,17 +307,20 @@ my_workspace/
 ├── install/      # colcon install prefix
 ├── log/
 └── .rosup/       # managed by rosup, git-ignored
-    ├── src/      # source dep worktrees
+    ├── src/      # links to source dep checkouts in the shared cache
+    ├── refs/     # URL + ref of each link
     ├── build/    # dep layer build artifacts
     └── install/  # dep layer install prefix
 ```
 
-Global cache shared across all projects:
+Shared cache (`$ROSUP_CACHE_DIR`, default `~/.cache/rosup`):
 
 ```
-~/.rosup/
-├── cache/        # rosdistro YAML cache
-└── src/          # bare git clones (object store)
+~/.cache/rosup/
+├── index/        # rosdistro index and distribution caches
+├── git/          # bare git clones, one per URL
+├── src/          # checkouts, <name>/<commit>/, shared by projects
+└── locks/
 ```
 
 ## Commands
@@ -323,9 +332,9 @@ Global cache shared across all projects:
 | `rosup clone <pkg>`    | Clone a package from the ROS index                       |
 | `rosup add <dep>`      | Add a dependency to `package.xml`                        |
 | `rosup remove <dep>`   | Remove a dependency from `package.xml`                   |
-| `rosup resolve`        | Resolve and install deps (may need sudo)                 |
-| `rosup build`          | Check deps and build (never installs)                    |
-| `rosup test`           | Check deps and run tests                                 |
+| `rosup resolve`        | Install/fetch missing deps without building              |
+| `rosup build`          | Install/fetch missing deps, then build                   |
+| `rosup test`           | Install/fetch missing deps, then run tests               |
 | `rosup search <query>` | Search the ROS package index                             |
 | `rosup sync`           | Sync workspace member list in `rosup.toml`               |
 | `rosup exclude`        | Exclude workspace packages from discovery                |

@@ -568,7 +568,7 @@ rosup clean [options]
 |-----------------|----------------------------------------------------------------|
 | `--all`         | Also remove `install/` (user workspace)                        |
 | `--deps`        | Remove `.rosup/build/` and `.rosup/install/` (dep layer artifacts) |
-| `--deps --src`  | Also remove `.rosup/src/` worktrees (bare clones kept in `~/.rosup/`) |
+| `--deps --src`  | Also remove the `.rosup/src/` links (checkouts stay in the shared cache) |
 | `-p, --packages` | Clean only the specified packages from `build/` and `install/` |
 
 Default (no flags): removes `build/` and `log/` only.

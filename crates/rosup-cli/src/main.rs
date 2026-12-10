@@ -259,7 +259,7 @@ enum Command {
         /// Remove .rosup/build/ and .rosup/install/ (dep layer artifacts)
         #[arg(long)]
         deps: bool,
-        /// Also remove .rosup/src/ worktrees (implies --deps)
+        /// Also remove the .rosup/src/ links to source deps (requires --deps)
         #[arg(long, requires = "deps")]
         src: bool,
         /// Clean only the specified packages

@@ -175,9 +175,14 @@ pub fn private_index_fixture() -> PathBuf {
         .join("../../crates/rosup-core/tests/fixtures/rosdistro/private-index/index.yaml")
 }
 
+/// The rosup cache root used by tests for a fake HOME.
+pub fn cache_dir(home: &Path) -> PathBuf {
+    home.join(".cache/rosup")
+}
+
 /// Populate a fake HOME's rosup cache with the sample humble YAML.
 pub fn install_humble_cache(home: &Path) {
-    let cache_dir = home.join(".rosup/cache");
+    let cache_dir = cache_dir(home).join("index");
     fs::create_dir_all(&cache_dir).unwrap();
     let content =
         fs::read_to_string(humble_cache_fixture()).expect("humble-cache-sample.yaml not found");

@@ -15,8 +15,9 @@ For example, the Humble cache is at:
 https://repo.ros2.org/rosdistro_cache/humble-cache.yaml.gz
 ```
 
-rosup decompresses this file and stores it at `~/.rosup/cache/{distro}-cache.yaml`.
-A companion timestamp file (`~/.rosup/cache/{distro}-cache.timestamp`) records
+rosup decompresses this file and stores it at
+`~/.cache/rosup/index/{distro}-cache.yaml` (`$ROSUP_CACHE_DIR/index/`).
+A companion timestamp file (`{distro}-cache.timestamp`) records
 when the cache was last fetched. The cache is considered stale after 24 hours
 and is re-fetched automatically. Use `rosup resolve --refresh` to force a
 re-download.

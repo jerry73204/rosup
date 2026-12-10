@@ -184,7 +184,7 @@ pub fn build_package_index<'a>(
 /// Uses `git ls-tree` to list all `package.xml` files, then `git show`
 /// to read each one and extract `<name>`. No worktree needed.
 fn scan_repo_packages(cache_dir: &Path, repo_name: &str, url: &str, version: &str) -> Vec<String> {
-    let bare_path = cache_dir.join(format!("{repo_name}.git"));
+    let bare_path = super::store::bare_clone_path(cache_dir, url, repo_name);
 
     // Ensure bare clone exists
     if !bare_path.exists() {
@@ -198,8 +198,16 @@ fn scan_repo_packages(cache_dir: &Path, repo_name: &str, url: &str, version: &st
         }
     } else {
         // Fetch latest
+        // Name the refspec: a bare clone has none, so a plain fetch would
+        // not update branches or tags.
         let _ = std::process::Command::new("git")
-            .args(["fetch", "--quiet", "origin"])
+            .args([
+                "fetch",
+                "--quiet",
+                "--tags",
+                "origin",
+                "+refs/heads/*:refs/heads/*",
+            ])
             .current_dir(&bare_path)
             .status();
     }

@@ -113,10 +113,18 @@ pub fn build_dep_layer(
     info!("building dep layer");
     let ament_prefix =
         ament_prefix_with_deps(project_store, &overlay::ament_prefix_path(overlay_env));
+    // `.rosup/src/` holds links into the shared cache; give colcon the link
+    // targets so discovery does not depend on following symlinks.
+    let mut base_paths: Vec<PathBuf> = std::fs::read_dir(src)?
+        .flatten()
+        .map(|e| std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    base_paths.sort();
     let mut cmd = Command::new("colcon");
     cmd.arg("build")
         .arg("--base-paths")
-        .arg(src)
+        .args(&base_paths)
         .arg("--build-base")
         .arg(&project_store.build)
         .arg("--install-base")

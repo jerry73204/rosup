@@ -135,23 +135,30 @@ skipped by the cache parser.
 - [x] Constraints between workspace members checked too.
 - [x] Fixtures `package_xml/constraint_*.xml`.
 
-### 2.8 Shared source cache
+### 2.8 Shared source cache — DONE
 
-**Files:** `resolver/store.rs`, `resolver/mod.rs`, `git/`
+**Files:** `resolver/store.rs`, `resolver/mod.rs` (`source_pull`),
+`resolver/repos_file.rs`, `builder.rs`; tests
+`rosup-tests/tests/shared_cache.rs`
 
-- [ ] Cache root: `ROSUP_CACHE_DIR` → `$XDG_CACHE_HOME/rosup` →
-  `~/.cache/rosup`.
-- [ ] `git/<url-hash>-<repo>.git` bare clones;
-  `src/<distro>/<pkg>/<ref-key>/` read-only detached worktrees; branches
-  resolved to a SHA before checkout.
-- [ ] Per-checkout lock file for concurrent rosup processes.
-- [ ] One-time migration from `~/.rosup/{src,cache}`.
-- [ ] Dep layer builds from cache checkouts (install stays in
-  `<project>/.rosup/install` until Phase 3.7).
-- [ ] `rosup clean` offers to delete legacy `<project>/.rosup/src`.
-- [ ] Manual check: an override of `common_interfaces` checks out only the
-  needed package directories (sparse path still used for overrides,
-  `[[resolve.sources]]`, and `source-ref = "dev"`).
+- [x] Cache root: `ROSUP_CACHE_DIR` → platform cache dir + `rosup`
+  (`$XDG_CACHE_HOME/rosup` or `~/.cache/rosup` on Linux).
+- [x] `git/<url-hash>-<name>.git` bare clones (forks with the same name no
+  longer collide); `src/<name>/<commit-sha>/` detached checkouts shared by
+  projects; every target (tag, branch, rev) resolved to a commit first.
+- [x] `<project>/.rosup/src/<name>` is a symlink to the shared checkout;
+  `.rosup/refs/<name>` records URL and ref; legacy in-project worktrees are
+  replaced by links on the next resolve.
+- [x] Lock file per bare clone (`std::fs::File::lock`; MSRV raised to 1.89).
+- [x] One-time migration of `~/.rosup/cache` → `index/` and
+  `~/.rosup/src/*.git` → `git/` (remote URL read from each clone).
+- [x] Dep layer builds from the link targets (`--base-paths` lists them).
+- [x] `.repos` package scan uses the same bare clones.
+- [x] Real-git check (local repos, no shims): two projects share one release
+  checkout; a second resolve does no git work; `source-ref = "dev"` gives a
+  sparse checkout with only the needed package and prunes the release link;
+  a violated constraint fails with the hint. (Sparse checkout applies to
+  development-branch rosdistro deps only; overrides are full checkouts.)
 
 ### 2.9 Lockfile
 

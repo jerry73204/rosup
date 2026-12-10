@@ -19,7 +19,7 @@ orders the open items across phases.
 Open items in suggested order. Items on the same line are independent.
 
 1. ~~**2.6** release tags and index location~~ · ~~**2.7** version constraints~~ (done)
-2. **2.8** shared source cache · **4.3** base distro and environment layers
+2. ~~**2.8** shared source cache~~ (done) · **4.3** base distro and environment layers
    · **4.4** `env` / `shell`
 3. **3.6** build profiles · **4.5** `run` / `launch` on the shared environment
 4. **3.3** PyO3 bridge · **3.4** subprocess plugins · **3.5** native engine

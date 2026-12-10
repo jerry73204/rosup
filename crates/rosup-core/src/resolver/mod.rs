@@ -272,7 +272,7 @@ impl Resolver {
                 let file_index = repos_file::build_package_index(
                     &repos,
                     &rosdistro_urls,
-                    Some(&self.global.src),
+                    Some(&self.global.git),
                 );
                 for (pkg_name, entry) in file_index {
                     combined_index
@@ -450,37 +450,29 @@ impl Resolver {
             } => packages
                 .iter()
                 .all(|pkg| rosdep::is_system_package_installed(installer, pkg).unwrap_or(false)),
-            ResolutionMethod::Release { url, tag, .. } => {
-                self.project.worktree(&dep.name).exists()
-                    && self.project.read_ref(&dep.name) == Some((url.clone(), tag.clone()))
-            }
-            ResolutionMethod::Source { repo, url, .. } => {
-                let worktree = self.project.worktree(repo);
-                if !worktree.exists() || !self.ref_url_matches(repo, url) {
+            ResolutionMethod::Source { repo, .. } => {
+                if !self.checkout_matches(dep) {
                     return false;
                 }
                 // Multi-package repo with sparse checkout: the package's
                 // directory must have been materialised.
+                let worktree = self.project.worktree(repo);
                 *repo == dep.name
                     || !sparse::is_sparse(&worktree)
                     || worktree.join(&dep.name).exists()
             }
-            ResolutionMethod::ReposSource { url, .. } => {
-                self.project.worktree(&dep.name).exists() && self.ref_url_matches(&dep.name, url)
-            }
-            ResolutionMethod::Override { url, rev, .. } => {
-                let worktree = self.project.worktree(&dep.name);
-                if !worktree.exists() || !self.ref_url_matches(&dep.name, url) {
-                    return false;
-                }
-                match rev {
-                    Some(rev) => {
-                        git_head(&worktree).is_some_and(|head| head.starts_with(rev.as_str()))
-                    }
-                    None => true,
-                }
-            }
+            _ => self.checkout_matches(dep),
         }
+    }
+
+    /// A source dep is checked out when `.rosup/src/<name>` links to a shared
+    /// checkout and was resolved from the same URL and ref.
+    fn checkout_matches(&self, dep: &ResolvedDep) -> bool {
+        let (Some(name), Some((url, target))) = (worktree_name(dep), source_target(&dep.method))
+        else {
+            return false;
+        };
+        self.project.is_linked(&name) && self.project.read_ref(&name) == Some((url, target))
     }
 
     /// The version `dep` provides on this machine: read from the checked-out
@@ -506,14 +498,6 @@ impl Resolver {
         crate::package_xml::parse_file(&xml).ok().map(|m| m.version)
     }
 
-    /// A worktree without a recorded ref (made by an older rosup) is
-    /// accepted; one recorded from a different URL is not.
-    fn ref_url_matches(&self, worktree_name: &str, url: &str) -> bool {
-        self.project
-            .read_ref(worktree_name)
-            .is_none_or(|(recorded, _)| recorded == url)
-    }
-
     /// Remove checkouts in `.rosup/src/` that `plan` no longer uses, e.g. a
     /// dependency removed from `package.xml`, or a development-branch
     /// checkout replaced by per-package release checkouts. Leaving them would
@@ -528,7 +512,7 @@ impl Resolver {
         let mut removed = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.path().is_dir() && !expected.contains(&name) {
+            if !expected.contains(&name) {
                 info!("removing unused dependency checkout .rosup/src/{name}");
                 self.project.remove_worktree(&name)?;
                 removed.push(name);
@@ -752,8 +736,9 @@ impl Resolver {
                     repo.bare_name.as_deref().unwrap_or(repo_name),
                     repo_name,
                     &repo.url,
-                    &repo.branch,
-                    repo.rev.as_deref(),
+                    repo.rev.as_deref().unwrap_or(&repo.branch),
+                    // Release tags and pinned revs never move.
+                    repo.bare_name.is_some() || repo.rev.is_some(),
                     &repo.sparse_paths,
                     opts.shallow,
                 )?;
@@ -831,6 +816,23 @@ fn find_package_xml(worktree: &Path, pkg: &str) -> Option<std::path::PathBuf> {
         .find(|xml| named(xml))
 }
 
+/// The URL and ref a source dep is checked out from (the ref as written in
+/// the config or index: tag, branch, or rev).
+fn source_target(method: &ResolutionMethod) -> Option<(String, String)> {
+    match method {
+        ResolutionMethod::Release { url, tag, .. } => Some((url.clone(), tag.clone())),
+        ResolutionMethod::Source { url, branch, .. } => Some((url.clone(), branch.clone())),
+        ResolutionMethod::ReposSource { url, version, .. } => Some((url.clone(), version.clone())),
+        ResolutionMethod::Override { url, branch, rev } => Some((
+            url.clone(),
+            rev.clone()
+                .or_else(|| branch.clone())
+                .unwrap_or_else(|| "HEAD".to_owned()),
+        )),
+        _ => None,
+    }
+}
+
 /// Name of the `.rosup/src/` worktree a source dep is checked out into.
 fn worktree_name(dep: &ResolvedDep) -> Option<String> {
     match &dep.method {
@@ -842,123 +844,91 @@ fn worktree_name(dep: &ResolvedDep) -> Option<String> {
     }
 }
 
-/// Clone or update a source repository using a two-level bare clone + worktree model.
+/// Fetch a source dependency into the shared cache and link it into the
+/// project.
 ///
-/// # Global level (`~/.rosup/src/<repo>.git`)
-/// A bare git clone serves as the shared object store. Git objects are
-/// downloaded once and reused across all projects that need the same repo.
+/// # Object store (`<cache>/git/<url-hash>-<label>.git`)
+/// A bare, partial (`--filter=blob:none`) clone per URL, shared by all
+/// projects. Immutable targets (release tags, pinned revs) that are already
+/// present are not fetched again; branches are fetched so they resolve to
+/// their current head.
 ///
-/// # Project level (`<project>/.rosup/src/<repo>/`)
-/// A git worktree checked out from the bare clone. Each project gets an
-/// isolated working directory at the pinned branch or rev. Two projects can
-/// use different branches of the same repo without conflicts.
+/// # Shared checkout (`<cache>/src/<name>/<commit-sha>/`)
+/// The target is resolved to a commit and checked out as a detached
+/// worktree keyed by that commit. A checkout never moves to another commit,
+/// so any number of projects can use it. Multi-package repos use sparse
+/// checkout; packages needed later are added to the same checkout.
 ///
-/// # Sparse checkout
-/// When `sparse_paths` is non-empty (multi-package repos), only the listed
-/// subdirectories are checked out. This significantly reduces disk usage for
-/// large repos like `common_interfaces`.
+/// # Project link (`<project>/.rosup/src/<name>`)
+/// A symlink to the shared checkout, plus the URL and ref in
+/// `.rosup/refs/<name>`.
 ///
-/// # Release checkouts
-/// For rosdistro releases the bare clone is the release repository
-/// (`~/.rosup/src/<repo>-release.git`) and each package gets its own
-/// worktree (`.rosup/src/<pkg>/`) at its release tag, so `bare_name` and
-/// `worktree_name` differ.
-///
-/// # Recorded refs
-/// The URL and ref of every worktree are recorded in `.rosup/refs/<name>`.
-/// A worktree recorded from a different URL is replaced.
+/// Work on one bare clone is serialised with a lock file, so concurrent rosup
+/// processes cannot corrupt it.
 ///
 /// # Shallow clone
 /// When `shallow` is true, the initial bare clone uses `--depth=1`. Faster
-/// for CI but cannot switch branches without re-fetching.
+/// for CI but it only holds the default branch.
 #[allow(clippy::too_many_arguments)]
 pub fn source_pull(
     global: &GlobalStore,
     project: &ProjectStore,
-    bare_name: &str,
-    worktree_name: &str,
+    label: &str,
+    name: &str,
     url: &str,
-    branch: &str,
-    rev: Option<&str>,
+    target: &str,
+    immutable: bool,
     sparse_paths: &[String],
     shallow: bool,
-) -> Result<(), ResolverError> {
-    let bare = global.bare_clone(bare_name);
-    let worktree = project.worktree(worktree_name);
-    let target = rev.unwrap_or(branch);
-    let use_sparse = !sparse_paths.is_empty();
-    // Release worktrees (`<pkg>` from `<repo>-release.git`) and pinned revs
-    // never move, so an existing object store that already has them needs no
-    // fetch.
-    let release = bare_name != worktree_name;
-    let immutable = release || rev.is_some();
+) -> Result<std::path::PathBuf, ResolverError> {
+    global.ensure()?;
+    let _lock = global.lock(url)?;
+    let bare = global.bare_clone(url, label);
 
-    // ── Step 1: ensure bare clone exists and has the target ─────────────────
-    if bare.exists() {
-        if !(immutable && git_has_commit(&bare, target)) {
-            info!("fetching {bare_name}");
-            // A bare clone has no fetch refspec: name it so branches and
-            // tags are actually updated.
-            git(
-                &bare,
-                &[
-                    "fetch",
-                    "--quiet",
-                    "--tags",
-                    "origin",
-                    "+refs/heads/*:refs/heads/*",
-                ],
-            )?;
-        }
-    } else {
-        info!("cloning {bare_name} from {url}");
+    // ── Step 1: object store has the target ─────────────────────────────────
+    if !bare.exists() {
+        info!("cloning {label} from {url}");
         if shallow {
             sparse::shallow_bare_clone(url, &bare)?;
         } else {
-            // Always use --filter=blob:none so git fetches blobs on demand.
-            // Saves bandwidth and disk on initial clone with no functional
-            // downside — objects are transparently fetched when checked out.
             sparse::partial_bare_clone(url, &bare)?;
         }
+    } else if !(immutable && git_has_commit(&bare, target)) {
+        info!("fetching {label}");
+        // A bare clone has no fetch refspec: name it so branches and tags
+        // are actually updated.
+        git(
+            &bare,
+            &[
+                "fetch",
+                "--quiet",
+                "--tags",
+                "origin",
+                "+refs/heads/*:refs/heads/*",
+            ],
+        )?;
     }
+    let sha = git_commit(&bare, target).ok_or_else(|| ResolverError::Git {
+        cmd: format!("git rev-parse {target}"),
+        detail: format!("`{target}` not found in {url}"),
+    })?;
 
-    // ── Step 2: ensure per-project worktree is at the right commit ──────────
-    // A worktree from a different URL (an override changed, or a
-    // development-branch checkout now replaced by a release checkout) cannot
-    // be reset to a ref of this repo: start over.
-    if worktree.exists() {
-        let stale = match project.read_ref(worktree_name) {
-            Some((recorded_url, _)) => recorded_url != url,
-            None => release,
-        };
-        if stale {
-            info!("replacing checkout .rosup/src/{worktree_name} (source changed)");
-            project.remove_worktree(worktree_name)?;
-        }
-    }
-
-    if worktree.exists() {
-        // Worktree already exists — reset to the target ref.
-        git(&worktree, &["reset", "--quiet", "--hard", target])?;
-
-        // If sparse checkout is active, add any new paths.
-        if use_sparse && sparse::is_sparse(&worktree) {
-            let path_refs: Vec<&str> = sparse_paths.iter().map(String::as_str).collect();
-            sparse::sparse_add_paths(&worktree, &path_refs)?;
+    // ── Step 2: shared checkout at that commit ──────────────────────────────
+    let checkout = global.checkout(name, &sha);
+    let path_refs: Vec<&str> = sparse_paths.iter().map(String::as_str).collect();
+    if checkout.exists() {
+        if !path_refs.is_empty() && sparse::is_sparse(&checkout) {
+            sparse::sparse_add_paths(&checkout, &path_refs)?;
         }
     } else {
-        // Forget worktrees whose directories were deleted, so the path can
-        // be registered again.
+        if let Some(parent) = checkout.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Forget worktrees whose directories were deleted, so paths can be
+        // registered again.
         git(&bare, &["worktree", "prune"])?;
-        if use_sparse {
-            // Sparse checkout: add worktree with --no-checkout, configure
-            // sparse, then materialise only the needed directories.
-            sparse::sparse_worktree_add(&bare, &worktree, target)?;
-            let path_refs: Vec<&str> = sparse_paths.iter().map(String::as_str).collect();
-            sparse::sparse_init_and_checkout(&worktree, &path_refs)?;
-        } else {
-            // Full checkout: add a new detached worktree from the bare clone.
-            let worktree_str = worktree.display().to_string();
+        if path_refs.is_empty() {
+            let checkout_str = checkout.display().to_string();
             git(
                 &bare,
                 &[
@@ -966,15 +936,36 @@ pub fn source_pull(
                     "add",
                     "--quiet",
                     "--detach",
-                    &worktree_str,
-                    target,
+                    &checkout_str,
+                    &sha,
                 ],
             )?;
+        } else {
+            sparse::sparse_worktree_add(&bare, &checkout, &sha)?;
+            sparse::sparse_init_and_checkout(&checkout, &path_refs)?;
         }
     }
 
-    project.write_ref(worktree_name, url, target)?;
-    Ok(())
+    // ── Step 3: project link ────────────────────────────────────────────────
+    project.link(name, &checkout)?;
+    project.write_ref(name, url, target)?;
+    Ok(checkout)
+}
+
+/// The commit `target` (tag, branch, or SHA) resolves to in `repo`.
+fn git_commit(repo: &Path, target: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{target}^{{commit}}"),
+        ])
+        .current_dir(repo)
+        .output()
+        .ok()?;
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !sha.is_empty()).then_some(sha)
 }
 
 /// Whether `target` (tag, branch, or SHA) resolves to a commit in `repo`.
@@ -1007,18 +998,6 @@ fn git(cwd: &Path, args: &[&str]) -> Result<(), ResolverError> {
         });
     }
     Ok(())
-}
-
-/// `git rev-parse HEAD` in `worktree`, or `None` if it fails.
-fn git_head(worktree: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(worktree)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// Group binary deps by installer, deduplicating system packages.
