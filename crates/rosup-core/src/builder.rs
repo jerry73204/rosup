@@ -234,6 +234,30 @@ pub struct BuildOptions<'a> {
     /// Workspace member packages to skip (from `[workspace] exclude`).
     /// Mapped to `colcon build --packages-skip`.
     pub exclude_packages: &'a [String],
+    /// `colcon build --merge-install`.
+    pub merge_install: bool,
+    /// `colcon build --continue-on-error`.
+    pub continue_on_error: bool,
+}
+
+/// Point `install/setup.*` at the profile's install tree (profile
+/// directories only).
+pub fn write_profile_forwarders(
+    project_root: &Path,
+    profile: &ResolvedProfile,
+) -> Result<(), BuildError> {
+    let (Some(name), true) = (&profile.name, profile.profile_dirs) else {
+        return Ok(());
+    };
+    if crate::profile::write_forwarders(project_root, name)? {
+        info!("install/setup.* now point to install/{name}/");
+    } else {
+        warn!(
+            "install/ holds a flat colcon install; its setup scripts were not \
+             replaced with forwarders to install/{name}/"
+        );
+    }
+    Ok(())
 }
 
 /// Build the user's workspace packages via colcon.
@@ -271,6 +295,12 @@ pub fn build_workspace(
             &profile.base,
             overlay_env,
         );
+        if opts.merge_install {
+            cmd.arg("--merge-install");
+        }
+        if opts.continue_on_error {
+            cmd.arg("--continue-on-error");
+        }
         if !opts.packages.is_empty() {
             if opts.include_deps {
                 cmd.arg("--packages-up-to");
@@ -293,21 +323,14 @@ pub fn build_workspace(
             &profile.packages[pkg],
             overlay_env,
         );
+        if opts.merge_install {
+            cmd.arg("--merge-install");
+        }
         cmd.arg("--packages-select").arg(pkg);
         run_colcon(&mut cmd)?;
     }
 
-    if let (Some(name), true) = (&profile.name, profile.profile_dirs) {
-        if crate::profile::write_forwarders(project_root, name)? {
-            info!("install/setup.* now point to install/{name}/");
-        } else {
-            warn!(
-                "install/ holds a flat colcon install; its setup scripts were not \
-                 replaced with forwarders to install/{name}/"
-            );
-        }
-    }
-    Ok(())
+    write_profile_forwarders(project_root, profile)
 }
 
 fn colcon_build_cmd(

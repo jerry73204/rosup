@@ -37,6 +37,16 @@ pub fn generate_install_scripts(
     install_dir: &Path,
     chained_prefixes: &[String],
 ) -> Result<(), PostInstallError> {
+    generate_install_scripts_with_layout(install_dir, chained_prefixes, false)
+}
+
+/// [`generate_install_scripts`] for an isolated (`merged = false`) or
+/// merged install.
+pub fn generate_install_scripts_with_layout(
+    install_dir: &Path,
+    chained_prefixes: &[String],
+    merged: bool,
+) -> Result<(), PostInstallError> {
     let install_path = install_dir.display().to_string();
 
     // Prefix chain scripts
@@ -56,7 +66,10 @@ pub fn generate_install_scripts(
     )?;
 
     // Markers
-    write_file(&install_dir.join(".colcon_install_layout"), "isolated\n")?;
+    write_file(
+        &install_dir.join(".colcon_install_layout"),
+        if merged { "merged\n" } else { "isolated\n" },
+    )?;
     write_file(&install_dir.join("COLCON_IGNORE"), "")?;
 
     Ok(())

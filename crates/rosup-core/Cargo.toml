@@ -25,7 +25,13 @@ tempfile.workspace = true
 reqwest.workspace = true
 flate2.workspace = true
 serde_yaml.workspace = true
+serde_json.workspace = true
 sha2 = "0.11.0"
+
+[features]
+# Build colcon build plugins (e.g. colcon-cargo-ros2) through an embedded
+# Python interpreter. Needs libpython at build and run time.
+pyo3 = []
 
 [dev-dependencies]
 insta.workspace = true

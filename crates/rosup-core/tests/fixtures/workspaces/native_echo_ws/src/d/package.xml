@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>d</name>
+  <version>0.1.0</version>
+  <description>Native engine test package d</description>
+  <maintainer email="dev@example.com">dev</maintainer>
+  <license>MIT</license>
+  <export>
+    <build_type>echo</build_type>
+  </export>
+</package>

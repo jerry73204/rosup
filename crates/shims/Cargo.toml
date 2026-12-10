@@ -28,5 +28,9 @@ path = "src/bin/fake-sudo.rs"
 name = "dpkg-query"
 path = "src/bin/fake-dpkg-query.rs"
 
+[[bin]]
+name = "rosup-task-echo"
+path = "src/bin/rosup-task-echo.rs"
+
 [dependencies]
 serde_json.workspace = true

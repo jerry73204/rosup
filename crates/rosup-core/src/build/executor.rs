@@ -208,8 +208,9 @@ impl Executor {
                     }
                 }
 
-                // If no active jobs and nothing ready, we're done
-                if active_jobs == 0 && graph.ready().is_empty() {
+                // Done when nothing runs and nothing more will be spawned:
+                // either nothing is ready, or a failure stopped spawning.
+                if active_jobs == 0 && (stop_spawning || graph.ready().is_empty()) {
                     break;
                 }
 

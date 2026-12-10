@@ -109,11 +109,33 @@ impl Project {
 
     /// Discover member packages for a workspace project.
     pub fn members(&self) -> Result<Vec<PackageManifest>, ProjectError> {
+        Ok(self.member_dirs()?.into_iter().map(|(_, m)| m).collect())
+    }
+
+    /// Workspace members with their absolute source directories.
+    pub fn member_dirs(&self) -> Result<Vec<(PathBuf, PackageManifest)>, ProjectError> {
         let ws = match &self.config.workspace {
             Some(ws) => ws,
             None => return Ok(Vec::new()),
         };
         discover_members(&self.root, ws)
+    }
+
+    /// The project's own packages with their source directories: workspace
+    /// members, or the single package at the root.
+    pub fn package_dirs(&self) -> Result<Vec<(PathBuf, PackageManifest)>, ProjectError> {
+        if self.config.workspace.is_some() {
+            return self.member_dirs();
+        }
+        let pkg_xml = self.root.join("package.xml");
+        if pkg_xml.exists() {
+            Ok(vec![(
+                self.root.clone(),
+                package_xml::parse_file(&pkg_xml)?,
+            )])
+        } else {
+            Ok(vec![])
+        }
     }
 
     /// Collect all unique external dependency names.
@@ -333,7 +355,7 @@ fn device_id(_path: &Path) -> Option<u64> {
 fn discover_members(
     root: &Path,
     ws: &WorkspaceConfig,
-) -> Result<Vec<PackageManifest>, ProjectError> {
+) -> Result<Vec<(PathBuf, PackageManifest)>, ProjectError> {
     let rel_paths: Vec<String> = match &ws.members {
         // Auto-discovery: delegate to Colcon rules.
         None => init::colcon_scan(root, &ws.exclude)?,
@@ -372,9 +394,10 @@ fn discover_members(
     rel_paths
         .iter()
         .map(|rel| {
-            let pkg_xml = root.join(rel).join("package.xml");
+            let dir = root.join(rel);
             tracing::debug!("discovered member: {rel}");
-            Ok(package_xml::parse_file(&pkg_xml)?)
+            let manifest = package_xml::parse_file(&dir.join("package.xml"))?;
+            Ok((dir, manifest))
         })
         .collect()
 }

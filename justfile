@@ -67,3 +67,8 @@ install:
 setup:
     rustup toolchain install nightly
     cargo install cargo-nextest
+
+# Compare `rosup build --native` with colcon on a workspace (needs /opt/ros/<distro>)
+compare-native *args:
+    cargo build -p rosup
+    ./scripts/compare-native.sh {{args}}

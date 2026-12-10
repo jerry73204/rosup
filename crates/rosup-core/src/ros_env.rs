@@ -321,6 +321,15 @@ pub fn apply_colcon_prefix(
     Ok(())
 }
 
+/// Apply one installed package: `<pkg_prefix>/share/<pkg>/package.dsv`
+/// (a colcon isolated prefix, or a merged prefix holding the package).
+pub fn apply_package(env: &mut Env, pkg_prefix: &Path, pkg: &str, hooks: &mut Vec<PathBuf>) {
+    let dsv = pkg_prefix.join("share").join(pkg).join("package.dsv");
+    if dsv.is_file() {
+        process_dsv(&dsv, pkg_prefix, env, &mut DsvState::default(), hooks);
+    }
+}
+
 fn read_colcon_deps(path: &Path) -> BTreeSet<String> {
     std::fs::read_to_string(path)
         .map(|c| split_nonempty(c.trim(), ':'))

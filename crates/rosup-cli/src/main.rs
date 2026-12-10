@@ -135,6 +135,8 @@ enum Command {
         install: ResolveArgs,
         #[command(flatten)]
         profile: ProfileArgs,
+        #[command(flatten)]
+        engine: EngineArgs,
     },
     /// Run tests
     Test {
@@ -151,6 +153,8 @@ enum Command {
         install: ResolveArgs,
         #[command(flatten)]
         profile: ProfileArgs,
+        #[command(flatten)]
+        engine: EngineArgs,
     },
     /// Add a dependency to package.xml
     Add {
@@ -308,6 +312,45 @@ enum Command {
         #[arg(short, long, num_args = 1..)]
         packages: Vec<String>,
     },
+}
+
+/// Which build engine runs `build` / `test`, and its options.
+#[derive(clap::Args, Debug, Clone, Default)]
+struct EngineArgs {
+    /// Use rosup's native build engine instead of colcon
+    #[arg(long, conflicts_with = "colcon")]
+    native: bool,
+    /// Use colcon (the default unless `[build] engine = "native"`)
+    #[arg(long)]
+    colcon: bool,
+    /// Keep going with packages that do not depend on a failed one
+    #[arg(long)]
+    continue_on_error: bool,
+    /// Install all packages into one prefix instead of install/<pkg>
+    #[arg(long)]
+    merge_install: bool,
+}
+
+impl EngineArgs {
+    fn engine(&self, project: &Project) -> rosup_core::config::BuildEngine {
+        use rosup_core::config::BuildEngine;
+        if self.native {
+            BuildEngine::Native
+        } else if self.colcon {
+            BuildEngine::Colcon
+        } else {
+            project.config.build.engine.unwrap_or_default()
+        }
+    }
+
+    fn on_error(&self) -> rosup_core::build::executor::OnError {
+        use rosup_core::build::executor::OnError;
+        if self.continue_on_error {
+            OnError::SkipDownstream
+        } else {
+            OnError::Stop
+        }
+    }
 }
 
 /// Build profile selection (`[profile.<name>]`, see `profile.rs`).
@@ -538,6 +581,7 @@ fn main() -> Result<()> {
             rebuild_deps,
             install,
             profile,
+            engine,
         } => cmd_build(
             packages,
             deps,
@@ -550,6 +594,7 @@ fn main() -> Result<()> {
             no_resolve,
             rebuild_deps,
             install,
+            engine,
         ),
         Command::Test {
             packages,
@@ -557,7 +602,15 @@ fn main() -> Result<()> {
             no_resolve,
             install,
             profile,
-        } => cmd_test(packages, retest_until_pass, no_resolve, install, profile),
+            engine,
+        } => cmd_test(
+            packages,
+            retest_until_pass,
+            no_resolve,
+            install,
+            profile,
+            engine,
+        ),
         Command::Clean {
             all,
             deps,
@@ -1732,6 +1785,7 @@ fn cmd_build(
     no_resolve: bool,
     rebuild_deps: bool,
     install: ResolveArgs,
+    engine: EngineArgs,
 ) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
@@ -1785,16 +1839,69 @@ fn cmd_build(
     let exclude_packages = project
         .excluded_package_names()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    if engine.engine(&project) == rosup_core::config::BuildEngine::Native {
+        // The dep layer may have just been built: rebuild the environment
+        // so it includes `.rosup/install`.
+        let env = activate_env(EnvLayers::Deps)?;
+        let opts = native_options(
+            &project,
+            &build_profile,
+            env,
+            &engine,
+            selection_filter(&packages, include_deps),
+        )?;
+        rosup_core::build::engine::build(&opts).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        builder::write_profile_forwarders(&project.root, &build_profile)
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        return Ok(());
+    }
+
     let opts = BuildOptions {
         packages: &packages,
         include_deps,
         profile: &build_profile,
         exclude_packages: &exclude_packages,
+        merge_install: engine.merge_install,
+        continue_on_error: engine.continue_on_error,
     };
     builder::build_workspace(&project.root, &project_store, &opts, &overlay_env)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     Ok(())
+}
+
+/// `-p` / `--deps` as a native-engine selection.
+fn selection_filter(
+    packages: &[String],
+    include_deps: bool,
+) -> rosup_core::build::selection::SelectionFilter {
+    let mut filter = rosup_core::build::selection::SelectionFilter::default();
+    if include_deps {
+        filter.up_to = packages.to_vec();
+    } else {
+        filter.select = packages.to_vec();
+    }
+    filter
+}
+
+fn native_options<'a>(
+    project: &'a Project,
+    profile: &'a profile::ResolvedProfile,
+    env: HashMap<String, String>,
+    engine: &EngineArgs,
+    selection: rosup_core::build::selection::SelectionFilter,
+) -> Result<rosup_core::build::engine::EngineOptions<'a>> {
+    Ok(rosup_core::build::engine::EngineOptions {
+        project_root: &project.root,
+        packages: project
+            .package_dirs()
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?,
+        selection,
+        profile,
+        env,
+        merge_install: engine.merge_install,
+        on_error: engine.on_error(),
+    })
 }
 
 // ── test ──────────────────────────────────────────────────────────────────────
@@ -1805,6 +1912,7 @@ fn cmd_test(
     no_resolve: bool,
     install: ResolveArgs,
     profile_args: ProfileArgs,
+    engine: EngineArgs,
 ) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
@@ -1831,6 +1939,18 @@ fn cmd_test(
     let exclude_packages = project
         .excluded_package_names()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    if engine.engine(&project) == rosup_core::config::BuildEngine::Native {
+        let opts = native_options(
+            &project,
+            &build_profile,
+            overlay_env,
+            &engine,
+            selection_filter(&packages, false),
+        )?;
+        rosup_core::build::engine::test(&opts).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        return Ok(());
+    }
+
     let opts = TestOptions {
         packages: &packages,
         profile: &build_profile,

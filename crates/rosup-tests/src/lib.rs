@@ -49,6 +49,45 @@ pub fn assert_args_contain(inv: &ShimInvocation, expected: &[&str]) {
     }
 }
 
+/// Copy a directory tree.
+pub fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let to = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), &to).unwrap();
+        }
+    }
+}
+
+/// Recorded runs of the `rosup-task-echo` build plugin: (verb, request).
+pub fn echo_task_runs(log_dir: &Path) -> Vec<(String, serde_json::Value)> {
+    let mut entries: Vec<_> = std::fs::read_dir(log_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("rosup-task-echo-")
+        })
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    entries
+        .iter()
+        .map(|e| {
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+            (
+                v["args"][0].as_str().unwrap_or("").to_owned(),
+                v["request"].clone(),
+            )
+        })
+        .collect()
+}
+
 // ── Fake distros ──
 
 /// Distros that get a fake base prefix in every [`TestEnv`].

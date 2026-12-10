@@ -91,27 +91,50 @@ Design: `docs/design/native-builder.md` (engine architecture),
   error clearly.
 - [ ] `ros.ament_cargo` (colcon-cargo-ros2) builds through the bridge.
 
-### 3.4 Subprocess plugin protocol
+### 3.4 Subprocess plugin protocol — DONE
 
-**File:** new `build/task/subprocess.rs`
+**File:** `build/task/subprocess.rs`; design `docs/design/task-plugins.md`
 
-- [ ] JSON `BuildRequest` on stdin, exit code as result.
-- [ ] Discover `rosup-task-<build_type>` on `$PATH`.
-- [ ] Document the protocol in `docs/design/`; `rosup-task-echo` test
-  plugin end-to-end.
+- [x] JSON `TaskRequest` on stdin (protocol 1), verb as argument, exit code
+  as result; rosup writes the colcon layer after a successful build.
+- [x] Discover `rosup-task-<build_type>` on `PATH`.
+- [x] Protocol documented; `rosup-task-echo` test plugin (shims) used by the
+  native engine integration tests.
 
-### 3.5 Wire the native engine into `rosup build`
+### 3.5 Wire the native engine into `rosup build` — DONE
 
-**File:** `main.rs`, `builder.rs`
+**Files:** new `build/engine.rs`; `executor.rs`, `fingerprint.rs`,
+`post_install.rs`, `install_scripts.rs`, `task/ament_python.rs`,
+`project.rs` (`package_dirs`), `main.rs`; tests
+`rosup-tests/tests/native_build.rs`, fixtures `workspaces/native_echo_ws`,
+`workspaces/native_ros_ws`; `scripts/compare-native.sh`
+(`just compare-native`)
 
-- [ ] `--native` / `--colcon` (default `--colcon` until 3.5 acceptance and
-  Phase 7.3 compatibility tests pass, then `--native`).
-- [ ] `--native`: discovery → topo → selection → fingerprint → executor →
-  tasks (built-in → subprocess → PyO3 → error).
-- [ ] `--continue-on-error`, `--merge-install`.
-- [ ] Acceptance: identical install trees to `--colcon` on Autoware; faster
-  (`hyperfine`); second build skips every package; all integration tests
-  pass with both modes.
+- [x] `--native` / `--colcon` on `build` and `test`, `[build] engine`;
+  default stays colcon.
+- [x] Native: packages → topo → selection (`-p`, `--deps`) → fingerprint →
+  executor → task (built-in → subprocess → PyO3 → error) → colcon layer →
+  `setup.*`; profiles and profile directories honoured.
+- [x] `--continue-on-error` (skip dependents), `--merge-install` (also
+  passed to colcon).
+- [x] Fixed on the way: the executor hung after a failure when an
+  independent package was still ready; fingerprints only covered a few
+  fixed directories (now the whole source tree minus outputs, hidden and
+  nested packages); `post_install` wrote through symlinked `package.dsv`,
+  dropped ament's `local_setup.*` from it, and wrote hooks colcon does not
+  (`ros_package_path`, unconditional `pkg_config_path`, `.catkin`, ament
+  index entries); `ament_python` used `pip install` (`local/lib/.../
+  dist-packages`, `local/bin`) instead of colcon's `setup.py install`
+  layout (`lib/python3.X/site-packages`, scripts per `setup.cfg`).
+- [x] Acceptance on `native_ros_ws` (ament_cmake library + dependent
+  executable + ament_python) against colcon 0.x on Humble: identical file
+  lists except PowerShell `.ps1` files (not generated) and, with
+  `symlink-install`, Python packages (native always does a full install);
+  `ros2 run` works for both; first build 2.9 s vs 3.6 s, no-op rebuild
+  0.08 s vs 2.4 s. Integration tests pass with both engines (native via
+  the echo plugin).
+- [ ] Not done: the Autoware-scale comparison and making `--native` the
+  default; `.ps1` scripts; Python symlink installs.
 
 ### 3.6 Build profiles — DONE
 

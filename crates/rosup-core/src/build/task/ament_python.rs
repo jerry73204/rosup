@@ -1,141 +1,215 @@
-//! Build task for `ament_python` packages.
+//! Build task for `ament_python` packages, following colcon-ros:
 //!
-//! Steps:
-//! 1. Install Python package via `pip install` into the install prefix.
-//!    Uses `--editable` when `symlink_install` is true.
-//! 2. Ament layer (pip doesn't generate these unlike cmake --install):
-//!    - Copy `package.xml` to `share/<name>/package.xml`
-//!    - Create ament index marker
-//!    - Generate environment scripts (PYTHONPATH, PATH, etc.)
-//! 3. Colcon layer via `post_install`: hook/ dir + colcon-core/packages/
+//! 1. `python3 setup.py egg_info --egg-base <build> build --build-base
+//!    <build>/build install --record <build>/install.log
+//!    --single-version-externally-managed`, run in the source directory with
+//!    a `sitecustomize.py` that points `sys.prefix` at the install prefix
+//!    (colcon's `prefix_override`). The package lands in
+//!    `lib/python3.X/site-packages`, scripts where `setup.cfg` puts them
+//!    (`lib/<pkg>` for `ros2 run`).
+//! 2. The ament index marker and `share/<pkg>/package.xml`, if `setup.py`
+//!    does not install them.
+//! 3. The colcon layer (`post_install`) with an extra `ament_prefix_path`
+//!    hook.
+//!
+//! Symlink installs (`setup.py develop` plus colcon's `symlink_data`
+//! command) are not replicated: the package is always fully installed, as
+//! colcon does when setuptools lacks `develop --editable`. The engine's
+//! fingerprint rebuilds it when a source file changes.
+
+use std::path::Path;
 
 use tracing::info;
 
 use super::{BuildContext, BuildTask, TaskError, run_command};
-use crate::build::{ament_index, environment, post_install};
+use crate::build::{ament_index, post_install};
 
 pub struct AmentPythonBuildTask;
 
 impl BuildTask for AmentPythonBuildTask {
     fn build(&self, ctx: &BuildContext) -> Result<(), TaskError> {
-        std::fs::create_dir_all(&ctx.install_base).map_err(|e| TaskError::Io {
-            cmd: "mkdir install_base".into(),
-            source: e,
-        })?;
+        for dir in [&ctx.build_base, &ctx.install_base] {
+            std::fs::create_dir_all(dir).map_err(|source| TaskError::Io {
+                cmd: format!("mkdir {}", dir.display()),
+                source,
+            })?;
+        }
 
-        // Phase 1: install Python package
-        info!("{}: pip install", ctx.pkg_name);
-        self.pip_install(ctx)?;
+        info!("{}: setup.py install", ctx.pkg_name);
+        let env = self.setup_py_env(ctx)?;
+        self.setup_py_install(ctx, &env)?;
 
-        // Phase 2: ament layer (pip doesn't generate these, unlike cmake --install)
         self.install_package_xml(ctx)?;
-        self.ensure_ament_index(ctx)?;
-        self.generate_environment_scripts(ctx)?;
+        ament_index::write_package_marker(&ctx.install_base, &ctx.pkg_name)
+            .map_err(|e| TaskError::Other(e.to_string()))?;
 
-        // Phase 3: colcon layer (hook/ dir + colcon-core/packages/)
-        let ament_prefix = ctx.env.get("AMENT_PREFIX_PATH").map(String::as_str);
         post_install::post_install(
             &ctx.install_base,
             &ctx.pkg_name,
             &ctx.runtime_deps,
-            ament_prefix,
+            &[post_install::ExtraHook {
+                name: "ament_prefix_path".into(),
+                variable: "AMENT_PREFIX_PATH".into(),
+                suffix: String::new(),
+            }],
         )
-        .map_err(|e| TaskError::Other(e.to_string()))?;
-
-        Ok(())
+        .map_err(|e| TaskError::Other(e.to_string()))
     }
 
     fn test(&self, ctx: &BuildContext) -> Result<(), TaskError> {
-        // ament_python packages use pytest
-        let install_str = ctx.install_base.display().to_string();
+        // ament_python packages use pytest, run from the source directory
+        // against the installed package.
         run_command(
             "python3",
             &["-m", "pytest", "--tb=short"],
             &ctx.source_path,
-            &{
-                let mut env = ctx.env.clone();
-                // Add the install's Python path so the package can be imported
-                let pyver = ctx.python_version.as_deref().unwrap_or("3.10");
-                let pythonpath = format!("{}/local/lib/python{pyver}/dist-packages", install_str);
-                env.entry("PYTHONPATH".into())
-                    .and_modify(|v| *v = format!("{pythonpath}:{v}"))
-                    .or_insert(pythonpath);
-                env
-            },
+            &ctx.env,
         )
     }
 }
 
 impl AmentPythonBuildTask {
-    fn pip_install(&self, ctx: &BuildContext) -> Result<(), TaskError> {
-        let install_str = ctx.install_base.display().to_string();
+    fn python_version(ctx: &BuildContext) -> &str {
+        ctx.python_version.as_deref().unwrap_or("3")
+    }
 
-        let mut args = vec![
-            "-m",
-            "pip",
-            "install",
-            "--no-deps",
-            "--prefix",
-            &install_str,
+    /// `PYTHONPATH` with the prefix override and the install's
+    /// site-packages first.
+    fn setup_py_env(
+        &self,
+        ctx: &BuildContext,
+    ) -> Result<std::collections::HashMap<String, String>, TaskError> {
+        let override_dir = ctx.build_base.join("prefix_override");
+        std::fs::create_dir_all(&override_dir).map_err(|source| TaskError::Io {
+            cmd: "mkdir prefix_override".into(),
+            source,
+        })?;
+        let current_prefix = python_sys_prefix(&ctx.env).unwrap_or_else(|| "/usr".to_owned());
+        std::fs::write(
+            override_dir.join("sitecustomize.py"),
+            format!(
+                "import sys\nif sys.prefix == {cur:?}:\n    sys.real_prefix = sys.prefix\n    \
+                 sys.prefix = sys.exec_prefix = {site:?}\n",
+                cur = current_prefix,
+                site = ctx.install_base.display().to_string(),
+            ),
+        )
+        .map_err(|source| TaskError::Io {
+            cmd: "write sitecustomize.py".into(),
+            source,
+        })?;
+        let site = ctx.install_base.join(format!(
+            "lib/python{}/site-packages",
+            Self::python_version(ctx)
+        ));
+        std::fs::create_dir_all(&site).map_err(|source| TaskError::Io {
+            cmd: format!("mkdir {}", site.display()),
+            source,
+        })?;
+        let mut env = ctx.env.clone();
+        let old = env.get("PYTHONPATH").cloned().unwrap_or_default();
+        env.insert(
+            "PYTHONPATH".into(),
+            format!("{}:{}:{old}", override_dir.display(), site.display()),
+        );
+        Ok(env)
+    }
+
+    fn setup_py_install(
+        &self,
+        ctx: &BuildContext,
+        env: &std::collections::HashMap<String, String>,
+    ) -> Result<(), TaskError> {
+        let egg_base = relative(&ctx.build_base, &ctx.source_path);
+        let build_dir = ctx.build_base.join("build").display().to_string();
+        let record = ctx.build_base.join("install.log").display().to_string();
+        let mut args: Vec<String> = vec![
+            "setup.py".into(),
+            "egg_info".into(),
+            "--egg-base".into(),
+            egg_base,
+            "build".into(),
+            "--build-base".into(),
+            build_dir,
+            "install".into(),
+            "--record".into(),
+            record,
         ];
-
-        if ctx.symlink_install {
-            // --editable makes pip create .egg-link files instead of copying
-            args.push("--editable");
+        if let Some(scripts) = install_scripts(&ctx.source_path) {
+            args.push("--install-scripts".into());
+            args.push(scripts);
         }
-
-        args.push(".");
-
-        run_command("python3", &args, &ctx.source_path, &ctx.env)
+        args.push("--single-version-externally-managed".into());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_command("python3", &refs, &ctx.source_path, env)
     }
 
     fn install_package_xml(&self, ctx: &BuildContext) -> Result<(), TaskError> {
         let src = ctx.source_path.join("package.xml");
-        if !src.exists() {
+        let dst_dir = ctx.install_base.join("share").join(&ctx.pkg_name);
+        let dst = dst_dir.join("package.xml");
+        if !src.exists() || dst.exists() {
             return Ok(());
         }
-        let dst_dir = ctx.install_base.join("share").join(&ctx.pkg_name);
-        std::fs::create_dir_all(&dst_dir).map_err(|e| TaskError::Io {
+        std::fs::create_dir_all(&dst_dir).map_err(|source| TaskError::Io {
             cmd: "mkdir share/<name>".into(),
-            source: e,
+            source,
         })?;
-        if ctx.symlink_install {
-            // Symlink instead of copy
-            let dst = dst_dir.join("package.xml");
-            if dst.exists() {
-                std::fs::remove_file(&dst).ok();
-            }
-            std::os::unix::fs::symlink(&src, &dst).map_err(|e| TaskError::Io {
-                cmd: format!("symlink package.xml to {}", dst.display()),
-                source: e,
-            })?;
-        } else {
-            std::fs::copy(&src, dst_dir.join("package.xml")).map_err(|e| TaskError::Io {
-                cmd: format!("copy package.xml to {}", dst_dir.display()),
-                source: e,
-            })?;
-        }
+        std::fs::copy(&src, &dst).map_err(|source| TaskError::Io {
+            cmd: format!("copy package.xml to {}", dst.display()),
+            source,
+        })?;
         Ok(())
     }
+}
 
-    fn ensure_ament_index(&self, ctx: &BuildContext) -> Result<(), TaskError> {
-        // The package's setup.py data_files may already install the marker.
-        // Write it unconditionally — it's idempotent.
-        ament_index::write_package_marker(&ctx.install_base, &ctx.pkg_name)
-            .map_err(|e| TaskError::Other(e.to_string()))
+/// `sys.prefix` of `python3` in `env`.
+fn python_sys_prefix(env: &std::collections::HashMap<String, String>) -> Option<String> {
+    let out = std::process::Command::new("python3")
+        .args(["-c", "import sys; print(sys.prefix)"])
+        .env_clear()
+        .envs(env)
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!s.is_empty()).then_some(s)
+}
+
+/// `[install] install-scripts` / `install_scripts` from `setup.cfg`.
+fn install_scripts(source: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(source.join("setup.cfg")).ok()?;
+    let mut in_install = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_install = line == "[install]";
+            continue;
+        }
+        if !in_install {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && matches!(key.trim(), "install-scripts" | "install_scripts")
+        {
+            return Some(value.trim().to_owned());
+        }
     }
+    None
+}
 
-    fn generate_environment_scripts(&self, ctx: &BuildContext) -> Result<(), TaskError> {
-        // ament_python packages need the PYTHONPATH hook in addition to standard hooks
-        let python_version = ctx.python_version.as_deref().unwrap_or("3.10");
-
-        environment::generate_environment_scripts(
-            &ctx.install_base,
-            &ctx.pkg_name,
-            Some(python_version),
-        )
-        .map_err(|e| TaskError::Other(e.to_string()))
+/// `path` relative to `base` (both absolute), like `os.path.relpath`.
+fn relative(path: &Path, base: &Path) -> String {
+    let p: Vec<_> = path.components().collect();
+    let b: Vec<_> = base.components().collect();
+    let common = p.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut out = std::path::PathBuf::new();
+    for _ in common..b.len() {
+        out.push("..");
     }
+    for c in &p[common..] {
+        out.push(c);
+    }
+    out.display().to_string()
 }
 
 #[cfg(test)]
@@ -206,7 +280,30 @@ mod tests {
     /// Integration test: build a minimal ament_python package.
     /// Requires pip/python3 to be installed.
     #[test]
-    #[ignore]
+    fn relative_paths() {
+        assert_eq!(
+            relative(Path::new("/w/build/p"), Path::new("/w/src/p")),
+            "../../build/p"
+        );
+        assert_eq!(
+            relative(Path::new("/w/src/p/b"), Path::new("/w/src/p")),
+            "b"
+        );
+    }
+
+    #[test]
+    fn reads_install_scripts_from_setup_cfg() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(
+            tmp.path().join("setup.cfg"),
+            "[develop]\nscript_dir=$base/lib/x\n[install]\ninstall_scripts=$base/lib/x\n",
+        )
+        .unwrap();
+        assert_eq!(install_scripts(tmp.path()).as_deref(), Some("$base/lib/x"));
+    }
+
+    #[test]
+    #[ignore = "requires python3 with setuptools; run with `just test-ros`"]
     fn build_minimal_ament_python_package() {
         let tmp = TempDir::new().unwrap();
         let source = tmp.path().join("src");
@@ -231,20 +328,16 @@ mod tests {
             "package.xml installed"
         );
         assert!(
-            install.join("share/test_py_pkg/local_setup.bash").exists(),
-            "local_setup.bash"
-        );
-        // PYTHONPATH hook should exist
-        assert!(
             install
-                .join("share/test_py_pkg/environment/pythonpath.dsv")
+                .join("lib/python3.10/site-packages/test_py_pkg/__init__.py")
                 .exists(),
-            "pythonpath.dsv"
+            "colcon layout"
         );
         let dsv =
-            std::fs::read_to_string(install.join("share/test_py_pkg/environment/pythonpath.dsv"))
-                .unwrap();
-        assert!(dsv.contains("PYTHONPATH"));
-        assert!(dsv.contains("python3.10"));
+            std::fs::read_to_string(install.join("share/test_py_pkg/hook/pythonpath.dsv")).unwrap();
+        assert_eq!(
+            dsv,
+            "prepend-non-duplicate;PYTHONPATH;lib/python3.10/site-packages"
+        );
     }
 }

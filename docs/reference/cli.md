@@ -198,6 +198,10 @@ rosup build [options]
 | `--debug`         | Same as `--profile dev`                              |
 | `-j, --jobs <N>`  | Packages built concurrently (overrides `parallel-jobs`) |
 | `--compile-jobs <N>` | Compiler jobs within one package (overrides `compile-jobs`) |
+| `--native`        | Build with rosup's own engine instead of colcon (`docs/design/task-plugins.md` for non-built-in build types) |
+| `--colcon`        | Build with colcon (default unless `[build] engine = "native"`) |
+| `--continue-on-error` | Keep building packages that do not depend on a failed one |
+| `--merge-install` | Install every package into `install/` instead of `install/<pkg>` |
 | `--no-resolve`    | Skip dependency resolution (no install, no fetch); already-fetched source deps are still built |
 | `--rebuild-deps`  | Force rebuild of the dep layer from source           |
 | `-y, --yes`       | Install system packages without prompting            |
@@ -252,6 +256,7 @@ rosup test [options]
 | `-p, --packages`      | Test only the specified packages           |
 | `--retest-until-pass` | Retry failed tests up to N times           |
 | `--profile`, `--release`, `--debug` | Which profile's build and install trees to test |
+| `--native`, `--colcon`, `--merge-install` | As for `rosup build` |
 | `--no-resolve`        | Skip dependency resolution                 |
 | `-y, --yes`           | Install system packages without prompting  |
 | `--no-install`        | Never run a system installer               |

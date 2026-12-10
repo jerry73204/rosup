@@ -6,11 +6,17 @@
 
 pub mod ament_cmake;
 pub mod ament_python;
+pub mod subprocess;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use thiserror::Error;
+
+#[cfg(feature = "pyo3")]
+const PLUGIN_HINT: &str = ", and no colcon plugin for it";
+#[cfg(not(feature = "pyo3"))]
+const PLUGIN_HINT: &str = " (colcon plugins need rosup built with the `pyo3` feature)";
 
 #[derive(Debug, Error)]
 pub enum TaskError {
@@ -24,6 +30,10 @@ pub enum TaskError {
     },
     #[error("{0}")]
     Other(String),
+    #[error(
+        "no build task for build type `{0}`: not built in, no `rosup-task-{0}` on PATH{PLUGIN_HINT}"
+    )]
+    Unsupported(String),
 }
 
 /// Context passed to a build task.
@@ -52,6 +62,28 @@ pub struct BuildContext {
     pub python_version: Option<String>,
     /// Runtime dependency names (for colcon-core/packages file).
     pub runtime_deps: Vec<String>,
+}
+
+/// The task for a build type: built-in (`ament_cmake`, `cmake`,
+/// `ament_python`), else a `rosup-task-<type>` executable on `path_var`,
+/// else (with the `pyo3` feature) the colcon plugin of that type.
+pub fn for_build_type(
+    build_type: &str,
+    path_var: Option<&str>,
+) -> Result<Box<dyn BuildTask>, TaskError> {
+    match build_type {
+        "ament_cmake" | "cmake" => return Ok(Box::new(ament_cmake::AmentCmakeBuildTask)),
+        "ament_python" => return Ok(Box::new(ament_python::AmentPythonBuildTask)),
+        _ => {}
+    }
+    if let Some(task) = subprocess::SubprocessTask::find(build_type, path_var) {
+        return Ok(Box::new(task));
+    }
+    #[cfg(feature = "pyo3")]
+    if let Some(task) = pyo3_bridge::ColconPluginTask::find(build_type)? {
+        return Ok(Box::new(task));
+    }
+    Err(TaskError::Unsupported(build_type.to_owned()))
 }
 
 /// Trait for build tasks. Each package type implements this.

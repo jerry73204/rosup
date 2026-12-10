@@ -33,7 +33,12 @@ pub enum PostInstallError {
     },
 }
 
+/// Write `path`. An existing symlink (a symlink install links generated
+/// files into the build directory) is replaced, not written through.
 fn write_file(path: &Path, content: &str) -> Result<(), PostInstallError> {
+    if path.is_symlink() {
+        let _ = std::fs::remove_file(path);
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| PostInstallError::Io {
             path: parent.display().to_string(),
@@ -46,25 +51,48 @@ fn write_file(path: &Path, content: &str) -> Result<(), PostInstallError> {
     })
 }
 
+/// An extra environment hook a build task adds (`prepend-non-duplicate`),
+/// e.g. `AMENT_PREFIX_PATH` for `ament_python` packages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraHook {
+    pub name: String,
+    pub variable: String,
+    /// Path relative to the install prefix; empty for the prefix itself.
+    pub suffix: String,
+}
+
 /// Run colcon post-install for a single package.
 ///
-/// Call this AFTER cmake install (or pip install) completes. It generates
-/// the colcon-layer files — the ament layer is left to cmake.
+/// Call this AFTER cmake install (or the Python install) completes. It
+/// writes the colcon layer, as colcon does after every build task:
 ///
-/// `ament_prefix_path` is the value of `AMENT_PREFIX_PATH` at build time,
-/// written to the `parent_prefix_path` ament index entry.
+/// - `share/<pkg>/hook/*.{dsv,sh}` for the environment colcon's extensions
+///   detect in the install (`cmake_prefix_path`, `ld_library_path_lib`,
+///   `path`, `pkg_config_path[_multiarch]`, `pythonpath`), then
+///   `extra_hooks`;
+/// - `share/<pkg>/package.{dsv,sh,bash,zsh}` sourcing those hooks and the
+///   package's own `local_setup.*` (ament), if present;
+/// - `share/colcon-core/packages/<pkg>` with the runtime dependencies.
+///
+/// PowerShell (`.ps1`) variants are not written.
 pub fn post_install(
     install_base: &Path,
     pkg_name: &str,
     runtime_deps: &[String],
-    ament_prefix_path: Option<&str>,
+    extra_hooks: &[ExtraHook],
 ) -> Result<(), PostInstallError> {
-    let hooks = generate_colcon_hooks(install_base, pkg_name)?;
-    write_package_dsv(install_base, pkg_name, &hooks)?;
-    write_package_shell_scripts(install_base, pkg_name, &hooks)?;
+    let mut entries = generate_colcon_hooks(install_base, pkg_name, extra_hooks)?;
+    if install_base
+        .join("share")
+        .join(pkg_name)
+        .join("local_setup.dsv")
+        .exists()
+    {
+        entries.push(Entry::LocalSetup);
+    }
+    write_package_dsv(install_base, pkg_name, &entries)?;
+    write_package_shell_scripts(install_base, pkg_name, &entries)?;
     write_runtime_deps(install_base, pkg_name, runtime_deps)?;
-    write_ament_index_entries(install_base, pkg_name, runtime_deps, ament_prefix_path)?;
-    write_catkin_marker(install_base)?;
     Ok(())
 }
 
@@ -88,77 +116,88 @@ fn write_runtime_deps(
 
 // ── hook/ directory ──────────────────────────────────────────────────────────
 
-/// Name of a generated hook (used to build package.dsv and package.sh).
-struct HookEntry {
-    name: String,
+/// What `package.dsv` / `package.sh` source.
+enum Entry {
+    /// `share/<pkg>/hook/<name>.{dsv,sh}`.
+    Hook(String),
+    /// `share/<pkg>/local_setup.{bash,dsv,sh,zsh}` (ament packages).
+    LocalSetup,
 }
 
-/// Generate colcon hook scripts in `share/<name>/hook/`.
-///
-/// These set `CMAKE_PREFIX_PATH`, `PKG_CONFIG_PATH`, and
-/// `ROS_PACKAGE_PATH` — variables that ament_cmake does NOT set.
-///
-/// Returns the list of generated hook names for package.dsv generation.
+/// Generate colcon hook scripts in `share/<name>/hook/` for what the
+/// install contains, in colcon's order (extension names, alphabetical),
+/// followed by `extra`.
 fn generate_colcon_hooks(
     install_base: &Path,
     pkg_name: &str,
-) -> Result<Vec<HookEntry>, PostInstallError> {
+    extra: &[ExtraHook],
+) -> Result<Vec<Entry>, PostInstallError> {
     let hook_dir = install_base.join("share").join(pkg_name).join("hook");
-    let mut hooks = Vec::new();
+    let mut hooks: Vec<(String, String, String)> = Vec::new();
+    let mut add = |name: &str, var: &str, suffix: &str| {
+        hooks.push((name.to_owned(), var.to_owned(), suffix.to_owned()));
+    };
 
-    // cmake_prefix_path — only if install contains Config.cmake files
     if has_cmake_config(install_base) {
-        write_hook_dsv_sh(
-            &hook_dir,
-            "cmake_prefix_path",
-            "prepend-non-duplicate",
-            "CMAKE_PREFIX_PATH",
-            "",
-        )?;
-        hooks.push(HookEntry {
-            name: "cmake_prefix_path".into(),
-        });
+        add("cmake_prefix_path", "CMAKE_PREFIX_PATH", "");
     }
-
-    // ros_package_path
-    write_hook_dsv_sh(
-        &hook_dir,
-        "ros_package_path",
-        "prepend-non-duplicate",
-        "ROS_PACKAGE_PATH",
-        "share",
-    )?;
-    hooks.push(HookEntry {
-        name: "ros_package_path".into(),
-    });
-
-    // pkg_config_path
-    write_hook_dsv_sh(
-        &hook_dir,
-        "pkg_config_path",
-        "prepend-non-duplicate",
-        "PKG_CONFIG_PATH",
-        "lib/pkgconfig",
-    )?;
-    hooks.push(HookEntry {
-        name: "pkg_config_path".into(),
-    });
-
-    // pkg_config_path_multiarch
+    if has_shared_library(&install_base.join("lib")) {
+        add("ld_library_path_lib", "LD_LIBRARY_PATH", "lib");
+    }
+    if install_base.join("bin").is_dir() {
+        add("path", "PATH", "bin");
+    }
+    if install_base.join("lib/pkgconfig").is_dir() {
+        add("pkg_config_path", "PKG_CONFIG_PATH", "lib/pkgconfig");
+    }
     if let Some(multiarch) = get_multiarch() {
-        write_hook_dsv_sh(
-            &hook_dir,
-            "pkg_config_path_multiarch",
-            "prepend-non-duplicate",
-            "PKG_CONFIG_PATH",
-            &format!("lib/{multiarch}/pkgconfig"),
-        )?;
-        hooks.push(HookEntry {
-            name: "pkg_config_path_multiarch".into(),
-        });
+        let rel = format!("lib/{multiarch}/pkgconfig");
+        if install_base.join(&rel).is_dir() {
+            add("pkg_config_path_multiarch", "PKG_CONFIG_PATH", &rel);
+        }
+    }
+    if let Some(site) = python_site_packages(install_base) {
+        add("pythonpath", "PYTHONPATH", &site);
+    }
+    for h in extra {
+        add(&h.name, &h.variable, &h.suffix);
     }
 
-    Ok(hooks)
+    let mut entries = Vec::new();
+    for (name, var, suffix) in hooks {
+        write_hook_dsv_sh(&hook_dir, &name, "prepend-non-duplicate", &var, &suffix)?;
+        entries.push(Entry::Hook(name));
+    }
+    Ok(entries)
+}
+
+/// Whether `lib/` directly contains a shared library.
+fn has_shared_library(lib: &Path) -> bool {
+    std::fs::read_dir(lib)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.ends_with(".so") || name.contains(".so.")
+        })
+}
+
+/// `lib/python3.X/site-packages`, relative to the prefix, if it exists.
+fn python_site_packages(install_base: &Path) -> Option<String> {
+    let lib = install_base.join("lib");
+    let mut found: Vec<String> = std::fs::read_dir(&lib)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("python"))
+        .filter(|n| lib.join(n).join("site-packages").is_dir())
+        .map(|n| format!("lib/{n}/site-packages"))
+        .collect();
+    found.sort();
+    found.pop()
 }
 
 /// Write a DSV + sh hook file pair.
@@ -170,15 +209,19 @@ fn write_hook_dsv_sh(
     suffix: &str,
 ) -> Result<(), PostInstallError> {
     // DSV file
-    let dsv = format!("{action};{variable};{suffix}");
+    let dsv = format!("{action};{variable};{suffix}\n");
     write_file(&hook_dir.join(format!("{name}.dsv")), &dsv)?;
 
     // Shell file (compatible with colcon's hook_prepend_value.sh.em)
-    let sh = if suffix.is_empty() {
-        format!("_colcon_prepend_unique_value {variable} \"$COLCON_CURRENT_PREFIX\"\n")
+    let value = if suffix.is_empty() {
+        "$COLCON_CURRENT_PREFIX".to_owned()
     } else {
-        format!("_colcon_prepend_unique_value {variable} \"$COLCON_CURRENT_PREFIX/{suffix}\"\n")
+        format!("$COLCON_CURRENT_PREFIX/{suffix}")
     };
+    let sh = format!(
+        "# generated from colcon_core/shell/template/hook_prepend_value.sh.em\n\n\
+         _colcon_prepend_unique_value {variable} \"{value}\"\n"
+    );
     write_file(&hook_dir.join(format!("{name}.sh")), &sh)?;
 
     Ok(())
@@ -186,27 +229,34 @@ fn write_hook_dsv_sh(
 
 // ── package.dsv ─────────────────────────────────────────────────────────────
 
-/// Write `package.dsv` with source entries pointing to hook/ files.
+/// Write `package.dsv`: the hooks, then the package's `local_setup.*`.
 ///
-/// This OVERWRITES the ament_cmake-generated `package.dsv` (which referenced
-/// `local_setup.*`). Colcon intentionally replaces it with hook/ references
-/// so `_local_setup_util_sh.py` processes them at source time.
+/// This replaces the `package.dsv` ament_cmake installs (which lists only
+/// `local_setup.*`), as colcon does.
 fn write_package_dsv(
     install_base: &Path,
     pkg_name: &str,
-    hooks: &[HookEntry],
+    entries: &[Entry],
 ) -> Result<(), PostInstallError> {
     let mut lines = Vec::new();
-    for hook in hooks {
-        // Each hook gets dsv + sh entries (matching colcon's output order)
-        lines.push(format!("source;share/{pkg_name}/hook/{}.dsv", hook.name));
-        lines.push(format!("source;share/{pkg_name}/hook/{}.sh", hook.name));
+    for entry in entries {
+        match entry {
+            Entry::Hook(name) => {
+                lines.push(format!("source;share/{pkg_name}/hook/{name}.dsv"));
+                lines.push(format!("source;share/{pkg_name}/hook/{name}.sh"));
+            }
+            Entry::LocalSetup => {
+                for ext in ["bash", "dsv", "sh", "zsh"] {
+                    lines.push(format!("source;share/{pkg_name}/local_setup.{ext}"));
+                }
+            }
+        }
     }
     let path = install_base
         .join("share")
         .join(pkg_name)
         .join("package.dsv");
-    write_file(&path, &lines.join("\n"))
+    write_file(&path, &format!("{}\n", lines.join("\n")))
 }
 
 // ── package.{bash,sh,zsh} templates ─────────────────────────────────────────
@@ -330,7 +380,7 @@ _colcon_package_bash_source_script() {
 
 # source sh script of this package
 _colcon_package_bash_source_script "$_colcon_package_bash_COLCON_CURRENT_PREFIX/share/@PKG_NAME@/package.sh"
-
+@SHELL_HOOKS@
 unset _colcon_package_bash_source_script
 unset _colcon_package_bash_COLCON_CURRENT_PREFIX
 "##;
@@ -362,9 +412,20 @@ _colcon_package_zsh_source_script() {
   fi
 }
 
+# function to convert array-like strings into arrays
+# to workaround SH_WORD_SPLIT not being set
+colcon_zsh_convert_to_array() {
+  local _listname=$1
+  local _dollar="$"
+  local _split="{="
+  local _to_array="(\"$_dollar$_split$_listname}\")"
+  eval $_listname=$_to_array
+}
+
 # source sh script of this package
 _colcon_package_zsh_source_script "$_colcon_package_zsh_COLCON_CURRENT_PREFIX/share/@PKG_NAME@/package.sh"
-
+unset convert_zsh_to_array
+@SHELL_HOOKS@
 unset _colcon_package_zsh_source_script
 unset _colcon_package_zsh_COLCON_CURRENT_PREFIX
 "##;
@@ -377,19 +438,19 @@ unset _colcon_package_zsh_COLCON_CURRENT_PREFIX
 fn write_package_shell_scripts(
     install_base: &Path,
     pkg_name: &str,
-    hooks: &[HookEntry],
+    entries: &[Entry],
 ) -> Result<(), PostInstallError> {
     let share = install_base.join("share").join(pkg_name);
 
     // Build the hook source lines for package.sh
-    let hook_sources: String = hooks
+    let hook_sources: String = entries
         .iter()
-        .map(|h| {
-            format!(
-                "_colcon_package_sh_source_script \
-                 \"$COLCON_CURRENT_PREFIX/share/{pkg_name}/hook/{}.sh\"",
-                h.name
-            )
+        .map(|e| {
+            let rel = match e {
+                Entry::Hook(name) => format!("share/{pkg_name}/hook/{name}.sh"),
+                Entry::LocalSetup => format!("share/{pkg_name}/local_setup.sh"),
+            };
+            format!("_colcon_package_sh_source_script \"$COLCON_CURRENT_PREFIX/{rel}\"")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -403,56 +464,35 @@ fn write_package_shell_scripts(
     write_file(&share.join("package.sh"), &package_sh)?;
 
     // package.bash — sources package.sh
-    let package_bash = PACKAGE_BASH_TEMPLATE.replace("@PKG_NAME@", pkg_name);
+    let has_local_setup = entries.iter().any(|e| matches!(e, Entry::LocalSetup));
+    let shell_hooks = |shell: &str| {
+        if !has_local_setup {
+            return String::new();
+        }
+        format!(
+            "\n# setting COLCON_CURRENT_PREFIX avoids determining the prefix in the sourced scripts\n\
+             COLCON_CURRENT_PREFIX=\"$_colcon_package_{shell}_COLCON_CURRENT_PREFIX\"\n\n\
+             # source {shell} hooks\n\
+             _colcon_package_{shell}_source_script \"$COLCON_CURRENT_PREFIX/share/{pkg_name}/local_setup.{shell}\"\n\n\
+             unset COLCON_CURRENT_PREFIX\n"
+        )
+    };
+    let package_bash = PACKAGE_BASH_TEMPLATE
+        .replace("@PKG_NAME@", pkg_name)
+        .replace("@SHELL_HOOKS@", &shell_hooks("bash"));
     write_file(&share.join("package.bash"), &package_bash)?;
 
     // package.zsh — sources package.sh
-    let package_zsh = PACKAGE_ZSH_TEMPLATE.replace("@PKG_NAME@", pkg_name);
+    let package_zsh = PACKAGE_ZSH_TEMPLATE
+        .replace("@PKG_NAME@", pkg_name)
+        .replace("@SHELL_HOOKS@", &shell_hooks("zsh"));
     write_file(&share.join("package.zsh"), &package_zsh)?;
 
     Ok(())
 }
 
-// ── ament index entries ─────────────────────────────────────────────────────
+// ── helpers ─────────────────────────────────────────────────────────────────
 
-/// Write additional ament index resource entries.
-///
-/// - `parent_prefix_path/<name>` — AMENT_PREFIX_PATH at build time
-/// - `package_run_dependencies/<name>` — semicolon-separated runtime deps
-fn write_ament_index_entries(
-    install_base: &Path,
-    pkg_name: &str,
-    runtime_deps: &[String],
-    ament_prefix_path: Option<&str>,
-) -> Result<(), PostInstallError> {
-    let resource = install_base.join("share/ament_index/resource_index");
-
-    // parent_prefix_path
-    let parent_path = resource.join("parent_prefix_path").join(pkg_name);
-    let prefix_value = ament_prefix_path.unwrap_or("");
-    write_file(&parent_path, prefix_value)?;
-
-    // package_run_dependencies (semicolon-separated for ament compatibility)
-    let run_deps_path = resource.join("package_run_dependencies").join(pkg_name);
-    write_file(&run_deps_path, &runtime_deps.join(";"))?;
-
-    Ok(())
-}
-
-// ── .catkin marker ───────────────────────────────────────────────────────────
-
-/// Write the `.catkin` legacy marker (empty file at install root).
-fn write_catkin_marker(install_base: &Path) -> Result<(), PostInstallError> {
-    let marker = install_base.join(".catkin");
-    if !marker.exists() {
-        write_file(&marker, "")?;
-    }
-    Ok(())
-}
-
-// ── helpers ──────────────────────────────────────────────────────────────────
-
-/// Check if the install prefix contains any CMake config files.
 fn has_cmake_config(install_base: &Path) -> bool {
     let walk = |dir: &Path| -> bool {
         if !dir.exists() {
@@ -514,168 +554,102 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    #[test]
-    fn post_install_creates_colcon_markers() {
-        let tmp = TempDir::new().unwrap();
+    fn run(tmp: &TempDir, extra: &[ExtraHook]) {
         post_install(
             tmp.path(),
             "my_pkg",
             &["dep_a".into(), "dep_b".into()],
-            None,
+            extra,
         )
         .unwrap();
+    }
 
-        // colcon-core/packages
-        let deps_file = tmp.path().join("share/colcon-core/packages/my_pkg");
-        assert!(deps_file.exists());
-        assert_eq!(std::fs::read_to_string(&deps_file).unwrap(), "dep_a:dep_b");
-
-        // .catkin
-        assert!(tmp.path().join(".catkin").exists());
+    fn read(tmp: &TempDir, rel: &str) -> String {
+        std::fs::read_to_string(tmp.path().join(rel)).unwrap()
     }
 
     #[test]
-    fn post_install_generates_hook_files() {
+    fn writes_runtime_deps_and_no_unconditional_hooks() {
         let tmp = TempDir::new().unwrap();
-        // Create a fake cmake config so cmake_prefix_path hook is generated
-        let cmake_dir = tmp.path().join("share/my_pkg/cmake");
-        std::fs::create_dir_all(&cmake_dir).unwrap();
-        std::fs::write(cmake_dir.join("my_pkgConfig.cmake"), "").unwrap();
-
-        post_install(tmp.path(), "my_pkg", &[], None).unwrap();
-
-        let hook = tmp.path().join("share/my_pkg/hook");
-        assert!(hook.join("cmake_prefix_path.dsv").exists());
-        assert!(hook.join("cmake_prefix_path.sh").exists());
-        assert!(hook.join("pkg_config_path.dsv").exists());
-        assert!(hook.join("pkg_config_path.sh").exists());
-        assert!(hook.join("ros_package_path.dsv").exists());
-        assert!(hook.join("ros_package_path.sh").exists());
+        run(&tmp, &[]);
+        assert_eq!(
+            read(&tmp, "share/colcon-core/packages/my_pkg"),
+            "dep_a:dep_b"
+        );
+        assert!(!tmp.path().join("share/my_pkg/hook").exists());
+        assert!(!tmp.path().join(".catkin").exists());
+        assert_eq!(read(&tmp, "share/my_pkg/package.dsv"), "\n");
     }
 
     #[test]
-    fn cmake_prefix_path_hook_skipped_without_config() {
+    fn hooks_follow_install_contents_in_colcon_order() {
         let tmp = TempDir::new().unwrap();
-        post_install(tmp.path(), "my_pkg", &[], None).unwrap();
-
-        let hook = tmp.path().join("share/my_pkg/hook");
-        // No Config.cmake → no cmake_prefix_path hook
-        assert!(!hook.join("cmake_prefix_path.dsv").exists());
-        // Other hooks still present
-        assert!(hook.join("pkg_config_path.dsv").exists());
-    }
-
-    #[test]
-    fn dsv_format_matches_colcon() {
-        let tmp = TempDir::new().unwrap();
-        post_install(tmp.path(), "my_pkg", &[], None).unwrap();
-
-        let dsv = std::fs::read_to_string(tmp.path().join("share/my_pkg/hook/pkg_config_path.dsv"))
-            .unwrap();
-        assert_eq!(dsv, "prepend-non-duplicate;PKG_CONFIG_PATH;lib/pkgconfig");
-
-        let dsv =
-            std::fs::read_to_string(tmp.path().join("share/my_pkg/hook/ros_package_path.dsv"))
-                .unwrap();
-        assert_eq!(dsv, "prepend-non-duplicate;ROS_PACKAGE_PATH;share");
-    }
-
-    #[test]
-    fn multiarch_hook_generated_on_linux() {
-        let tmp = TempDir::new().unwrap();
-        post_install(tmp.path(), "my_pkg", &[], None).unwrap();
-
-        // On Linux with gcc, multiarch hook should exist
-        if get_multiarch().is_some() {
-            let dsv = std::fs::read_to_string(
-                tmp.path()
-                    .join("share/my_pkg/hook/pkg_config_path_multiarch.dsv"),
-            )
-            .unwrap();
-            assert!(dsv.contains("PKG_CONFIG_PATH"));
-            assert!(dsv.contains("x86_64-linux-gnu") || dsv.contains("aarch64-linux-gnu"));
-        }
-    }
-
-    #[test]
-    fn package_dsv_references_hooks() {
-        let tmp = TempDir::new().unwrap();
-        // Create cmake config for cmake_prefix_path hook
-        let cmake_dir = tmp.path().join("share/my_pkg/cmake");
-        std::fs::create_dir_all(&cmake_dir).unwrap();
-        std::fs::write(cmake_dir.join("my_pkgConfig.cmake"), "").unwrap();
-
-        post_install(tmp.path(), "my_pkg", &[], None).unwrap();
-
-        let dsv = std::fs::read_to_string(tmp.path().join("share/my_pkg/package.dsv")).unwrap();
-        assert!(dsv.contains("source;share/my_pkg/hook/cmake_prefix_path.dsv"));
-        assert!(dsv.contains("source;share/my_pkg/hook/cmake_prefix_path.sh"));
-        assert!(dsv.contains("source;share/my_pkg/hook/pkg_config_path.dsv"));
-        assert!(dsv.contains("source;share/my_pkg/hook/ros_package_path.dsv"));
-    }
-
-    #[test]
-    fn package_shell_scripts_generated() {
-        let tmp = TempDir::new().unwrap();
-        post_install(tmp.path(), "my_pkg", &[], None).unwrap();
-
-        let share = tmp.path().join("share/my_pkg");
-        assert!(share.join("package.sh").exists());
-        assert!(share.join("package.bash").exists());
-        assert!(share.join("package.zsh").exists());
-
-        // package.sh should define the prepend function
-        let sh = std::fs::read_to_string(share.join("package.sh")).unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("share/my_pkg/cmake")).unwrap();
+        std::fs::write(root.join("share/my_pkg/cmake/my_pkgConfig.cmake"), "").unwrap();
+        std::fs::create_dir_all(root.join("lib/pkgconfig")).unwrap();
+        std::fs::write(root.join("lib/libmy_pkg.so"), "").unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("lib/python3.10/site-packages")).unwrap();
+        run(
+            &tmp,
+            &[ExtraHook {
+                name: "ament_prefix_path".into(),
+                variable: "AMENT_PREFIX_PATH".into(),
+                suffix: String::new(),
+            }],
+        );
+        let dsv = read(&tmp, "share/my_pkg/package.dsv");
+        let hooks: Vec<&str> = dsv
+            .lines()
+            .filter(|l| l.ends_with(".dsv"))
+            .map(|l| l.rsplit('/').next().unwrap())
+            .collect();
+        assert_eq!(
+            hooks,
+            [
+                "cmake_prefix_path.dsv",
+                "ld_library_path_lib.dsv",
+                "path.dsv",
+                "pkg_config_path.dsv",
+                "pythonpath.dsv",
+                "ament_prefix_path.dsv"
+            ]
+        );
+        assert_eq!(
+            read(&tmp, "share/my_pkg/hook/pythonpath.dsv"),
+            "prepend-non-duplicate;PYTHONPATH;lib/python3.10/site-packages\n"
+        );
+        assert_eq!(
+            read(&tmp, "share/my_pkg/hook/ament_prefix_path.dsv"),
+            "prepend-non-duplicate;AMENT_PREFIX_PATH;\n"
+        );
+        let sh = read(&tmp, "share/my_pkg/package.sh");
         assert!(sh.contains("_colcon_prepend_unique_value()"));
-        // package.sh should source hook scripts
-        assert!(sh.contains("share/my_pkg/hook/ros_package_path.sh"));
-
-        // package.bash should source package.sh
-        let bash = std::fs::read_to_string(share.join("package.bash")).unwrap();
-        assert!(bash.contains("share/my_pkg/package.sh"));
+        assert!(sh.contains("share/my_pkg/hook/path.sh"));
+        assert!(read(&tmp, "share/my_pkg/package.bash").contains("share/my_pkg/package.sh"));
     }
 
     #[test]
-    fn ament_index_entries_written() {
+    fn ament_local_setup_is_kept_and_symlink_replaced() {
         let tmp = TempDir::new().unwrap();
-        post_install(
-            tmp.path(),
-            "my_pkg",
-            &["dep_a".into(), "dep_b".into()],
-            Some("/opt/ros/humble"),
-        )
-        .unwrap();
+        let share = tmp.path().join("share/my_pkg");
+        std::fs::create_dir_all(&share).unwrap();
+        std::fs::write(share.join("local_setup.dsv"), "").unwrap();
+        // A symlink install links package.dsv into the build directory.
+        let build_copy = tmp.path().join("build_package.dsv");
+        std::fs::write(&build_copy, "original").unwrap();
+        std::os::unix::fs::symlink(&build_copy, share.join("package.dsv")).unwrap();
 
-        // parent_prefix_path
-        let parent = tmp
-            .path()
-            .join("share/ament_index/resource_index/parent_prefix_path/my_pkg");
-        assert!(parent.exists());
-        assert_eq!(std::fs::read_to_string(&parent).unwrap(), "/opt/ros/humble");
-
-        // package_run_dependencies (semicolon-separated)
-        let run_deps = tmp
-            .path()
-            .join("share/ament_index/resource_index/package_run_dependencies/my_pkg");
-        assert!(run_deps.exists());
-        assert_eq!(std::fs::read_to_string(&run_deps).unwrap(), "dep_a;dep_b");
-    }
-
-    #[test]
-    fn ament_index_empty_deps() {
-        let tmp = TempDir::new().unwrap();
-        post_install(tmp.path(), "my_pkg", &[], None).unwrap();
-
-        let parent = tmp
-            .path()
-            .join("share/ament_index/resource_index/parent_prefix_path/my_pkg");
-        assert!(parent.exists());
-        assert_eq!(std::fs::read_to_string(&parent).unwrap(), "");
-
-        let run_deps = tmp
-            .path()
-            .join("share/ament_index/resource_index/package_run_dependencies/my_pkg");
-        assert!(run_deps.exists());
-        assert_eq!(std::fs::read_to_string(&run_deps).unwrap(), "");
+        run(&tmp, &[]);
+        assert_eq!(std::fs::read_to_string(&build_copy).unwrap(), "original");
+        assert!(!share.join("package.dsv").is_symlink());
+        assert_eq!(
+            read(&tmp, "share/my_pkg/package.dsv"),
+            "source;share/my_pkg/local_setup.bash\nsource;share/my_pkg/local_setup.dsv\n\
+             source;share/my_pkg/local_setup.sh\nsource;share/my_pkg/local_setup.zsh\n"
+        );
+        assert!(read(&tmp, "share/my_pkg/package.sh").contains("share/my_pkg/local_setup.sh"));
+        assert!(read(&tmp, "share/my_pkg/package.bash").contains("share/my_pkg/local_setup.bash"));
     }
 }

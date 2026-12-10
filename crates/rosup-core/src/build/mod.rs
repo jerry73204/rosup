@@ -6,6 +6,7 @@
 
 pub mod ament_index;
 pub mod dsv;
+pub mod engine;
 pub mod environment;
 pub mod executor;
 pub mod fingerprint;

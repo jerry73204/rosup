@@ -131,26 +131,7 @@ fn hash_file_content(path: &Path) -> String {
 /// Files are sorted by path for determinism.
 fn hash_source_tree(source_path: &Path) -> String {
     let mut entries: BTreeMap<String, String> = BTreeMap::new();
-
-    // Walk common source directories
-    for subdir in [
-        "src", "include", "launch", "config", "param", "resource", "msg", "srv", "action",
-    ] {
-        let dir = source_path.join(subdir);
-        if dir.is_dir() {
-            walk_dir(&dir, source_path, &mut entries);
-        }
-    }
-
-    // Also include setup.py, setup.cfg for Python packages
-    for file in ["setup.py", "setup.cfg", "pyproject.toml"] {
-        let path = source_path.join(file);
-        if path.is_file()
-            && let Some(entry) = mtime_size_entry(&path)
-        {
-            entries.insert(file.to_owned(), entry);
-        }
-    }
+    walk_dir(source_path, source_path, &mut entries);
 
     let mut hasher = Sha256::new();
     for (path, entry) in &entries {
@@ -162,14 +143,30 @@ fn hash_source_tree(source_path: &Path) -> String {
     hex_digest(hasher)
 }
 
-/// Recursively walk a directory, collecting mtime+size for each file.
+/// Recursively walk a package source tree, collecting mtime+size for each
+/// file. Skipped: hidden entries (`.git`, `.rosup`, ...), the build
+/// outputs `build/`, `install/`, `log/` at the package root (a single
+/// package project builds in its own directory), nested packages (another
+/// `package.xml`), and directories marked `COLCON_IGNORE`.
 fn walk_dir(dir: &Path, base: &Path, entries: &mut BTreeMap<String, String>) {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in read_dir.flatten() {
         let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
         if path.is_dir() {
+            let at_root = dir == base;
+            if (at_root && matches!(&*name, "build" | "install" | "log"))
+                || path.join("package.xml").exists()
+                || path.join("COLCON_IGNORE").exists()
+            {
+                continue;
+            }
             walk_dir(&path, base, entries);
         } else if path.is_file()
             && let Some(mtime_entry) = mtime_size_entry(&path)
