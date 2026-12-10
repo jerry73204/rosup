@@ -9,7 +9,7 @@ use rosup_core::{
     lockfile::{self, Lockfile},
     manifest::{self, DepTag},
     new::{self, BuildType, NewOptions},
-    overlay,
+    overlay, profile,
     project::Project,
     resolver::{
         ExecuteOptions, ResolutionPlan, Resolver, ResolverError,
@@ -114,9 +114,16 @@ enum Command {
         /// Also build dependencies of selected packages
         #[arg(long)]
         deps: bool,
-        /// Additional CMake arguments
-        #[arg(long, num_args = 1..)]
+        /// Additional CMake arguments (appended last; takes every following
+        /// argument that is not a rosup flag, like colcon)
+        #[arg(long, num_args = 1.., allow_hyphen_values = true)]
         cmake_args: Vec<String>,
+        /// Packages built concurrently (overrides `parallel-jobs`)
+        #[arg(short, long)]
+        jobs: Option<usize>,
+        /// Compiler jobs within one package (overrides `compile-jobs`)
+        #[arg(long)]
+        compile_jobs: Option<usize>,
         /// Skip dependency resolution (no install, no fetch); still builds
         /// already-fetched source deps
         #[arg(long)]
@@ -126,12 +133,8 @@ enum Command {
         rebuild_deps: bool,
         #[command(flatten)]
         install: ResolveArgs,
-        /// Shorthand for -DCMAKE_BUILD_TYPE=Release
-        #[arg(long)]
-        release: bool,
-        /// Shorthand for -DCMAKE_BUILD_TYPE=Debug
-        #[arg(long)]
-        debug: bool,
+        #[command(flatten)]
+        profile: ProfileArgs,
     },
     /// Run tests
     Test {
@@ -146,6 +149,8 @@ enum Command {
         no_resolve: bool,
         #[command(flatten)]
         install: ResolveArgs,
+        #[command(flatten)]
+        profile: ProfileArgs,
     },
     /// Add a dependency to package.xml
     Add {
@@ -220,6 +225,8 @@ enum Command {
     },
     /// Run a ROS node
     Run {
+        #[command(flatten)]
+        profile: ProfileArgs,
         package_name: String,
         executable_name: String,
         /// Arguments passed to the node
@@ -228,6 +235,8 @@ enum Command {
     },
     /// Launch a ROS launch file
     Launch {
+        #[command(flatten)]
+        profile: ProfileArgs,
         package_name: String,
         launch_file: String,
         /// Arguments passed to ros2 launch
@@ -240,9 +249,14 @@ enum Command {
         /// Shell syntax to print
         #[arg(long, value_enum, default_value = "bash")]
         shell: EnvShell,
+        #[command(flatten)]
+        profile: ProfileArgs,
     },
     /// Start a shell ($SHELL) with the project's ROS environment
-    Shell,
+    Shell {
+        #[command(flatten)]
+        profile: ProfileArgs,
+    },
     /// Resolve dependencies without building
     Resolve {
         /// Show what would be installed without doing it
@@ -294,6 +308,33 @@ enum Command {
         #[arg(short, long, num_args = 1..)]
         packages: Vec<String>,
     },
+}
+
+/// Build profile selection (`[profile.<name>]`, see `profile.rs`).
+#[derive(clap::Args, Debug, Clone, Default)]
+struct ProfileArgs {
+    /// Build profile: a `[profile.<name>]` of rosup.toml, or `dev`,
+    /// `release`, `deps`
+    #[arg(long, conflicts_with_all = ["release", "debug"])]
+    profile: Option<String>,
+    /// Same as `--profile release`
+    #[arg(long, conflicts_with = "debug")]
+    release: bool,
+    /// Same as `--profile dev`
+    #[arg(long)]
+    debug: bool,
+}
+
+impl ProfileArgs {
+    fn name(&self) -> Option<String> {
+        if self.release {
+            Some("release".to_owned())
+        } else if self.debug {
+            Some("dev".to_owned())
+        } else {
+            self.profile.clone()
+        }
+    }
 }
 
 /// Flags controlling dependency resolution: installing, fetching, checks.
@@ -491,27 +532,32 @@ fn main() -> Result<()> {
             packages,
             deps,
             cmake_args,
+            jobs,
+            compile_jobs,
             no_resolve,
             rebuild_deps,
             install,
-            release,
-            debug,
+            profile,
         } => cmd_build(
             packages,
             deps,
-            cmake_args,
+            profile::Selection {
+                profile: profile.name(),
+                cmake_args,
+                jobs,
+                compile_jobs,
+            },
             no_resolve,
             rebuild_deps,
             install,
-            release,
-            debug,
         ),
         Command::Test {
             packages,
             retest_until_pass,
             no_resolve,
             install,
-        } => cmd_test(packages, retest_until_pass, no_resolve, install),
+            profile,
+        } => cmd_test(packages, retest_until_pass, no_resolve, install, profile),
         Command::Clean {
             all,
             deps,
@@ -534,17 +580,19 @@ fn main() -> Result<()> {
             print,
         } => cmd_completions(shell, install, print),
         Command::Run {
+            profile,
             package_name,
             executable_name,
             args,
-        } => cmd_run(package_name, executable_name, args),
+        } => cmd_run(profile, package_name, executable_name, args),
         Command::Launch {
+            profile,
             package_name,
             launch_file,
             args,
-        } => cmd_launch(package_name, launch_file, args),
-        Command::Env { shell } => cmd_env(shell),
-        Command::Shell => cmd_shell(),
+        } => cmd_launch(profile, package_name, launch_file, args),
+        Command::Env { shell, profile } => cmd_env(shell, profile),
+        Command::Shell { profile } => cmd_shell(profile),
     }
 }
 
@@ -664,12 +712,30 @@ static INHERIT_ENV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 /// Which layers of the project environment a command needs
 /// (`docs/design/build-environment.md`).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum EnvLayers {
     /// Base distro, overlays, and `.rosup/install` (resolve, build).
     Deps,
-    /// Also the workspace `install/` (test, run, launch, env, shell).
-    Workspace,
+    /// Also the workspace install of the given profile selection (test,
+    /// run, launch, env, shell).
+    Workspace(Option<String>),
+}
+
+/// The workspace install tree a command uses: `install/<profile>` with
+/// profile directories (explicit profile, else the last one built, else
+/// the default), otherwise `install/`.
+fn workspace_install_dir(project: &Project, explicit: Option<&str>) -> Result<std::path::PathBuf> {
+    let install = project.root.join("install");
+    if project.config.build.profile_dirs != Some(true) {
+        return Ok(install);
+    }
+    let name = match explicit {
+        Some(name) => name.to_owned(),
+        None => profile::current_profile(&project.root)
+            .or_else(|| profile::selected_name(&project.config, None))
+            .unwrap_or_else(|| profile::DEFAULT_PROFILE.to_owned()),
+    };
+    Ok(install.join(name))
 }
 
 /// The project's layered ROS environment.
@@ -681,7 +747,10 @@ fn project_env(project: &Project, layers: EnvLayers) -> Result<ros_env::RosEnv> 
         distro_prefix: resolve.distro_prefix.clone(),
         overlays: resolve.overlays.clone(),
         dep_install: Some(store.install.clone()),
-        workspace_install: (layers == EnvLayers::Workspace).then(|| project.root.join("install")),
+        workspace_install: match &layers {
+            EnvLayers::Deps => None,
+            EnvLayers::Workspace(p) => Some(workspace_install_dir(project, p.as_deref())?),
+        },
         inherit: INHERIT_ENV.load(std::sync::atomic::Ordering::Relaxed),
         cache_dir: rosup_core::resolver::store::GlobalStore::root_dir()
             .ok()
@@ -730,11 +799,11 @@ fn apply_to_process(env: &ros_env::Env) {
 
 /// `rosup env`: print the changes the project environment makes to the
 /// current one.
-fn cmd_env(shell: EnvShell) -> Result<()> {
+fn cmd_env(shell: EnvShell, profile: ProfileArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
     let current = ros_env::process_env();
-    let env = project_env(&project, EnvLayers::Workspace)?.env;
+    let env = project_env(&project, EnvLayers::Workspace(profile.name()))?.env;
     print!("{}", env_script(shell, &current, &env));
     Ok(())
 }
@@ -766,13 +835,13 @@ fn env_script(shell: EnvShell, current: &ros_env::Env, target: &ros_env::Env) ->
 }
 
 /// `rosup shell`: run `$SHELL` in the project environment.
-fn cmd_shell() -> Result<()> {
+fn cmd_shell(profile: ProfileArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
     if std::env::var_os("ROSUP_SHELL").is_some() {
         tracing::warn!("already inside a rosup shell; starting a nested one");
     }
-    let env = project_env(&project, EnvLayers::Workspace)?.env;
+    let env = project_env(&project, EnvLayers::Workspace(profile.name()))?.env;
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_owned());
     eprintln!(
         "Entering the ROS {} environment of {} (exit to leave)",
@@ -1625,19 +1694,49 @@ fn resolve_bare_package(
 // ── build ─────────────────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
+/// Resolve the build profile for a command and print its warnings.
+fn resolve_profile(
+    project: &Project,
+    selection: &profile::Selection,
+) -> Result<profile::ResolvedProfile> {
+    let resolved =
+        profile::resolve(&project.config, selection).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    for w in &resolved.warnings {
+        eprintln!("warning: {w}");
+    }
+    if let Some(name) = &resolved.name {
+        tracing::info!("profile: {name}");
+    }
+    Ok(resolved)
+}
+
+/// The `deps` profile for external deps, in projects that use profiles.
+fn deps_profile(project: &Project) -> Result<Option<profile::ResolvedProfile>> {
+    if !profile::uses_profiles(&project.config) {
+        return Ok(None);
+    }
+    let resolved = profile::resolve_named(
+        &project.config,
+        Some(profile::DEPS_PROFILE),
+        &profile::Selection::default(),
+        profile::Mixins::load_default(),
+    )
+    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    Ok(Some(resolved))
+}
+
 fn cmd_build(
     packages: Vec<String>,
     include_deps: bool,
-    cmake_args: Vec<String>,
+    selection: profile::Selection,
     no_resolve: bool,
     rebuild_deps: bool,
     install: ResolveArgs,
-    release: bool,
-    debug: bool,
 ) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
     let project_store = ProjectStore::open(&project.root);
+    let build_profile = resolve_profile(&project, &selection)?;
 
     let overlay_env = activate_env(EnvLayers::Deps)?;
 
@@ -1668,6 +1767,7 @@ fn cmd_build(
         rebuild_deps,
         &overlay_env,
         &source_dep_names,
+        deps_profile(&project)?.as_ref(),
     )
     .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
@@ -1688,19 +1788,11 @@ fn cmd_build(
     let opts = BuildOptions {
         packages: &packages,
         include_deps,
-        cmake_args: &cmake_args,
-        release,
-        debug,
+        profile: &build_profile,
         exclude_packages: &exclude_packages,
     };
-    builder::build_workspace(
-        &project.root,
-        &project_store,
-        &project.config.build,
-        &opts,
-        &overlay_env,
-    )
-    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    builder::build_workspace(&project.root, &project_store, &opts, &overlay_env)
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     Ok(())
 }
@@ -1712,12 +1804,20 @@ fn cmd_test(
     retest_until_pass: Option<usize>,
     no_resolve: bool,
     install: ResolveArgs,
+    profile_args: ProfileArgs,
 ) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
     let project_store = ProjectStore::open(&project.root);
+    let build_profile = resolve_profile(
+        &project,
+        &profile::Selection {
+            profile: profile_args.name(),
+            ..profile::Selection::default()
+        },
+    )?;
 
-    let overlay_env = activate_env(EnvLayers::Workspace)?;
+    let overlay_env = activate_env(EnvLayers::Workspace(build_profile.name.clone()))?;
 
     builder::check_ros_env(
         project.config.resolve.ros_distro.as_deref(),
@@ -1733,6 +1833,7 @@ fn cmd_test(
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     let opts = TestOptions {
         packages: &packages,
+        profile: &build_profile,
         // CLI flag wins over `[test] retest-until-pass` in rosup.toml.
         retest_until_pass: retest_until_pass.or(project.config.test.retest_until_pass),
         exclude_packages: &exclude_packages,
@@ -1770,21 +1871,33 @@ fn cmd_clean(all: bool, deps: bool, src: bool, packages: Vec<String>) -> Result<
 
 // ── run / launch ──────────────────────────────────────────────────────────────
 
-fn cmd_run(package_name: String, executable_name: String, args: Vec<String>) -> Result<()> {
+fn cmd_run(
+    profile: ProfileArgs,
+    package_name: String,
+    executable_name: String,
+    args: Vec<String>,
+) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
-    let env = activate_env(EnvLayers::Workspace)?;
+    let install = workspace_install_dir(&project, profile.name().as_deref())?;
+    let env = activate_env(EnvLayers::Workspace(profile.name()))?;
 
-    runner::run(&project.root, &env, &package_name, &executable_name, &args)
+    runner::run(&install, &env, &package_name, &executable_name, &args)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))
 }
 
-fn cmd_launch(package_name: String, launch_file: String, args: Vec<String>) -> Result<()> {
+fn cmd_launch(
+    profile: ProfileArgs,
+    package_name: String,
+    launch_file: String,
+    args: Vec<String>,
+) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
-    let env = activate_env(EnvLayers::Workspace)?;
+    let install = workspace_install_dir(&project, profile.name().as_deref())?;
+    let env = activate_env(EnvLayers::Workspace(profile.name()))?;
 
-    runner::launch(&project.root, &env, &package_name, &launch_file, &args)
+    runner::launch(&install, &env, &package_name, &launch_file, &args)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))
 }
 

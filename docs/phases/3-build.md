@@ -113,22 +113,28 @@ Design: `docs/design/native-builder.md` (engine architecture),
   (`hyperfine`); second build skips every package; all integration tests
   pass with both modes.
 
-### 3.6 Build profiles
+### 3.6 Build profiles — DONE
 
-**Files:** `config.rs`, new `profile.rs`, `main.rs`; design
-`build-profiles.md`
+**Files:** `config.rs`, new `profile.rs`, `builder.rs`, `init.rs`, `new.rs`,
+`main.rs`; tests `profile` unit tests, fixture `colcon_mixin/`,
+`rosup-tests/tests/profiles.rs`
 
-- [ ] `[profile.<name>]`: `inherits`, `build-type`, `cmake-args`, `env`,
-  `mixins`, `parallel-jobs` (packages in parallel), `compile-jobs`
-  (`cmake --build --parallel`), `symlink-install`, `package.<pkg>`.
-- [ ] Built-ins `dev`, `release`, `deps`; merge order `[build]` → inherits
-  chain → profile → package → CLI; inheritance cycles rejected.
-- [ ] `--profile`, `--release`, `--debug`, `-j` on build/test/run/launch/env.
-- [ ] `profile-dirs`: `build/<profile>/`, `install/<profile>/`, forwarding
-  `install/setup.*`; flat layout kept for existing projects.
-- [ ] colcon mixins from `~/.colcon/mixin/`.
-- [ ] `[build.overrides]` read as per-package profile settings (deprecated).
-- [ ] Update `rosup-toml.md` and `cli.md`.
+- [x] `[profile.<name>]`: `inherits`, `build-type`, `cmake-args`, `env`,
+  `mixins`, `parallel-jobs`, `compile-jobs` (`CMAKE_BUILD_PARALLEL_LEVEL`),
+  `symlink-install`, `package.<pkg>`; the same fields in `[build]`.
+- [x] Built-ins `dev`, `release`, `deps`; merge order `[build]` → inherits
+  chain → profile → package → CLI; unknown profiles and cycles rejected.
+- [x] `--profile`, `--release`, `--debug` on build/test/run/launch/env/shell;
+  `-j`, `--compile-jobs` on build.
+- [x] `profile-dirs`: `build/<profile>/`, `install/<profile>/`, forwarding
+  `install/setup.*` and `install/.rosup_profile`; flat layout kept for
+  existing projects; `init`/`new` write `profile-dirs = true`.
+- [x] colcon mixins from `$COLCON_HOME/mixin` (`~/.colcon/mixin`).
+- [x] `[build.overrides]` read as per-package settings of every profile
+  (deprecated, warning; `parallel-jobs` ignored).
+- [x] Dep layer built with the `deps` profile in projects using profiles.
+- [x] `rosup-toml.md` and `cli.md` updated; `init`/`new` no longer write
+  `overlays = ["/opt/ros/<d>"]` (Phase 4 activates the distro).
 
 ### 3.7 Shared artifact cache for external deps
 

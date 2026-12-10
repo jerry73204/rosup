@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Top-level rosup.toml structure. Either `package` or `workspace` must be set,
 /// but not both.
@@ -14,6 +14,9 @@ pub struct RosupConfig {
     pub build: BuildConfig,
     #[serde(default)]
     pub test: TestConfig,
+    /// Named build profiles (`[profile.<name>]`, see `profile.rs`).
+    #[serde(default)]
+    pub profile: BTreeMap<String, ProfileConfig>,
 }
 
 impl RosupConfig {
@@ -165,9 +168,23 @@ pub struct DepOverride {
 pub struct BuildConfig {
     #[serde(default)]
     pub cmake_args: Vec<String>,
+    /// Packages built concurrently.
     pub parallel_jobs: Option<usize>,
     pub symlink_install: bool,
-    /// Per-package build overrides (workspace mode only).
+    /// `CMAKE_BUILD_TYPE` for every profile (profiles may override it).
+    pub build_type: Option<String>,
+    /// Extra environment variables for the build.
+    pub env: BTreeMap<String, String>,
+    /// colcon mixin names (`~/.colcon/mixin`).
+    pub mixins: Vec<String>,
+    /// Compiler jobs within one package (`CMAKE_BUILD_PARALLEL_LEVEL`).
+    pub compile_jobs: Option<usize>,
+    /// Per-profile output directories `build/<profile>`, `install/<profile>`.
+    pub profile_dirs: Option<bool>,
+    /// Build engine: `colcon` (default) or `native`.
+    pub engine: Option<BuildEngine>,
+    /// Per-package build overrides. Deprecated: use
+    /// `[profile.<name>.package.<pkg>]`.
     #[serde(default)]
     pub overrides: HashMap<String, BuildOverride>,
 }
@@ -178,9 +195,61 @@ impl Default for BuildConfig {
             cmake_args: Vec::new(),
             parallel_jobs: None,
             symlink_install: true,
+            build_type: None,
+            env: BTreeMap::new(),
+            mixins: Vec::new(),
+            compile_jobs: None,
+            profile_dirs: None,
+            engine: None,
             overrides: HashMap::new(),
         }
     }
+}
+
+/// Which engine `rosup build` / `rosup test` use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BuildEngine {
+    /// Delegate to `colcon`.
+    #[default]
+    Colcon,
+    /// rosup's own build engine (`build/`).
+    Native,
+}
+
+/// `[profile.<name>]`.
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ProfileConfig {
+    /// Profile whose settings this one starts from.
+    pub inherits: Option<String>,
+    pub build_type: Option<String>,
+    #[serde(default)]
+    pub cmake_args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub mixins: Vec<String>,
+    pub compile_jobs: Option<usize>,
+    pub parallel_jobs: Option<usize>,
+    pub symlink_install: Option<bool>,
+    /// `[profile.<name>.package.<pkg>]`.
+    #[serde(default)]
+    pub package: BTreeMap<String, PackageProfile>,
+}
+
+/// `[profile.<name>.package.<pkg>]`: settings valid for one package.
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct PackageProfile {
+    pub build_type: Option<String>,
+    #[serde(default)]
+    pub cmake_args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub mixins: Vec<String>,
+    pub compile_jobs: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]

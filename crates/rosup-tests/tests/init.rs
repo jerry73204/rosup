@@ -22,7 +22,7 @@ fn init_package_mode() {
     assert!(toml.contains("[package]"));
     assert!(toml.contains("name = \"my_pkg\""));
     assert!(toml.contains("ros-distro = \"humble\""));
-    assert!(toml.contains("\"/opt/ros/humble\""));
+    assert!(toml.contains("profile-dirs = true"));
 }
 
 #[test]

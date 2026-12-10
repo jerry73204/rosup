@@ -28,13 +28,13 @@ pub enum RunError {
 /// Inherits stdio so node output streams directly to the terminal.
 /// The child receives SIGINT/SIGTERM from the terminal (same process group).
 pub fn run(
-    project_root: &Path,
+    install: &Path,
     env: &HashMap<String, String>,
     package: &str,
     executable: &str,
     args: &[String],
 ) -> Result<(), RunError> {
-    check_built(project_root)?;
+    check_built(install)?;
     check_ros_sourced(env);
 
     let mut cmd = Command::new("ros2");
@@ -60,13 +60,13 @@ pub fn run(
 /// Inherits stdio so launch output streams directly to the terminal.
 /// The child receives SIGINT/SIGTERM from the terminal (same process group).
 pub fn launch(
-    project_root: &Path,
+    install: &Path,
     env: &HashMap<String, String>,
     package: &str,
     launch_file: &str,
     args: &[String],
 ) -> Result<(), RunError> {
-    check_built(project_root)?;
+    check_built(install)?;
     check_ros_sourced(env);
 
     let mut cmd = Command::new("ros2");
@@ -87,9 +87,9 @@ pub fn launch(
     Ok(())
 }
 
-/// The workspace must have been built.
-fn check_built(project_root: &Path) -> Result<(), RunError> {
-    if project_root.join("install").is_dir() {
+/// The workspace install tree must exist.
+fn check_built(install: &Path) -> Result<(), RunError> {
+    if install.is_dir() {
         Ok(())
     } else {
         Err(RunError::NotBuilt)

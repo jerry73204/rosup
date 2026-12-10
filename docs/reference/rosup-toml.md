@@ -193,37 +193,80 @@ rev = "abc1234"     # optional: pin to exact commit
 
 ### `[build]`
 
-Build configuration passed to colcon.
+Settings shared by every build profile.
 
 ```toml
 [build]
-cmake-args = ["-DCMAKE_BUILD_TYPE=Release"]
-parallel-jobs = 8
+profile-dirs = true          # build/<profile>/, install/<profile>/
 symlink-install = true
+parallel-jobs = 8            # packages built concurrently
+compile-jobs = 4             # compiler jobs within one package
+cmake-args = ["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
+mixins = ["ccache"]
+env = { CCACHE_DIR = "/tmp/ccache" }
 ```
 
 | Field              | Type     | Default | Description                              |
 |--------------------|----------|---------|------------------------------------------|
+| `build-type`       | string   | none    | `CMAKE_BUILD_TYPE` (`Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`) |
 | `cmake-args`       | string[] | `[]`    | Additional CMake arguments               |
-| `parallel-jobs`    | integer  | auto    | Max parallel build jobs                  |
-| `symlink-install`  | bool     | `true`  | Use symlink install (colcon default)     |
+| `env`              | table    | `{}`    | Extra environment variables for the build |
+| `mixins`           | string[] | `[]`    | colcon mixins from `~/.colcon/mixin` (`colcon mixin add/update`); their `cmake-args`, `symlink-install`, and `parallel-workers` are applied |
+| `parallel-jobs`    | integer  | auto    | Packages built concurrently (`colcon --parallel-workers`) |
+| `compile-jobs`     | integer  | tool default | Compiler jobs within one package (`CMAKE_BUILD_PARALLEL_LEVEL`) |
+| `symlink-install`  | bool     | `true`  | Use symlink install                      |
+| `profile-dirs`     | bool     | `false` | Per-profile output: `build/<profile>/`, `install/<profile>/`, with `install/setup.*` forwarding to the last profile built. `rosup init` and `rosup new` write `true` unless `install/` exists. |
 
-### `[build.overrides.<pkg_name>]`
+### `[profile.<name>]`
 
-Per-package build overrides. A package with an override is built in its own
-`colcon build --packages-select <pkg>` invocation.
+Named build profiles. `dev` (`build-type = "Debug"`), `release`
+(`"Release"`), and `deps` (`"Release"`, used for external dependencies)
+exist without being declared; declaring them adds to their built-in values.
+
+```toml
+[profile.release]
+cmake-args = ["-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON"]
+
+[profile.asan]
+inherits = "dev"
+cmake-args = ["-DCMAKE_CXX_FLAGS=-fsanitize=address"]
+env = { ASAN_OPTIONS = "detect_leaks=0" }
+
+[profile.release.package.my_msgs]
+build-type = "RelWithDebInfo"
+```
+
+Fields: all of `[build]` except `profile-dirs`, plus `inherits` (base
+profile). `[profile.<name>.package.<pkg>]` accepts `build-type`,
+`cmake-args`, `env`, `mixins`, `compile-jobs`; such a package is built in
+its own `colcon build --packages-select` call.
+
+**Which profile.** `--profile <name>`, `--release` (= `release`), or
+`--debug` (= `dev`). Without a flag, a project that uses profiles (any
+`[profile.*]` or `profile-dirs = true`) builds `dev`; any other project
+applies no profile and injects no build type.
+
+**Merge order**, lowest to highest: `[build]` → the `inherits` chain →
+`[profile.<name>]` → `[profile.<name>.package.<pkg>]` → command line
+(`--cmake-args`, `-j`, `--compile-jobs`). Scalars replace; `cmake-args`
+and `mixins` append; `env` merges by key. `build-type` becomes
+`-DCMAKE_BUILD_TYPE=<value>` placed before all `cmake-args`, so an explicit
+`-DCMAKE_BUILD_TYPE` in `cmake-args` still wins.
+
+External source dependencies (the dep layer) build with the `deps`
+profile, never the selected one, in projects that use profiles.
+
+### `[build.overrides.<pkg_name>]` (deprecated)
+
+Read as `[profile.<every profile>.package.<pkg>]`, with a warning. Its
+`cmake-args` **append** to the profile's (they used to replace
+`[build] cmake-args`); its `parallel-jobs` is ignored with a warning, since
+it counts packages — use `compile-jobs`.
 
 ```toml
 [build.overrides.my_msgs]
 cmake-args = ["-DCMAKE_BUILD_TYPE=Debug"]
 ```
-
-| Field           | Type     | Description |
-|-----------------|----------|-------------|
-| `cmake-args`    | string[] | CMake arguments for this package. **Replaces** `[build] cmake-args` (CLI `--cmake-args`, `--release`, `--debug` are still appended). |
-| `parallel-jobs` | integer  | Overrides `[build] parallel-jobs` for this invocation. |
-
-`symlink-install` always comes from `[build]`.
 
 ### `[test]`
 

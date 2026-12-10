@@ -42,8 +42,10 @@ pub enum InitMode {
 /// - `force_workspace`: create a workspace manifest instead of a package one.
 /// - `lock`: when `force_workspace` is true, populate an explicit `members`
 ///   list via `colcon_scan` instead of writing an empty `[workspace]`.
-/// - `ros_distro`: when `Some`, append a `[resolve]` section with `ros-distro`
-///   and a base overlay for `/opt/ros/<distro>`.
+/// - `ros_distro`: when `Some`, append a `[resolve]` section with `ros-distro`.
+///
+/// A `[build]` section with `profile-dirs = true` is added unless the
+/// directory already has an `install/` (an existing colcon layout is kept).
 /// - `force`: overwrite an existing `rosup.toml`.
 pub fn init(
     dir: &Path,
@@ -77,7 +79,7 @@ pub fn init(
 
     let content = match mode {
         InitMode::Package => generate_package_toml(dir, ros_distro)?,
-        InitMode::Workspace => generate_workspace_toml(ros_distro),
+        InitMode::Workspace => generate_workspace_toml(dir, ros_distro),
         InitMode::WorkspaceLocked => generate_locked_workspace_toml(dir, ros_distro)?,
     };
 
@@ -97,17 +99,13 @@ pub fn init(
 fn generate_package_toml(dir: &Path, ros_distro: Option<&str>) -> Result<String, InitError> {
     let manifest = package_xml::parse_file(&dir.join("package.xml"))?;
     let mut out = format!("[package]\nname = \"{}\"\n", manifest.name);
-    if let Some(distro) = ros_distro {
-        out.push_str(&resolve_section(distro));
-    }
+    out.push_str(&common_sections(dir, ros_distro));
     Ok(out)
 }
 
-fn generate_workspace_toml(ros_distro: Option<&str>) -> String {
+fn generate_workspace_toml(dir: &Path, ros_distro: Option<&str>) -> String {
     let mut out = "[workspace]\n".to_owned();
-    if let Some(distro) = ros_distro {
-        out.push_str(&resolve_section(distro));
-    }
+    out.push_str(&common_sections(dir, ros_distro));
     out
 }
 
@@ -120,15 +118,21 @@ fn generate_locked_workspace_toml(
         return Err(InitError::NoMembers(dir.to_owned()));
     }
     let mut out = format_workspace_toml(&members);
-    if let Some(distro) = ros_distro {
-        out.push_str(&resolve_section(distro));
-    }
+    out.push_str(&common_sections(dir, ros_distro));
     Ok(out)
 }
 
-/// Format a `[resolve]` section with `ros-distro` and the base ROS overlay.
-fn resolve_section(distro: &str) -> String {
-    format!("\n[resolve]\nros-distro = \"{distro}\"\noverlays = [\"/opt/ros/{distro}\"]\n")
+/// `[resolve]` with `ros-distro` (when given) and `[build]` with
+/// `profile-dirs = true` (unless `dir` already has a flat `install/`).
+fn common_sections(dir: &Path, ros_distro: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(distro) = ros_distro {
+        out.push_str(&format!("\n[resolve]\nros-distro = \"{distro}\"\n"));
+    }
+    if !dir.join("install").exists() {
+        out.push_str("\n[build]\nprofile-dirs = true\n");
+    }
+    out
 }
 
 /// Format a `[workspace]` TOML block with an explicit member list.
@@ -361,7 +365,7 @@ mod tests {
         let content = fs::read_to_string(&result.rosup_toml_path).unwrap();
         assert!(content.contains("[resolve]"));
         assert!(content.contains("ros-distro = \"humble\""));
-        assert!(content.contains("\"/opt/ros/humble\""));
+        assert!(content.contains("profile-dirs = true"));
     }
 
     #[test]
@@ -373,7 +377,7 @@ mod tests {
         assert!(content.contains("[workspace]"));
         assert!(content.contains("[resolve]"));
         assert!(content.contains("ros-distro = \"jazzy\""));
-        assert!(content.contains("\"/opt/ros/jazzy\""));
+        assert!(!content.contains("overlays"));
     }
 
     #[test]

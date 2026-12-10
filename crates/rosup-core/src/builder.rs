@@ -11,8 +11,9 @@ use std::process::Command;
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
-use crate::config::{BuildConfig, BuildOverride, TestConfig};
+use crate::config::TestConfig;
 use crate::overlay;
+use crate::profile::{ResolvedProfile, Settings};
 use crate::resolver::store::ProjectStore;
 
 // ── errors ────────────────────────────────────────────────────────────────────
@@ -89,6 +90,7 @@ pub fn build_dep_layer(
     rebuild: bool,
     overlay_env: &HashMap<String, String>,
     dep_packages: &[String],
+    deps_profile: Option<&ResolvedProfile>,
 ) -> Result<(), BuildError> {
     let src = &project_store.src;
 
@@ -138,6 +140,14 @@ pub fn build_dep_layer(
     }
     cmd.envs(overlay_env);
     cmd.env("AMENT_PREFIX_PATH", ament_prefix);
+    // External deps build with the `deps` profile, never the user's.
+    if let Some(profile) = deps_profile {
+        cmd.envs(profile.base.final_env());
+        let args = profile.base.final_cmake_args(&profile.mixins);
+        if !args.is_empty() {
+            cmd.arg("--cmake-args").args(args);
+        }
+    }
     run_colcon(&mut cmd)?;
     Ok(())
 }
@@ -219,41 +229,48 @@ pub struct BuildOptions<'a> {
     pub packages: &'a [String],
     /// `--packages-up-to` instead of `--packages-select`.
     pub include_deps: bool,
-    pub cmake_args: &'a [String],
-    pub release: bool,
-    pub debug: bool,
+    /// The resolved build profile (`profile.rs`).
+    pub profile: &'a ResolvedProfile,
     /// Workspace member packages to skip (from `[workspace] exclude`).
     /// Mapped to `colcon build --packages-skip`.
     pub exclude_packages: &'a [String],
 }
 
 /// Build the user's workspace packages via colcon.
+///
+/// Packages with their own profile settings
+/// (`[profile.<p>.package.<pkg>]`) are rebuilt afterwards in a separate
+/// `--packages-select` call with those settings: colcon has no per-package
+/// CMake arguments.
 pub fn build_workspace(
     project_root: &Path,
     project_store: &ProjectStore,
-    build_cfg: &BuildConfig,
     opts: &BuildOptions<'_>,
     overlay_env: &HashMap<String, String>,
 ) -> Result<(), BuildError> {
-    // Determine packages that have per-package overrides.
-    let override_pkgs: Vec<&str> = build_cfg
-        .overrides
+    let profile = opts.profile;
+    let special: Vec<&String> = profile
+        .packages
         .keys()
-        .filter(|k| opts.packages.is_empty() || opts.packages.iter().any(|p| p == *k))
-        .map(String::as_str)
+        .filter(|k| opts.packages.is_empty() || opts.packages.contains(k))
         .collect();
-
-    // Build all packages without overrides in one colcon invocation.
     let base_packages: Vec<&String> = opts
         .packages
         .iter()
-        .filter(|p| !build_cfg.overrides.contains_key(p.as_str()))
+        .filter(|p| !profile.packages.contains_key(*p))
         .collect();
 
-    // If packages were specified and all of them have overrides, skip the base call.
+    // If packages were specified and all of them have own settings, skip the
+    // base call.
     let skip_base = !opts.packages.is_empty() && base_packages.is_empty();
     if !skip_base {
-        let mut cmd = base_build_cmd(project_root, project_store, build_cfg, opts, overlay_env);
+        let mut cmd = colcon_build_cmd(
+            project_root,
+            project_store,
+            profile,
+            &profile.base,
+            overlay_env,
+        );
         if !opts.packages.is_empty() {
             if opts.include_deps {
                 cmd.arg("--packages-up-to");
@@ -262,31 +279,42 @@ pub fn build_workspace(
             }
             cmd.args(&base_packages);
         }
+        if !opts.exclude_packages.is_empty() {
+            cmd.arg("--packages-skip").args(opts.exclude_packages);
+        }
         run_colcon(&mut cmd)?;
     }
 
-    // Build each package that has overrides in a separate colcon call.
-    for pkg in override_pkgs {
-        let pkg_override = &build_cfg.overrides[pkg];
-        run_colcon(&mut override_build_cmd(
+    for pkg in special {
+        let mut cmd = colcon_build_cmd(
             project_root,
             project_store,
-            build_cfg,
-            pkg,
-            pkg_override,
-            opts,
+            profile,
+            &profile.packages[pkg],
             overlay_env,
-        ))?;
+        );
+        cmd.arg("--packages-select").arg(pkg);
+        run_colcon(&mut cmd)?;
     }
 
+    if let (Some(name), true) = (&profile.name, profile.profile_dirs) {
+        if crate::profile::write_forwarders(project_root, name)? {
+            info!("install/setup.* now point to install/{name}/");
+        } else {
+            warn!(
+                "install/ holds a flat colcon install; its setup scripts were not \
+                 replaced with forwarders to install/{name}/"
+            );
+        }
+    }
     Ok(())
 }
 
-fn base_build_cmd(
+fn colcon_build_cmd(
     project_root: &Path,
     project_store: &ProjectStore,
-    build_cfg: &BuildConfig,
-    opts: &BuildOptions<'_>,
+    profile: &ResolvedProfile,
+    settings: &Settings,
     overlay_env: &HashMap<String, String>,
 ) -> Command {
     let ament_prefix =
@@ -295,80 +323,25 @@ fn base_build_cmd(
     cmd.arg("build").current_dir(project_root);
     cmd.envs(overlay_env);
     cmd.env("AMENT_PREFIX_PATH", ament_prefix);
+    cmd.envs(settings.final_env());
 
-    if build_cfg.symlink_install {
+    if profile.profile_dirs {
+        cmd.arg("--build-base")
+            .arg(profile.build_base(project_root))
+            .arg("--install-base")
+            .arg(profile.install_base(project_root));
+    }
+    if profile.symlink_install {
         cmd.arg("--symlink-install");
     }
-    if let Some(jobs) = build_cfg.parallel_jobs {
+    if let Some(jobs) = profile.parallel_jobs {
         cmd.arg("--parallel-workers").arg(jobs.to_string());
     }
-
-    let cmake_args = merged_cmake_args(
-        &build_cfg.cmake_args,
-        opts.cmake_args,
-        opts.release,
-        opts.debug,
-    );
+    let cmake_args = settings.final_cmake_args(&profile.mixins);
     if !cmake_args.is_empty() {
         cmd.arg("--cmake-args").args(cmake_args);
     }
-    if !opts.exclude_packages.is_empty() {
-        cmd.arg("--packages-skip").args(opts.exclude_packages);
-    }
-
     cmd
-}
-
-fn override_build_cmd(
-    project_root: &Path,
-    project_store: &ProjectStore,
-    build_cfg: &BuildConfig,
-    pkg: &str,
-    pkg_override: &BuildOverride,
-    opts: &BuildOptions<'_>,
-    overlay_env: &HashMap<String, String>,
-) -> Command {
-    let ament_prefix =
-        ament_prefix_with_deps(project_store, &overlay::ament_prefix_path(overlay_env));
-    let mut cmd = Command::new("colcon");
-    cmd.arg("build")
-        .arg("--packages-select")
-        .arg(pkg)
-        .current_dir(project_root);
-    cmd.envs(overlay_env);
-    cmd.env("AMENT_PREFIX_PATH", ament_prefix);
-
-    if build_cfg.symlink_install {
-        cmd.arg("--symlink-install");
-    }
-    let jobs = pkg_override.parallel_jobs.or(build_cfg.parallel_jobs);
-    if let Some(j) = jobs {
-        cmd.arg("--parallel-workers").arg(j.to_string());
-    }
-
-    let cmake_args = merged_cmake_args(
-        &pkg_override.cmake_args,
-        opts.cmake_args,
-        opts.release,
-        opts.debug,
-    );
-    if !cmake_args.is_empty() {
-        cmd.arg("--cmake-args").args(cmake_args);
-    }
-
-    cmd
-}
-
-/// Merge cmake-args from rosup.toml with CLI overrides and build-type shorthands.
-fn merged_cmake_args(base: &[String], extra: &[String], release: bool, debug: bool) -> Vec<String> {
-    let mut args: Vec<String> = base.to_vec();
-    args.extend_from_slice(extra);
-    if release {
-        args.push("-DCMAKE_BUILD_TYPE=Release".to_owned());
-    } else if debug {
-        args.push("-DCMAKE_BUILD_TYPE=Debug".to_owned());
-    }
-    args
 }
 
 // ── test ──────────────────────────────────────────────────────────────────────
@@ -376,6 +349,8 @@ fn merged_cmake_args(base: &[String], extra: &[String], release: bool, debug: bo
 /// Options for `rosup test`.
 pub struct TestOptions<'a> {
     pub packages: &'a [String],
+    /// Selects `build/<profile>` and `install/<profile>` with profile dirs.
+    pub profile: &'a ResolvedProfile,
     pub retest_until_pass: Option<usize>,
     /// Workspace member packages to skip (from `[workspace] exclude`).
     /// Mapped to `colcon test --packages-skip`.
@@ -416,11 +391,17 @@ pub fn test_workspace(
     }
 
     // Print summary regardless of pass/fail.
-    let _ = Command::new("colcon")
+    let mut summary = Command::new("colcon");
+    summary
         .arg("test-result")
         .arg("--verbose")
-        .current_dir(project_root)
-        .status();
+        .current_dir(project_root);
+    if opts.profile.profile_dirs {
+        summary
+            .arg("--test-result-base")
+            .arg(opts.profile.build_base(project_root));
+    }
+    let _ = summary.status();
 
     match last_err {
         Some(e) => Err(e),
@@ -442,6 +423,12 @@ fn build_test_cmd(
     cmd.envs(overlay_env);
     cmd.env("AMENT_PREFIX_PATH", ament_prefix);
 
+    if opts.profile.profile_dirs {
+        cmd.arg("--build-base")
+            .arg(opts.profile.build_base(project_root))
+            .arg("--install-base")
+            .arg(opts.profile.install_base(project_root));
+    }
     if let Some(jobs) = test_cfg.parallel_jobs {
         cmd.arg("--parallel-workers").arg(jobs.to_string());
     }
@@ -490,7 +477,19 @@ pub fn clean(
     } else {
         for pkg in opts.packages {
             for dir in ["build", "install"] {
-                remove_if_exists(&project_root.join(dir).join(pkg))?;
+                let top = project_root.join(dir);
+                remove_if_exists(&top.join(pkg))?;
+                // Profile directories: build/<profile>/<pkg>. A profile
+                // directory is a colcon base of its own (marker files), not
+                // a package directory.
+                for sub in std::fs::read_dir(&top).into_iter().flatten().flatten() {
+                    let base = sub.path();
+                    let is_base = base.join("COLCON_IGNORE").exists()
+                        || base.join(".colcon_install_layout").exists();
+                    if is_base {
+                        remove_if_exists(&base.join(pkg))?;
+                    }
+                }
             }
         }
     }

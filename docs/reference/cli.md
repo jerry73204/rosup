@@ -192,7 +192,12 @@ rosup build [options]
 |-------------------|------------------------------------------------------|
 | `-p, --packages`  | Build only the specified packages                    |
 | `--deps`          | Also build dependencies of selected packages         |
-| `--cmake-args`    | Additional CMake arguments (appended to rosup.toml)    |
+| `--cmake-args`    | Additional CMake arguments, appended last; takes every following argument (put it last) |
+| `--profile <name>` | Build profile (`[profile.<name>]`, or `dev`, `release`, `deps`) |
+| `--release`       | Same as `--profile release`                          |
+| `--debug`         | Same as `--profile dev`                              |
+| `-j, --jobs <N>`  | Packages built concurrently (overrides `parallel-jobs`) |
+| `--compile-jobs <N>` | Compiler jobs within one package (overrides `compile-jobs`) |
 | `--no-resolve`    | Skip dependency resolution (no install, no fetch); already-fetched source deps are still built |
 | `--rebuild-deps`  | Force rebuild of the dep layer from source           |
 | `-y, --yes`       | Install system packages without prompting            |
@@ -201,8 +206,11 @@ rosup build [options]
 | `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
 | `--locked`      | Fail if `rosup.lock` is missing or out of date; never write it |
 | `--frozen`      | `--locked` and `--offline` together |
-| `--release`       | Shorthand for `-DCMAKE_BUILD_TYPE=Release`           |
-| `--debug`         | Shorthand for `-DCMAKE_BUILD_TYPE=Debug`             |
+
+See `[profile.<name>]` in `rosup-toml.md` for how profiles merge. With
+`profile-dirs = true`, output goes to `build/<profile>/` and
+`install/<profile>/`, and `install/setup.*` forward to the last profile
+built.
 
 **Build order:**
 
@@ -243,6 +251,7 @@ rosup test [options]
 |-----------------------|--------------------------------------------|
 | `-p, --packages`      | Test only the specified packages           |
 | `--retest-until-pass` | Retry failed tests up to N times           |
+| `--profile`, `--release`, `--debug` | Which profile's build and install trees to test |
 | `--no-resolve`        | Skip dependency resolution                 |
 | `-y, --yes`           | Install system packages without prompting  |
 | `--no-install`        | Never run a system installer               |
@@ -484,8 +493,12 @@ layer, `install/`) with `ros2 run`. Fails with a hint when the workspace has
 not been built.
 
 ```
-rosup run <package_name> <executable_name> [-- <args>...]
+rosup run [--profile <name> | --release | --debug] <package_name> <executable_name> [-- <args>...]
 ```
+
+With `profile-dirs`, the install tree is `install/<profile>/`: the given
+profile, else the last one built. `launch`, `env`, and `shell` take the
+same flags.
 
 **Examples:**
 

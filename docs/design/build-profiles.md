@@ -5,6 +5,15 @@ options once and runs `rosup build` with at most a few overriding flags.
 
 Related: `docs/reference/rosup-toml.md`, `docs/design/dependency-cache.md`.
 
+> **Status:** Implemented (Phase 3.6) in `crates/rosup-core/src/profile.rs`.
+> Deviations: `-j` does not exist on `run`/`launch`/`env`/`shell` (they
+> only pick an install tree); `install/setup.*` forwarders are not written
+> over a flat colcon install already in `install/`; `rosup init` writes
+> `profile-dirs = true` only when the directory has no `install/` yet. With
+> colcon, packages with their own settings are built a second time in a
+> `--packages-select` call (colcon has no per-package CMake arguments); the
+> native engine applies them directly.
+
 ---
 
 ## Today
