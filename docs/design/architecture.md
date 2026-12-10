@@ -111,8 +111,9 @@ Shared across all projects. Contains only data that is safe to share:
 │   ├── humble-cache.yaml
 │   └── humble-cache.timestamp
 └── src/                          # bare git clones (object store cache)
-    ├── common_interfaces.git/    # bare clone — all objects for this repo
-    └── rclcpp.git/
+    ├── common_interfaces-release.git/  # bloom release repo (default source-ref)
+    ├── common_interfaces.git/    # development repo (source-ref = "dev", overrides)
+    └── rclcpp-release.git/
 ```
 
 Bare clones act as a download cache: git objects are fetched once globally and
@@ -131,8 +132,9 @@ git-ignored and owned entirely by that project.
 │   └── my_pkg/package.xml
 ├── .rosup/                         # per-project, git-ignored
 │   ├── src/                      # git worktrees backed by ~/.rosup/src/*.git
-│   │   ├── common_interfaces/    # worktree @ humble branch
-│   │   └── rclcpp/
+│   │   ├── sensor_msgs/          # worktree @ release/humble/sensor_msgs/<version>
+│   │   └── rclcpp/               # worktree @ release/humble/rclcpp/<version>
+│   ├── refs/                     # URL + ref recorded for each worktree
 │   ├── build/                    # colcon build artifacts for dep layer
 │   └── install/                  # colcon install prefix for dep layer
 ├── build/                        # colcon build for user's packages

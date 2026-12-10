@@ -1,33 +1,47 @@
 use std::{
     collections::HashMap,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use flate2::read::GzDecoder;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Age after which the cache is considered stale and should be refreshed.
 const CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60); // 24 h
 
+/// Distribution cache URL of the default (public) rosdistro index. Equal to
+/// the `distribution_cache` entries of [`DEFAULT_INDEX_URL`], so the default
+/// index itself never needs to be downloaded.
 const CACHE_URL_TEMPLATE: &str = "https://repo.ros2.org/rosdistro_cache/{distro}-cache.yaml.gz";
+
+/// The public rosdistro index (REP-153 format, version 4).
+pub const DEFAULT_INDEX_URL: &str =
+    "https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml";
 
 #[derive(Debug, Error)]
 pub enum RosdistroError {
-    #[error("network error fetching rosdistro cache: {0}")]
+    #[error("network error fetching rosdistro data: {0}")]
     Network(#[from] reqwest::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("failed to decompress cache: {0}")]
     Decompress(std::io::Error),
-    #[error("failed to parse cache YAML: {0}")]
+    #[error("failed to parse rosdistro YAML: {0}")]
     Parse(#[from] serde_yaml::Error),
     #[error("distro \"{0}\" not found in rosdistro index (HTTP {1})")]
     DistroNotFound(String, u16),
     #[error("no cached rosdistro index for \"{0}\" and --offline forbids fetching it")]
     OfflineNoCache(String),
+    #[error("failed to fetch rosdistro index {0} (HTTP {1})")]
+    IndexFetch(String, u16),
+    #[error("distro \"{distro}\" is not listed in rosdistro index {index}")]
+    DistroNotInIndex { distro: String, index: String },
+    #[error("distro \"{distro}\" in rosdistro index {index} has no distribution_cache")]
+    NoDistributionCache { distro: String, index: String },
 }
 
 /// Source repository information for a ROS package.
@@ -35,10 +49,46 @@ pub enum RosdistroError {
 pub struct PackageSource {
     /// Repository name in rosdistro.
     pub repo: String,
-    /// Git clone URL.
+    /// Git clone URL of the development repository (`source.url`).
     pub url: String,
-    /// Branch or tag.
+    /// Development branch (`source.version`).
     pub branch: String,
+    /// The release of this repository in the distro, if any.
+    pub release: Option<ReleaseSource>,
+}
+
+/// The `release` section of a rosdistro repository entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseSource {
+    /// Release (bloom "gbp") repository URL.
+    pub url: String,
+    /// Tag template, e.g. `release/humble/{package}/{version}`.
+    pub tag_template: String,
+    /// Released version including the Debian increment, e.g. `16.0.18-1`.
+    pub version: String,
+}
+
+impl ReleaseSource {
+    /// The release tag for `package`, or `None` when the template has
+    /// placeholders other than `{package}` and `{version}`.
+    pub fn tag_for(&self, package: &str) -> Option<String> {
+        let tag = self
+            .tag_template
+            .replace("{package}", package)
+            .replace("{version}", &self.version);
+        (!tag.contains('{')).then_some(tag)
+    }
+}
+
+/// Which rosdistro index to use: `[resolve] index`, then the
+/// `ROSDISTRO_INDEX_URL` environment variable. `None` means the default
+/// public index.
+pub fn configured_index(config_index: Option<&str>) -> Option<String> {
+    config_index
+        .map(str::to_owned)
+        .or_else(|| std::env::var("ROSDISTRO_INDEX_URL").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s != DEFAULT_INDEX_URL)
 }
 
 /// In-memory rosdistro distribution cache.
@@ -56,25 +106,34 @@ impl DistroCache {
         Self { index }
     }
 
-    /// Load the cache from disk (or download it if missing/stale).
+    /// Load the cache from disk (or download it if missing/stale), using the
+    /// index from `ROSDISTRO_INDEX_URL` or the default public index.
     pub fn load(
         cache_dir: &Path,
         distro: &str,
         force_refresh: bool,
     ) -> Result<Self, RosdistroError> {
-        Self::load_with(cache_dir, distro, force_refresh, false)
+        let index = configured_index(None);
+        Self::load_with(cache_dir, distro, index.as_deref(), force_refresh, false)
     }
 
-    /// Like [`DistroCache::load`], but with `offline = true` never touches the
-    /// network: a stale cache is used as-is and a missing cache is an error.
+    /// Load the distribution cache of `distro`.
+    ///
+    /// - `index`: a custom rosdistro `index.yaml` (URL, `file://` URL, or
+    ///   path); `None` uses the default public index. Each custom index gets
+    ///   its own cache subdirectory.
+    /// - `offline`: never touch the network — a stale cache is used as-is and
+    ///   a missing cache is an error.
     pub fn load_with(
         cache_dir: &Path,
         distro: &str,
+        index: Option<&str>,
         force_refresh: bool,
         offline: bool,
     ) -> Result<Self, RosdistroError> {
-        let cache_path = cache_dir.join(format!("{distro}-cache.yaml"));
-        let ts_path = cache_dir.join(format!("{distro}-cache.timestamp"));
+        let dir = index_cache_dir(cache_dir, index);
+        let cache_path = dir.join(format!("{distro}-cache.yaml"));
+        let ts_path = dir.join(format!("{distro}-cache.timestamp"));
 
         let needs_refresh = if offline {
             if !cache_path.exists() {
@@ -87,7 +146,12 @@ impl DistroCache {
 
         if needs_refresh {
             tracing::info!("fetching rosdistro cache for {distro}");
-            fetch_and_store(distro, &cache_path, &ts_path)?;
+            std::fs::create_dir_all(&dir)?;
+            if let Some(index) = index {
+                std::fs::write(dir.join("index.url"), index)?;
+            }
+            let location = cache_location(distro, index)?;
+            fetch_and_store(distro, &location, &cache_path, &ts_path)?;
         }
 
         let content = std::fs::read_to_string(&cache_path)?;
@@ -134,25 +198,103 @@ impl DistroCache {
     }
 }
 
-// ── cache fetch ───────────────────────────────────────────────────────────────
+// ── index and cache fetch ─────────────────────────────────────────────────────
 
-fn fetch_and_store(distro: &str, cache_path: &Path, ts_path: &Path) -> Result<(), RosdistroError> {
-    let url = CACHE_URL_TEMPLATE.replace("{distro}", distro);
-    let response = reqwest::blocking::get(&url)?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(RosdistroError::DistroNotFound(
-            distro.to_owned(),
-            status.as_u16(),
-        ));
+/// Cache directory for an index: `cache_dir` itself for the default index,
+/// `cache_dir/index-<hash>/` for a custom one.
+fn index_cache_dir(cache_dir: &Path, index: Option<&str>) -> PathBuf {
+    match index {
+        None => cache_dir.to_owned(),
+        Some(index) => {
+            let digest = Sha256::digest(index.as_bytes());
+            let short: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+            cache_dir.join(format!("index-{short}"))
+        }
     }
-    let bytes = response.bytes()?;
+}
 
-    let mut decoder = GzDecoder::new(bytes.as_ref());
-    let mut yaml = String::new();
-    decoder
-        .read_to_string(&mut yaml)
-        .map_err(RosdistroError::Decompress)?;
+/// Where the distribution cache of `distro` lives: the default URL, or the
+/// `distribution_cache` entry of the custom index (relative entries are
+/// resolved against the index location).
+fn cache_location(distro: &str, index: Option<&str>) -> Result<String, RosdistroError> {
+    let Some(index) = index else {
+        return Ok(CACHE_URL_TEMPLATE.replace("{distro}", distro));
+    };
+    let bytes = read_location(index).map_err(|e| match e {
+        RosdistroError::DistroNotFound(_, code) => RosdistroError::IndexFetch(index.into(), code),
+        other => other,
+    })?;
+    let raw: RawIndex = serde_yaml::from_slice(&bytes)?;
+    let entry = raw
+        .distributions
+        .get(distro)
+        .ok_or_else(|| RosdistroError::DistroNotInIndex {
+            distro: distro.to_owned(),
+            index: index.to_owned(),
+        })?;
+    let cache =
+        entry
+            .distribution_cache
+            .as_deref()
+            .ok_or_else(|| RosdistroError::NoDistributionCache {
+                distro: distro.to_owned(),
+                index: index.to_owned(),
+            })?;
+    Ok(resolve_relative(index, cache))
+}
+
+/// Resolve `target` against the location of `base` unless it is absolute
+/// (a URL with a scheme or an absolute path).
+fn resolve_relative(base: &str, target: &str) -> String {
+    if target.contains("://") || Path::new(target).is_absolute() {
+        return target.to_owned();
+    }
+    match base.rfind('/') {
+        Some(i) => format!("{}/{target}", &base[..i]),
+        None => target.to_owned(),
+    }
+}
+
+/// Read a URL (`http(s)://`), `file://` URL, or local path.
+fn read_location(location: &str) -> Result<Vec<u8>, RosdistroError> {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        let response = reqwest::blocking::get(location)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(RosdistroError::DistroNotFound(
+                location.to_owned(),
+                status.as_u16(),
+            ));
+        }
+        return Ok(response.bytes()?.to_vec());
+    }
+    let path = location.strip_prefix("file://").unwrap_or(location);
+    Ok(std::fs::read(path)?)
+}
+
+fn fetch_and_store(
+    distro: &str,
+    location: &str,
+    cache_path: &Path,
+    ts_path: &Path,
+) -> Result<(), RosdistroError> {
+    let bytes = read_location(location).map_err(|e| match e {
+        RosdistroError::DistroNotFound(_, code) => {
+            RosdistroError::DistroNotFound(distro.to_owned(), code)
+        }
+        other => other,
+    })?;
+
+    let yaml = if location.ends_with(".gz") {
+        let mut decoder = GzDecoder::new(bytes.as_slice());
+        let mut yaml = String::new();
+        decoder
+            .read_to_string(&mut yaml)
+            .map_err(RosdistroError::Decompress)?;
+        yaml
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
 
     std::fs::write(cache_path, &yaml)?;
 
@@ -184,6 +326,17 @@ fn is_stale(ts_path: &Path) -> bool {
 // ── YAML serde types ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
+struct RawIndex {
+    #[serde(default)]
+    distributions: HashMap<String, RawIndexDistribution>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawIndexDistribution {
+    distribution_cache: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawDistroCache {
     distribution_file: Vec<RawDistroFile>,
 }
@@ -210,6 +363,14 @@ struct RawSource {
 #[derive(Debug, Deserialize)]
 struct RawRelease {
     packages: Option<Vec<String>>,
+    url: Option<String>,
+    version: Option<String>,
+    tags: Option<RawReleaseTags>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawReleaseTags {
+    release: Option<String>,
 }
 
 // ── index building ────────────────────────────────────────────────────────────
@@ -227,6 +388,14 @@ fn build_index(raw: RawDistroCache) -> HashMap<String, PackageSource> {
             continue;
         }
 
+        let release = repo.release.as_ref().and_then(|r| {
+            Some(ReleaseSource {
+                url: r.url.clone()?,
+                tag_template: r.tags.as_ref()?.release.clone()?,
+                version: r.version.clone()?,
+            })
+        });
+
         // Enumerate packages from release.packages; fall back to repo_name.
         let package_names: Vec<String> = repo
             .release
@@ -239,6 +408,7 @@ fn build_index(raw: RawDistroCache) -> HashMap<String, PackageSource> {
                 repo: repo_name.clone(),
                 url: src.url.clone(),
                 branch: src.version.clone(),
+                release: release.clone(),
             };
             index.insert(pkg, entry);
         }
@@ -261,6 +431,130 @@ mod tests {
         DistroCache {
             index: build_index(raw),
         }
+    }
+
+    #[test]
+    fn parses_release_section() {
+        let cache = load_fixture();
+        let rel = cache
+            .lookup("rclcpp_action")
+            .unwrap()
+            .release
+            .clone()
+            .unwrap();
+        assert_eq!(rel.url, "https://github.com/ros2-gbp/rclcpp-release.git");
+        assert_eq!(rel.version, "16.0.18-1");
+        assert_eq!(
+            rel.tag_for("rclcpp_action").as_deref(),
+            Some("release/humble/rclcpp_action/16.0.18-1")
+        );
+    }
+
+    #[test]
+    fn release_tag_without_package_placeholder() {
+        let cache = load_fixture();
+        let rel = cache.lookup("solo_pkg").unwrap().release.clone().unwrap();
+        assert_eq!(
+            rel.tag_for("solo_pkg").as_deref(),
+            Some("release/humble/1.0.0-1")
+        );
+    }
+
+    #[test]
+    fn release_tag_with_unknown_placeholder_is_rejected() {
+        let rel = ReleaseSource {
+            url: "u".into(),
+            tag_template: "release/{distro}/{package}".into(),
+            version: "1.0.0-1".into(),
+        };
+        assert_eq!(rel.tag_for("p"), None);
+    }
+
+    #[test]
+    fn repo_without_release_has_no_release_source() {
+        let cache = load_fixture();
+        let src = cache.lookup("dev_only_pkg").unwrap();
+        assert!(src.release.is_none());
+        assert_eq!(src.branch, "rolling");
+    }
+
+    #[test]
+    fn configured_index_prefers_config_and_ignores_default() {
+        assert_eq!(
+            configured_index(Some("https://example.com/index.yaml")).as_deref(),
+            Some("https://example.com/index.yaml")
+        );
+        assert_eq!(configured_index(Some(DEFAULT_INDEX_URL)), None);
+        assert_eq!(configured_index(Some("  ")), None);
+    }
+
+    #[test]
+    fn relative_cache_location_resolved_against_index() {
+        assert_eq!(
+            resolve_relative("https://x.org/rosdistro/index.yaml", "humble-cache.yaml.gz"),
+            "https://x.org/rosdistro/humble-cache.yaml.gz"
+        );
+        assert_eq!(
+            resolve_relative("/srv/rosdistro/index.yaml", "humble/cache.yaml"),
+            "/srv/rosdistro/humble/cache.yaml"
+        );
+        assert_eq!(
+            resolve_relative("/srv/index.yaml", "https://cdn.org/c.yaml.gz"),
+            "https://cdn.org/c.yaml.gz"
+        );
+        assert_eq!(
+            resolve_relative("https://x.org/index.yaml", "/abs/c.yaml"),
+            "/abs/c.yaml"
+        );
+    }
+
+    #[test]
+    fn loads_cache_through_private_index() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let index = fixture_path("rosdistro/private-index/index.yaml");
+        let index = index.to_str().unwrap();
+
+        let cache = DistroCache::load_with(tmp.path(), "humble", Some(index), false, false)
+            .expect("load via private index");
+        let src = cache.lookup("private_pkg").unwrap();
+        assert_eq!(src.release.as_ref().unwrap().version, "2.1.0-3");
+
+        // Cached under a per-index directory, not the default cache files.
+        assert!(!tmp.path().join("humble-cache.yaml").exists());
+        let dir = index_cache_dir(tmp.path(), Some(index));
+        assert!(dir.join("humble-cache.yaml").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("index.url")).unwrap(),
+            index
+        );
+
+        // A second, offline load reuses it.
+        DistroCache::load_with(tmp.path(), "humble", Some(index), false, true).unwrap();
+    }
+
+    #[test]
+    fn private_index_errors() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let index = fixture_path("rosdistro/private-index/index.yaml");
+        let index = index.to_str().unwrap();
+
+        let err =
+            DistroCache::load_with(tmp.path(), "jazzy", Some(index), false, false).unwrap_err();
+        assert!(
+            matches!(err, RosdistroError::DistroNotInIndex { .. }),
+            "{err}"
+        );
+
+        let err =
+            DistroCache::load_with(tmp.path(), "noetic", Some(index), false, false).unwrap_err();
+        assert!(
+            matches!(err, RosdistroError::NoDistributionCache { .. }),
+            "{err}"
+        );
+
+        let err =
+            DistroCache::load_with(tmp.path(), "humble", Some(index), false, true).unwrap_err();
+        assert!(matches!(err, RosdistroError::OfflineNoCache(_)), "{err}");
     }
 
     #[test]

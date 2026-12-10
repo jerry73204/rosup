@@ -71,6 +71,12 @@ pub struct ResolveConfig {
     /// Dependency resolution preference.
     #[serde(default)]
     pub source_preference: SourcePreference,
+    /// Which ref of a rosdistro source dep to check out.
+    #[serde(default)]
+    pub source_ref: SourceRef,
+    /// Custom rosdistro `index.yaml` (URL, `file://` URL, or path). Falls back
+    /// to `ROSDISTRO_INDEX_URL`, then the public index.
+    pub index: Option<String>,
     /// Per-dependency source overrides.
     #[serde(default)]
     pub overrides: HashMap<String, DepOverride>,
@@ -131,6 +137,18 @@ pub enum SourcePreference {
     Source,
 }
 
+/// Which ref of a rosdistro source dependency to check out.
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceRef {
+    /// The released version: the bloom release repository at its release
+    /// tag (falls back to the development branch for unreleased repos).
+    #[default]
+    Release,
+    /// The development branch (`source.url` @ `source.version`).
+    Dev,
+}
+
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct DepOverride {
@@ -183,6 +201,28 @@ mod tests {
 
     fn parse(s: &str) -> RosupConfig {
         toml::from_str(s).expect("parse failed")
+    }
+
+    #[test]
+    fn resolve_source_ref_and_index() {
+        let cfg = parse("[package]\nname = \"p\"\n");
+        assert_eq!(cfg.resolve.source_ref, SourceRef::Release);
+        assert_eq!(cfg.resolve.index, None);
+
+        let cfg = parse(
+            r#"[package]
+name = "p"
+
+[resolve]
+source-ref = "dev"
+index = "https://example.com/rosdistro/index.yaml"
+"#,
+        );
+        assert_eq!(cfg.resolve.source_ref, SourceRef::Dev);
+        assert_eq!(
+            cfg.resolve.index.as_deref(),
+            Some("https://example.com/rosdistro/index.yaml")
+        );
     }
 
     #[test]

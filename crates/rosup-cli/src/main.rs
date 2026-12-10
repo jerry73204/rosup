@@ -363,9 +363,11 @@ fn main() -> Result<()> {
         2 => tracing::Level::DEBUG,
         _ => tracing::Level::TRACE,
     };
+    // Logs go to stderr so stdout carries only command output.
     tracing_subscriber::fmt()
         .with_max_level(log_level)
         .with_target(false)
+        .with_writer(std::io::stderr)
         .init();
 
     // If --manifest-path is given, change to its parent directory so all
@@ -1612,14 +1614,30 @@ fn cmd_launch(package_name: String, launch_file: String, args: Vec<String>) -> R
 
 // ── search ────────────────────────────────────────────────────────────────────
 
+/// The rosdistro index for commands that may run outside a project:
+/// `[resolve] index` of the current project, then `ROSDISTRO_INDEX_URL`.
+fn project_index() -> Option<String> {
+    let config_index = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| Project::load_from(&cwd).ok())
+        .and_then(|p| p.config.resolve.index);
+    rosup_core::resolver::rosdistro::configured_index(config_index.as_deref())
+}
+
 fn cmd_search(query: String, distro: Option<String>, limit: usize) -> Result<()> {
     let distro = resolve_distro(distro)?;
     let global = GlobalStore::open().map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     global
         .ensure()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    let cache = DistroCache::load(&global.cache, &distro, false)
-        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let cache = DistroCache::load_with(
+        &global.cache,
+        &distro,
+        project_index().as_deref(),
+        false,
+        false,
+    )
+    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     let results = cache.search(&query, limit);
     if results.is_empty() {
@@ -1657,8 +1675,14 @@ fn cmd_clone(
     global
         .ensure()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    let cache = DistroCache::load(&global.cache, &distro, false)
-        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let cache = DistroCache::load_with(
+        &global.cache,
+        &distro,
+        project_index().as_deref(),
+        false,
+        false,
+    )
+    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     let src = cache.lookup(&package_name).ok_or_else(|| {
         color_eyre::eyre::eyre!(
@@ -1742,6 +1766,11 @@ fn ensure_deps(project: &Project, install: &InstallArgs) -> Result<ResolutionPla
         ));
     }
 
+    if !install.offline {
+        resolver
+            .prune(&plan)
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    }
     let missing = resolver.missing(&plan);
     if !missing.resolved.is_empty() {
         for dep in &missing.resolved {
@@ -1772,6 +1801,14 @@ fn format_method(method: &rosup_core::resolver::ResolutionMethod) -> String {
         }
         ResolutionMethod::Source { repo, url, branch } => {
             format!("source: {repo} ({url} @ {branch})")
+        }
+        ResolutionMethod::Release {
+            repo,
+            url,
+            tag,
+            version,
+        } => {
+            format!("release: {repo} {version} ({url} @ {tag})")
         }
         ResolutionMethod::Override { url, branch, rev } => {
             let loc = rev.as_deref().or(branch.as_deref()).unwrap_or("HEAD");

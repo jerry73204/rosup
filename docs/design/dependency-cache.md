@@ -39,12 +39,12 @@ Related: `docs/design/build-environment.md`, `docs/design/build-profiles.md`,
 | Aspect | Today | Problem |
 |---|---|---|
 | Auto install | ~~`cmd_build` calls `check_deps_resolved`, which only fails on *unresolvable* deps~~ | Fixed (Phase 2.5) |
-| Source version | `rosdistro.rs` uses `source.version` (dev branch, e.g. `humble`) | Builds unreleased code that drifts daily and differs from the apt binary |
+| Source version | ~~`rosdistro.rs` uses `source.version` (dev branch, e.g. `humble`)~~ | Fixed (Phase 2.6) |
 | Version constraints | `version_gte`/`version_lt`/... parsed in `package_xml.rs` | Never checked |
 | Source location | Bare clone in `~/.rosup/src/<repo>.git`, worktree in `<project>/.rosup/src/<repo>` | External sources live inside the user project |
 | Dep artifacts | `<project>/.rosup/build`, `<project>/.rosup/install` | Rebuilt per project; one merged prefix |
 | Dep layer rebuild | ~~`build_dep_layer` skips if `.rosup/install` is non-empty~~ | Fixed (Phase 2.5) |
-| Index location | Hard-coded rosdistro cache URL | No private registry support |
+| Index location | ~~Hard-coded rosdistro cache URL~~ | Fixed (Phase 2.6) |
 
 ---
 
@@ -125,7 +125,16 @@ Properties of bloom release tags:
 
 Single-package repos use `release/{distro}/{version}` (no `{package}`
 placeholder). The template is substituted as given; rosup does not assume a
-shape.
+shape. A template with placeholders other than `{package}` and `{version}`
+is treated as "no release".
+
+Implemented (Phase 2.6) layout: bare clone `~/.rosup/src/<repo>-release.git`
+(separate from the development repo's `<repo>.git`), one worktree per package
+in `.rosup/src/<pkg>/`. Every worktree's URL and ref are recorded in
+`.rosup/refs/<name>`; a worktree recorded from another URL (or an unrecorded
+one where a release checkout belongs) is replaced, and checkouts the plan no
+longer uses are removed (`Resolver::prune`) so the dep layer never sees a
+package twice. A present release tag is never re-fetched.
 
 Repos with a `source` entry but no `release` entry (not released into the
 distro) fall back to `source.url` @ `source.version` with a warning:
@@ -168,9 +177,22 @@ rosup reads the rosdistro **index** instead of a hard-coded cache URL:
 3. Default: `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`
 
 From `index.yaml`, rosup takes `distributions.<distro>.distribution_cache`
-(gzipped cache URL) and `distribution_status` (for `rosup distro list`, see
+and later `distribution_status` (for `rosup distro list`, see
 `build-environment.md`). A private registry is a fork of rosdistro with its
 own `index.yaml`; publishing to it is `bloom-release` against that fork.
+
+Implemented (Phase 2.6) with these details:
+
+- The index may be an `https://` URL, a `file://` URL, or a local path; a
+  relative `distribution_cache` is resolved against the index location, and
+  the cache is gunzipped only when its name ends in `.gz`.
+- For the default index rosup skips downloading `index-v4.yaml` and uses the
+  known cache URL `https://repo.ros2.org/rosdistro_cache/<distro>-cache.yaml.gz`.
+- Each custom index is cached separately in
+  `~/.rosup/cache/index-<sha256 prefix>/` (with an `index.url` note), so
+  switching registries never mixes caches.
+- `search` and `clone` honour the project's `[resolve] index` when run inside
+  a project.
 
 ---
 

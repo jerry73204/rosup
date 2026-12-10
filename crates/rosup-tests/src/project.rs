@@ -161,6 +161,13 @@ pub fn humble_cache_fixture() -> PathBuf {
         .join("../../crates/rosup-core/tests/fixtures/rosdistro/humble-cache-sample.yaml")
 }
 
+/// Path to the private rosdistro index fixture (`index.yaml` with a relative
+/// `distribution_cache`).
+pub fn private_index_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/rosup-core/tests/fixtures/rosdistro/private-index/index.yaml")
+}
+
 /// Populate a fake HOME's rosup cache with the sample humble YAML.
 pub fn install_humble_cache(home: &Path) {
     let cache_dir = home.join(".rosup/cache");

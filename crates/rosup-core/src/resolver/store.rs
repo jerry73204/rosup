@@ -64,6 +64,8 @@ pub struct ProjectStore {
     pub src: PathBuf,
     pub build: PathBuf,
     pub install: PathBuf,
+    /// One file per worktree recording which URL and ref it holds.
+    pub refs: PathBuf,
 }
 
 impl ProjectStore {
@@ -73,6 +75,7 @@ impl ProjectStore {
             src: root.join("src"),
             build: root.join("build"),
             install: root.join("install"),
+            refs: root.join("refs"),
             root,
         }
     }
@@ -90,6 +93,42 @@ impl ProjectStore {
     /// Path to the worktree for a given repository name.
     pub fn worktree(&self, repo_name: &str) -> PathBuf {
         self.src.join(repo_name)
+    }
+
+    /// The `(url, ref)` recorded for a worktree, if any.
+    pub fn read_ref(&self, worktree_name: &str) -> Option<(String, String)> {
+        let text = std::fs::read_to_string(self.refs.join(worktree_name)).ok()?;
+        let mut lines = text.lines();
+        Some((lines.next()?.to_owned(), lines.next()?.to_owned()))
+    }
+
+    /// Record the URL and ref a worktree was checked out from.
+    pub fn write_ref(
+        &self,
+        worktree_name: &str,
+        url: &str,
+        target: &str,
+    ) -> Result<(), StoreError> {
+        std::fs::create_dir_all(&self.refs).map_err(|e| StoreError::Io {
+            path: self.refs.clone(),
+            source: e,
+        })?;
+        let path = self.refs.join(worktree_name);
+        std::fs::write(&path, format!("{url}\n{target}\n"))
+            .map_err(|e| StoreError::Io { path, source: e })
+    }
+
+    /// Remove a worktree directory and its recorded ref.
+    pub fn remove_worktree(&self, worktree_name: &str) -> Result<(), StoreError> {
+        let dir = self.worktree(worktree_name);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| StoreError::Io {
+                path: dir.clone(),
+                source: e,
+            })?;
+        }
+        let _ = std::fs::remove_file(self.refs.join(worktree_name));
+        Ok(())
     }
 }
 
@@ -140,6 +179,33 @@ mod tests {
             store.worktree("rclcpp"),
             tmp.path().join(".rosup/src/rclcpp")
         );
+    }
+
+    #[test]
+    fn project_store_ref_roundtrip_and_remove() {
+        let tmp = TempDir::new().unwrap();
+        let store = ProjectStore::open(tmp.path());
+        assert_eq!(store.read_ref("rclcpp"), None);
+
+        store
+            .write_ref(
+                "rclcpp",
+                "https://x/rclcpp-release.git",
+                "release/humble/rclcpp/1-1",
+            )
+            .unwrap();
+        assert_eq!(
+            store.read_ref("rclcpp"),
+            Some((
+                "https://x/rclcpp-release.git".to_owned(),
+                "release/humble/rclcpp/1-1".to_owned()
+            ))
+        );
+
+        std::fs::create_dir_all(store.worktree("rclcpp")).unwrap();
+        store.remove_worktree("rclcpp").unwrap();
+        assert!(!store.worktree("rclcpp").exists());
+        assert_eq!(store.read_ref("rclcpp"), None);
     }
 
     #[test]

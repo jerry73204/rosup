@@ -1,0 +1,232 @@
+//! rosdistro source deps are checked out from the bloom release repository
+//! at the released tag; `source-ref = "dev"` keeps the development branch;
+//! a custom rosdistro index can be configured (Phase 2.6).
+
+use rosup_tests::project::{private_index_fixture, write_package_xml, write_rosup_toml};
+use rosup_tests::{ShimInvocation, TestEnv};
+use tempfile::TempDir;
+
+/// Make rosdep resolve nothing, so deps fall through to rosdistro source.
+const NO_BINARY: (&str, &str) = ("FAKE_ROSDEP_PACKAGES", "nothing_resolves");
+
+fn project(deps: &[&str], resolve_extra: &str) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    write_package_xml(dir.path(), "my_pkg", deps);
+    write_rosup_toml(
+        dir.path(),
+        &format!(
+            "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n{resolve_extra}"
+        ),
+    );
+    dir
+}
+
+fn has_args(call: &ShimInvocation, expected: &[&str]) -> bool {
+    expected.iter().all(|e| call.args.iter().any(|a| a == e))
+}
+
+fn bare_clone_urls(te: &TestEnv) -> Vec<String> {
+    te.git_calls()
+        .into_iter()
+        .filter(|c| c.args.iter().any(|a| a == "--bare"))
+        .filter_map(|c| c.args.iter().find(|a| a.contains("://")).cloned())
+        .collect()
+}
+
+#[test]
+fn source_dep_checks_out_release_tag() {
+    let proj = project(&["solo_pkg"], "");
+    let te = TestEnv::new().with_cache();
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve"])
+        .assert()
+        .success();
+
+    assert_eq!(
+        bare_clone_urls(&te),
+        vec!["https://github.com/ros2-gbp/solo_pkg-release.git"]
+    );
+    assert!(
+        te.home
+            .path()
+            .join(".rosup/src/solo_pkg-release.git")
+            .exists()
+    );
+    assert!(
+        te.git_calls()
+            .iter()
+            .any(|c| has_args(c, &["worktree", "add", "release/humble/1.0.0-1"])),
+        "worktree must be added at the release tag"
+    );
+    let recorded = std::fs::read_to_string(proj.path().join(".rosup/refs/solo_pkg")).unwrap();
+    assert_eq!(
+        recorded,
+        "https://github.com/ros2-gbp/solo_pkg-release.git\nrelease/humble/1.0.0-1\n"
+    );
+}
+
+#[test]
+fn dry_run_shows_release_version() {
+    let proj = project(&["rclcpp_action"], "");
+    let te = TestEnv::new().with_cache();
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(
+            "release: rclcpp 16.0.18-1 (https://github.com/ros2-gbp/rclcpp-release.git @ release/humble/rclcpp_action/16.0.18-1)",
+        ));
+}
+
+#[test]
+fn packages_of_one_repo_share_a_bare_clone_with_one_worktree_each() {
+    let proj = project(&["sensor_msgs", "std_msgs"], "");
+    let te = TestEnv::new().with_cache();
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve"])
+        .assert()
+        .success();
+
+    assert_eq!(
+        bare_clone_urls(&te),
+        vec!["https://github.com/ros2-gbp/common_interfaces-release.git"],
+        "one bare clone for the release repo"
+    );
+    assert!(proj.path().join(".rosup/src/sensor_msgs").exists());
+    assert!(proj.path().join(".rosup/src/std_msgs").exists());
+    assert!(!proj.path().join(".rosup/src/common_interfaces").exists());
+}
+
+#[test]
+fn source_ref_dev_uses_development_branch() {
+    let proj = project(&["solo_pkg"], "source-ref = \"dev\"\n");
+    let te = TestEnv::new().with_cache();
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve"])
+        .assert()
+        .success();
+
+    assert_eq!(
+        bare_clone_urls(&te),
+        vec!["https://github.com/example/solo_pkg.git"]
+    );
+    assert!(
+        te.git_calls()
+            .iter()
+            .any(|c| has_args(c, &["worktree", "add", "main"]))
+    );
+}
+
+#[test]
+fn unreleased_repo_falls_back_to_development_branch() {
+    let proj = project(&["dev_only_pkg"], "");
+    let te = TestEnv::new().with_cache();
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve"])
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("has no release in humble"));
+
+    assert_eq!(
+        bare_clone_urls(&te),
+        vec!["https://github.com/example/dev_only_pkg.git"]
+    );
+}
+
+#[test]
+fn switching_from_dev_to_release_replaces_checkouts() {
+    let te = TestEnv::new().with_cache();
+    let proj = project(&["sensor_msgs"], "source-ref = \"dev\"\n");
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve"])
+        .assert()
+        .success();
+    // Development checkout is the whole repo, named after it.
+    assert!(proj.path().join(".rosup/src/common_interfaces").exists());
+
+    write_rosup_toml(
+        proj.path(),
+        "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n",
+    );
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve"])
+        .assert()
+        .success();
+
+    // The repo checkout would duplicate sensor_msgs in the dep layer: gone.
+    assert!(!proj.path().join(".rosup/src/common_interfaces").exists());
+    assert!(proj.path().join(".rosup/src/sensor_msgs").exists());
+    let recorded = std::fs::read_to_string(proj.path().join(".rosup/refs/sensor_msgs")).unwrap();
+    assert!(recorded.starts_with("https://github.com/ros2-gbp/common_interfaces-release.git\n"));
+}
+
+#[test]
+fn removed_dependency_checkout_is_pruned() {
+    let te = TestEnv::new().with_cache();
+    let proj = project(&["solo_pkg"], "");
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve"])
+        .assert()
+        .success();
+    assert!(proj.path().join(".rosup/src/solo_pkg").exists());
+
+    write_package_xml(proj.path(), "my_pkg", &["sensor_msgs"]);
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve"])
+        .assert()
+        .success();
+
+    assert!(!proj.path().join(".rosup/src/solo_pkg").exists());
+    assert!(!proj.path().join(".rosup/refs/solo_pkg").exists());
+}
+
+#[test]
+fn private_index_from_environment() {
+    let proj = project(&["private_pkg"], "");
+    let te = TestEnv::new();
+    let index = private_index_fixture();
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(
+            "release: private_pkg 2.1.0-3 (https://git.example.com/private_pkg-release.git",
+        ));
+}
+
+#[test]
+fn private_index_from_rosup_toml_wins_over_environment() {
+    let index = private_index_fixture();
+    let proj = project(
+        &["private_pkg"],
+        &format!("index = \"{}\"\n", index.display()),
+    );
+    let te = TestEnv::new();
+
+    te.cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .env("ROSDISTRO_INDEX_URL", "/nonexistent/index.yaml")
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("private_pkg 2.1.0-3"));
+}

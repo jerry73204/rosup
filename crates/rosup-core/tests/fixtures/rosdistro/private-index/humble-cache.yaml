@@ -1,0 +1,19 @@
+distribution_file:
+- repositories:
+    private_pkg:
+      release:
+        packages:
+        - private_pkg
+        tags:
+          release: release/humble/{package}/{version}
+        url: https://git.example.com/private_pkg-release.git
+        version: 2.1.0-3
+      source:
+        type: git
+        url: https://git.example.com/private_pkg.git
+        version: main
+      status: maintained
+  type: distribution
+  version: 2
+type: cache
+version: 2

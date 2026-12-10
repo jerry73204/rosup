@@ -166,16 +166,21 @@ package name.
 ### Category 5 — rosdistro source (clone from the ROS distribution index)
 
 **Check:** The package name appears in the rosdistro distribution cache
-(e.g. `humble-cache.yaml`) with a source repository URL and branch.
+(e.g. `humble-cache.yaml`, from the index configured by `[resolve] index` /
+`ROSDISTRO_INDEX_URL`) with a source repository.
 
-**Action:** Clone the source repository, build it in the rosup dep layer
-(`.rosup/src/`, `.rosup/install/`).
+**Action:** Check out the package and build it in the rosup dep layer
+(`.rosup/src/`, `.rosup/install/`). With `source-ref = "release"` (default)
+the package comes from the bloom release repository at the release tag of
+the distro's version — one package per tag, one worktree per package, one
+bare clone per release repo (`ResolutionMethod::Release`). Repos without a
+release, or `source-ref = "dev"`, use the development repository at its
+branch, one worktree per repo with sparse checkout of the needed packages
+(`ResolutionMethod::Source`).
 
-**Note:** A single repo may contain many packages. Cloning `navigation2`
-gives `nav2_core`, `nav2_planner`, etc. rosup deduplicates by repo name.
-
-**Example:** `nav2_core` → `https://github.com/ros-planning/navigation2.git`
-@ `humble`.
+**Example:** `nav2_core` → `https://github.com/ros2-gbp/navigation2-release.git`
+@ `release/humble/nav2_core/1.1.18-1` (release), or
+`https://github.com/ros-navigation/navigation2.git` @ `humble` (dev).
 
 ### Category 6 — Unresolved
 

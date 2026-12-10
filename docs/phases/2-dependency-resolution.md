@@ -87,27 +87,35 @@ of truth), `docs/design/dependency-cache.md`, `docs/design/source-repos.md`,
 
 ## Open
 
-### 2.6 Release tags and index location
+### 2.6 Release tags and index location — DONE
 
-**Files:** `resolver/rosdistro.rs`, `config.rs`
+**Files:** `resolver/rosdistro.rs`, `resolver/mod.rs`, `resolver/store.rs`,
+`config.rs`, `main.rs`; tests `rosup-tests/tests/release_source.rs`,
+fixtures `rosdistro/private-index/`
 
-Source deps currently check out the rosdistro **development branch**
-(`source.version`), not the released version. See
-`dependency-cache.md` "Release versions from rosdistro".
+- [x] Parse `release.url`, `release.tags.release`, `release.version`
+  (`ReleaseSource::tag_for`).
+- [x] `ResolutionMethod::Release`: bloom release repo at the release tag;
+  bare clone `<repo>-release.git`, one worktree per package, no sparse
+  checkout; an existing tag is not re-fetched.
+- [x] Repos without `release` fall back to the development branch with a
+  warning.
+- [x] `[resolve] source-ref = "release" | "dev"` (default `release`),
+  independent of `source-preference`.
+- [x] rosdistro index: `[resolve] index` → `ROSDISTRO_INDEX_URL` → default;
+  URL, `file://`, or path; relative `distribution_cache`; per-index cache
+  dir. `search` / `clone` use the project's index.
+- [x] Worktree refs recorded in `.rosup/refs/`; worktrees from another URL
+  replaced; unused checkouts pruned (`Resolver::prune`), e.g. after
+  switching `dev` → `release` or removing a dep.
+- [x] Bare-clone fetch now names `+refs/heads/*:refs/heads/*` and `--tags`
+  (a bare clone has no fetch refspec, so `--refresh` did not update
+  branches).
+- [x] Logs go to stderr (they were printed to stdout).
+- [x] Fixtures and docs (`rosup-toml.md` `index`, `source-ref`).
 
-- [ ] Parse `release.url`, `release.tags.release`, `release.version`.
-- [ ] Check out the release tag (`{package}`, `{version}` substituted) from
-  the release repo. One package per tag, so no sparse checkout on this path.
-- [ ] Repos without `release` fall back to `source.version` with a warning.
-- [ ] `[resolve] source-ref = "release" | "dev"` (default `release`); `dev`
-  keeps the development-branch behaviour. Independent of
-  `source-preference`.
-- [ ] Read the rosdistro `index.yaml`: `[resolve] index`, then
-  `ROSDISTRO_INDEX_URL`, then the default `index-v4.yaml`; take
-  `distribution_cache` from it (private registries = rosdistro forks).
-- [ ] Fixtures: extend `rosdistro/humble-cache-sample.yaml`; add
-  `rosdistro/index-v4-sample.yaml`.
-- [ ] Update `docs/reference/rosup-toml.md` (`index`, `source-ref`).
+Not covered: repos that have a `release` but no `source` entry are still
+skipped by the cache parser.
 
 ### 2.7 Version constraints (REP-140)
 

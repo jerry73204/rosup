@@ -51,6 +51,12 @@ distribution_file:
         url: https://github.com/example/solo_pkg.git
         version: main
       status: maintained
+    dev_only_pkg:
+      source:
+        type: git
+        url: https://github.com/example/dev_only_pkg.git
+        version: rolling
+      status: developed
     svn_repo:
       source:
         type: svn
