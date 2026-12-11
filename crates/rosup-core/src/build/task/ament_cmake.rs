@@ -112,6 +112,27 @@ fn cmake_env(env: &HashMap<String, String>) -> HashMap<String, String> {
     env
 }
 
+/// colcon-cmake's make arguments: `-- -j<N> -l<N>` with N the usable CPU
+/// count (the load limit keeps parallel package builds from
+/// oversubscribing), unless `MAKEFLAGS` already sets jobs or a load limit.
+fn make_job_args(env: &HashMap<String, String>) -> Vec<String> {
+    let makeflags = env.get("MAKEFLAGS").map(String::as_str).unwrap_or("");
+    let sets_jobs = makeflags.split_whitespace().any(|f| {
+        let f = f.trim_start_matches('-');
+        f.starts_with("jobs")
+            || f.starts_with("load-average")
+            || ((f.starts_with('j') || f.starts_with('l'))
+                && f[1..].chars().all(|c| c.is_ascii_digit()))
+    });
+    if sets_jobs {
+        return Vec::new();
+    }
+    let Ok(jobs) = std::thread::available_parallelism() else {
+        return Vec::new();
+    };
+    vec!["--".into(), format!("-j{jobs}"), format!("-l{jobs}")]
+}
+
 /// The arguments of the last successful configure, one per line.
 const LAST_ARGS: &str = "rosup_cmake_args.last";
 
@@ -183,14 +204,15 @@ impl AmentCmakeBuildTask {
     }
 
     fn cmake_build(&self, ctx: &BuildContext) -> Result<(), TaskError> {
-        let mut args = vec!["--build", ctx.build_base.to_str().unwrap_or(".")];
-        let jobs_str;
+        let mut args: Vec<String> = vec!["--build".into(), ctx.build_base.display().to_string()];
         if let Some(jobs) = ctx.parallel_jobs {
-            jobs_str = jobs.to_string();
-            args.push("--parallel");
-            args.push(&jobs_str);
+            args.push("--parallel".into());
+            args.push(jobs.to_string());
+        } else if ctx.build_base.join("Makefile").exists() {
+            args.extend(make_job_args(&ctx.env));
         }
-        run_command("cmake", &args, &ctx.source_path, &cmake_env(&ctx.env))
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_command("cmake", &arg_refs, &ctx.source_path, &cmake_env(&ctx.env))
     }
 
     fn cmake_install(&self, ctx: &BuildContext) -> Result<(), TaskError> {
@@ -353,6 +375,21 @@ mod tests {
         assert!(needs_configure(&build, &configure_args(&ctx)));
         task.build(&ctx).unwrap();
         assert!(!needs_configure(&build, &configure_args(&ctx)));
+    }
+
+    #[test]
+    fn make_job_args_follow_colcon_unless_makeflags_set_them() {
+        let jobs = std::thread::available_parallelism().unwrap();
+        assert_eq!(
+            make_job_args(&HashMap::new()),
+            ["--".to_owned(), format!("-j{jobs}"), format!("-l{jobs}")]
+        );
+        for flags in ["-j4", "j", "--jobs=2", "-l8", "--load-average 3", "-k -j"] {
+            let env = HashMap::from([("MAKEFLAGS".to_owned(), flags.to_owned())]);
+            assert!(make_job_args(&env).is_empty(), "{flags}");
+        }
+        let env = HashMap::from([("MAKEFLAGS".to_owned(), "-k --silent".to_owned())]);
+        assert_eq!(make_job_args(&env).len(), 3);
     }
 
     #[test]
