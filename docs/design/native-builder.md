@@ -20,22 +20,24 @@ including colcon's `_local_setup_util_sh.py` (`install_scripts.rs`), the DSV
 parser and environment builder (`dsv.rs`), fingerprinting
 (`fingerprint.rs`), and the parallel executor (`executor.rs`).
 
-They are **not yet wired into `rosup build`**, which still shells out to
-colcon (`crates/rosup-core/src/builder.rs`). The remaining work is tracked in
-`docs/phases/3-build.md`: 3.3 (PyO3 bridge), 3.4 (subprocess plugin
-protocol), and 3.5 (wiring, with `--native` / `--colcon` flags). The default
-stays `--colcon` until the native engine compatibility suite in
-`docs/phases/7-testing.md` 7.3 passes.
+They are wired into `rosup build` / `rosup test` behind `--native` (or
+`[build] engine = "native"`); colcon stays the default. Colcon plugins run
+through the PyO3 bridge (`task/pyo3_bridge.rs`, cargo feature `pyo3`) or a
+`rosup-task-<type>` executable. The compatibility suite
+(`docs/phases/7-testing.md` 7.3) passes, and the workspace smoke tests
+(7.4) record the comparison on Autoware and two Rust + CUDA workspaces.
 
-There is no built-in plain `cmake` task. Only `ament_cmake` and
-`ament_python` are built in.
+The `ament_cmake` task also builds plain `cmake` packages. As colcon-ros
+does, it adds every `AMENT_PREFIX_PATH` entry to `CMAKE_PREFIX_PATH`,
+leaves `BUILD_TESTING` to the package default, and reconfigures when the
+cache or build file is missing or the arguments changed.
 
 ---
 
 ## Overview
 
 ```
-rosup build --native            (planned, phase 3.5)
+rosup build --native
   │
   ├─ 1. Discover packages    (colcon_scan)
   ├─ 2. Parse deps & topo    (BuildGraph, topo.rs)
@@ -476,7 +478,7 @@ runs once after all packages are built:
 ## 6. Full Build Flow
 
 ```
-rosup build --native            (planned, phase 3.5)
+rosup build --native
   │
   ├─ Load rosup.toml
   ├─ Discover packages (colcon_scan)
@@ -510,10 +512,9 @@ rosup build --native            (planned, phase 3.5)
 | C    | Colcon hook generation (`hook/` dir) | A       | Done (`post_install.rs`)    |
 | D    | Top-level install scripts            | A, C    | Done (`install_scripts.rs`) |
 | E    | Parallel executor                    | none    | Done (`executor.rs`)        |
-| F    | PyO3 bridge                          | E       | Open: phase 3.3             |
-| G    | Subprocess plugin protocol           | E       | Open: phase 3.4             |
-| H    | Wire into `rosup build` (`--native`) | A–E     | Open: phase 3.5             |
+| F    | PyO3 bridge                          | E       | Done (`task/pyo3_bridge.rs`) |
+| G    | Subprocess plugin protocol           | E       | Done (`task/subprocess.rs`) |
+| H    | Wire into `rosup build` (`--native`) | A–E     | Done (`engine.rs`)          |
 
-`--native` becomes the default only after the compatibility suite in
-`docs/phases/7-testing.md` 7.3 passes; until then `rosup build` keeps
-delegating to colcon.
+Whether `--native` becomes the default is decided from the 7.4 smoke
+results (`docs/phases/7-testing.md`).
