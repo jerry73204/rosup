@@ -110,6 +110,8 @@ pub struct Dependencies {
     pub build_depend: Vec<Dependency>,
     pub build_export_depend: Vec<Dependency>,
     pub buildtool_depend: Vec<Dependency>,
+    /// `<buildtool_export_depend>` — build tools needed by dependents.
+    pub buildtool_export_depend: Vec<Dependency>,
     pub exec_depend: Vec<Dependency>,
     pub test_depend: Vec<Dependency>,
     pub doc_depend: Vec<Dependency>,
@@ -126,6 +128,7 @@ impl Dependencies {
             .chain(&self.build_depend)
             .chain(&self.build_export_depend)
             .chain(&self.buildtool_depend)
+            .chain(&self.buildtool_export_depend)
             .chain(&self.exec_depend)
             .chain(&self.test_depend)
             .chain(&self.doc_depend)
@@ -271,6 +274,10 @@ pub fn parse_str(xml: &str, path: &Path) -> Result<PackageManifest, PackageXmlEr
                     "buildtool_depend" => {
                         deps.buildtool_depend.push(make_dep(text, &state.version));
                     }
+                    "buildtool_export_depend" => {
+                        deps.buildtool_export_depend
+                            .push(make_dep(text, &state.version));
+                    }
                     "exec_depend" => deps.exec_depend.push(make_dep(text, &state.version)),
                     "test_depend" => deps.test_depend.push(make_dep(text, &state.version)),
                     "doc_depend" => deps.doc_depend.push(make_dep(text, &state.version)),
@@ -356,6 +363,17 @@ mod tests {
             Dependencies::names(&manifest.deps.exec_depend),
             vec!["sensor_msgs"]
         );
+    }
+
+    #[test]
+    fn parses_buildtool_export_depend() {
+        let manifest =
+            parse_str(&fixture("package_xml/buildtool_export.xml"), &dummy_path()).unwrap();
+        assert_eq!(
+            Dependencies::names(&manifest.deps.buildtool_export_depend),
+            vec!["ament_cmake_auto", "ament_lint_auto"]
+        );
+        assert!(manifest.deps.all().contains(&"ament_lint_auto"));
     }
 
     #[test]

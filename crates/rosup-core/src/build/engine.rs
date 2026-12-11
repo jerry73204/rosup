@@ -109,6 +109,7 @@ pub fn node_for(dir: &Path, m: &PackageManifest, with_tests: bool) -> PackageNod
         .iter()
         .cloned()
         .chain(names(&d.exec_depend))
+        .chain(names(&d.buildtool_export_depend))
         .collect();
     PackageNode {
         name: m.name.clone(),
@@ -149,6 +150,7 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
             let mut deps: Vec<String> = names(&m.deps.depend)
                 .chain(names(&m.deps.exec_depend))
                 .chain(names(&m.deps.build_export_depend))
+                .chain(names(&m.deps.buildtool_export_depend))
                 .collect();
             deps.sort();
             deps.dedup();

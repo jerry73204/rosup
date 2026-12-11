@@ -77,4 +77,5 @@ compare-native *args:
 # Check and test the PyO3 colcon-plugin bridge (needs libpython and colcon)
 test-pyo3:
     cargo clippy -p rosup --features pyo3 --all-targets -- -D warnings
-    cargo nextest run -p rosup-core --features pyo3 --run-ignored ignored-only -E 'test(pyo3_bridge)'
+    # LC_ALL=C: plugins must still read UTF-8 files (see pyo3_bridge::preinitialize)
+    LC_ALL=C cargo nextest run -p rosup-core --features pyo3 --run-ignored ignored-only -E 'test(pyo3_bridge)'

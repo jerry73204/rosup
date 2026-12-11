@@ -22,7 +22,7 @@
 
 use std::ffi::CString;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 
 use pyo3::prelude::*;
 use serde::Serialize;
@@ -197,6 +197,28 @@ pub struct ColconPluginTask {
     build_type: String,
 }
 
+/// Pre-initialize the interpreter with Python's own (not the embedding)
+/// configuration, as the `python3` command does: under a C or POSIX locale
+/// it then runs in UTF-8 mode, so plugins reading UTF-8 files do not fail
+/// with `UnicodeDecodeError` when rosup runs with a bare environment.
+fn preinitialize() {
+    static PREINIT: Once = Once::new();
+    PREINIT.call_once(|| {
+        // SAFETY: called once, before pyo3 initializes the interpreter
+        // (skipped if something else already did); PyPreConfig is filled
+        // in by CPython before it is read.
+        unsafe {
+            if pyo3::ffi::Py_IsInitialized() != 0 {
+                return;
+            }
+            let mut pre = std::mem::MaybeUninit::<pyo3::ffi::PyPreConfig>::uninit();
+            pyo3::ffi::PyPreConfig_InitPythonConfig(pre.as_mut_ptr());
+            let pre = pre.assume_init();
+            let _ = pyo3::ffi::Py_PreInitialize(&pre);
+        }
+    });
+}
+
 fn driver(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let code = CString::new(DRIVER).expect("driver has no NUL");
     PyModule::from_code(py, &code, c"rosup_colcon_bridge.py", c"rosup_colcon_bridge")
@@ -206,6 +228,7 @@ impl ColconPluginTask {
     /// The colcon plugin for `build_type`, if colcon and such a plugin are
     /// importable.
     pub fn find(build_type: &str) -> Result<Option<Self>, TaskError> {
+        preinitialize();
         Python::attach(|py| -> PyResult<Option<Self>> {
             let found = driver(py)?.call_method1("find", (build_type, "build"))?;
             Ok((!found.is_none()).then(|| Self {
@@ -248,6 +271,7 @@ impl ColconPluginTask {
         let env = serde_json::to_string(&ctx.env).map_err(|e| TaskError::Other(e.to_string()))?;
         let cmd = format!("colcon {verb} task for {}", self.build_type);
         let _serial = RUN.lock().unwrap_or_else(|e| e.into_inner());
+        preinitialize();
         let rc = Python::attach(|py| -> PyResult<i32> {
             augment_workspace(py)?;
             driver(py)?
@@ -302,12 +326,30 @@ mod tests {
         }
     }
 
+    /// The interpreter reads and writes files as UTF-8 even under the C
+    /// locale (run with `LC_ALL=C` to exercise it).
+    #[test]
+    #[ignore = "requires libpython; run with `just test-pyo3`"]
+    fn pyo3_bridge_interpreter_uses_utf8() {
+        preinitialize();
+        let encoding: String = Python::attach(|py| {
+            py.import("locale")
+                .unwrap()
+                .call_method1("getpreferredencoding", (false,))
+                .unwrap()
+                .extract()
+                .unwrap()
+        });
+        assert_eq!(encoding.to_lowercase().replace('-', ""), "utf8");
+    }
+
     /// A mock colcon plugin (fixture `colcon_mock_plugin`) is found through
     /// its entry point and run with rosup's context.
     #[test]
     #[ignore = "requires colcon-core; run with `just test-pyo3`"]
     fn runs_a_mock_colcon_plugin() {
         let plugin = crate::test_helpers::fixture_path("colcon_mock_plugin");
+        preinitialize();
         Python::attach(|py| {
             py.import("sys")
                 .unwrap()
