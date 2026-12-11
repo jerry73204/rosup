@@ -75,10 +75,12 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
 
 ## 6.6 Open questions
 
-- **Non-Ubuntu hosts:** apt and the official archives cover Ubuntu only.
-  RoboStack (conda) is the other widely used binary source; decide whether
-  `rosup distro install --conda` is in scope. Today such hosts set
-  `[resolve] distro-prefix`.
+- **Non-Ubuntu hosts:** decided 2026-12-11 — only Ubuntu is supported for
+  now; other Linux distributions, macOS and Windows (RoboStack/conda among
+  the options) are future work. Such hosts can set `[resolve] distro-prefix`.
+- **Registry server:** features ranked against existing ROS services in
+  `docs/design/registry-server-study.md`; direction (existing services only,
+  a metadata overlay, or a self-service registry) to be chosen.
 - **pip deps:** decided in Phase 2.10 (`--user` install, PEP 668 hint).
 - **`rosup cache gc` and source checkouts:** gc removes cached builds only;
   whether it should also prune `src/` checkouts no project links to is

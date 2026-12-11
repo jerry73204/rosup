@@ -94,6 +94,7 @@ installs them.
 | Debian, Fedora, RHEL | no | no (archives are built for Ubuntu) |
 | macOS, Windows | no | no |
 
+Only Ubuntu is supported for now; the other rows are future work.
 Hosts without either method set `[resolve] distro-prefix` to a distro built
 from source or installed another way (for example RoboStack/conda; whether
 rosup should install those itself is an open question in Phase 6).

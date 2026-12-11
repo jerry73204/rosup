@@ -68,34 +68,33 @@ see `docs/testing/real-world-edge-cases.md`.
 - [x] Suite `inspect`: `tree`, `list`, dynamic completions, implicit package
   scope, `clean` with nothing to clean.
 
+### 7.3 Native engine compatibility suite — DONE
+
+ROS tier, `rosup-tests/tests/native_compat.rs` on the `native_ros_ws`
+fixture (C++ library, C++ executable using it, Python package), built with
+`rosup build --native` and with colcon:
+
+- [x] Install trees identical (except PowerShell scripts); ament_python
+  hooks under `share/<pkg>/hook/` like colcon-ros.
+- [x] `source install/setup.bash` gives the same `AMENT_PREFIX_PATH`,
+  `CMAKE_PREFIX_PATH`, `PATH`, `LD_LIBRARY_PATH`, `PKG_CONFIG_PATH`,
+  `PYTHONPATH`; a package built later is picked up on re-source.
+- [x] `ros2 run` of the C++ and Python executables works.
+- [x] `-j 1` build order equals `colcon list --topological-order` (the
+  scheduler now hands out ready packages in colcon's order).
+- [x] `--symlink-install` links like colcon (C++; Python packages are always
+  installed in full). `--continue-on-error` is covered by the shim tier
+  (`native_build.rs`).
+- [x] DSV-built `/opt/ros/humble` environment equals the bash-sourced one
+  (`ros_env::tests::native_matches_bash_for_installed_distro`).
+- [x] PyO3 bridge runs a mock colcon plugin (fixture `colcon_mock_plugin`,
+  `just test-pyo3`).
+- [x] `just test-ros` runs every `#[ignore]`d test; the ROS-tier unit tests
+  in `build/task/` were stale and are fixed.
+
 ---
 
 ## Open
-
-### 7.3 Native engine compatibility suite
-
-Gates Phase 3.5 (making `--native` the default).
-
-- [ ] `rosup-tests/tests/native_build.rs` (ROS tier): minimal ament_cmake
-  and ament_python packages built natively; install layout checked.
-- [ ] Multi-package workspace: build order matches
-  `colcon list --topological-order`.
-- [ ] `--symlink-install` creates symlinks; `--continue-on-error` does not
-  block independent packages.
-- [ ] Environment diff: `source install/setup.bash` of a rosup-built
-  workspace gives the same `AMENT_PREFIX_PATH`, `CMAKE_PREFIX_PATH`, `PATH`,
-  `LD_LIBRARY_PATH`, `PKG_CONFIG_PATH`, `PYTHONPATH` as a colcon-built one;
-  a package installed later is picked up on re-source.
-- [ ] Environment diff: DSV-built environment of `/opt/ros/<distro>` equals
-  the bash-sourced one (also gates Phase 4.3).
-- [ ] `ros2 run <pkg> <node>` works after sourcing a natively built install.
-- [ ] ament_python layout: rosup's `environment.rs` writes `environment/`
-  hooks and `local_setup.*` for ament_python packages, while colcon-ros puts
-  these hooks under `hook/` — confirm against a colcon-built install and fix.
-- [ ] PyO3 bridge with a mock Python plugin (with Phase 3.3).
-- [ ] `just test-ros` filter covers every `#[ignore]` ROS test (today it
-  selects only `build::task::`, so the real-ROS test in `build/dsv.rs`
-  never runs).
 
 ### 7.4 Workspace smoke tests and benchmarks
 
