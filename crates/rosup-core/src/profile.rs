@@ -149,6 +149,19 @@ impl ResolvedProfile {
     }
 }
 
+/// Every selectable profile name: the built-ins (`dev`, `release`,
+/// `deps`) and the project's `[profile.<name>]` tables, sorted.
+pub fn names(config: Option<&RosupConfig>) -> Vec<String> {
+    let mut names: Vec<String> = BUILT_IN
+        .iter()
+        .map(|(n, _)| (*n).to_owned())
+        .chain(config.into_iter().flat_map(|c| c.profile.keys().cloned()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Whether the project uses profiles: any `[profile.*]` or
 /// `profile-dirs = true`. Others keep the pre-profile behaviour.
 pub fn uses_profiles(config: &RosupConfig) -> bool {
@@ -482,6 +495,13 @@ mod tests {
 
     fn args(p: &ResolvedProfile, pkg: &str) -> Vec<String> {
         p.for_package(pkg).final_cmake_args(&p.mixins)
+    }
+
+    #[test]
+    fn names_lists_builtins_and_declared() {
+        assert_eq!(names(Some(&config(""))), ["deps", "dev", "release"]);
+        let cfg = config("[profile.ci]\ninherits = \"release\"\n[profile.dev]\n");
+        assert_eq!(names(Some(&cfg)), ["ci", "deps", "dev", "release"]);
     }
 
     #[test]

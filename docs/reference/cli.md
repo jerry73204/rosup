@@ -192,7 +192,8 @@ rosup build [options]
 
 | Option            | Description                                          |
 |-------------------|------------------------------------------------------|
-| `-p, --packages`  | Build only the specified packages                    |
+| `-p, --packages`  | Build only the specified packages (default: see package scope below) |
+| `--workspace`     | Build every member, even from inside a member directory |
 | `--deps`          | Also build dependencies of selected packages         |
 | `--cmake-args`    | Additional CMake arguments, appended last; takes every following argument (put it last) |
 | `--profile <name>` | Build profile (`[profile.<name>]`, or `dev`, `release`, `deps`) |
@@ -217,6 +218,14 @@ See `[profile.<name>]` in `rosup-toml.md` for how profiles merge. With
 `profile-dirs = true`, output goes to `build/<profile>/` and
 `install/<profile>/`, and `install/setup.*` forward to the last profile
 built.
+
+**Package scope:** with no `-p`, running from inside a workspace member's
+directory (or any directory below it) scopes the command to that member,
+like Cargo. `--workspace` selects every member instead; an explicit `-p`
+always wins. The scope is printed to stderr first (`Scope: my_pkg (current
+directory; --workspace for all packages)`, `Scope: workspace`, or the `-p`
+list). From the workspace root, or in a single-package project, the whole
+project is used.
 
 **Build order:**
 
@@ -257,7 +266,8 @@ rosup test [options]
 
 | Option                | Description                                |
 |-----------------------|--------------------------------------------|
-| `-p, --packages`      | Test only the specified packages           |
+| `-p, --packages`      | Test only the specified packages (default: the member containing the current directory, as for `rosup build`) |
+| `--workspace`         | Test every member, even from inside a member directory |
 | `--retest-until-pass` | Retry failed tests up to N times           |
 | `--profile`, `--release`, `--debug` | Which profile's build and install trees to test |
 | `--native`, `--colcon`, `--merge-install` | As for `rosup build` |
@@ -495,6 +505,79 @@ rosup source remove my-nav2
 
 ---
 
+### `rosup tree`
+
+Show the project's packages and their direct dependencies, each annotated
+with how it resolves (`docs/design/dependency-model.md`): `workspace`,
+`ament`, `rosdep: <system packages>`, `source: <repo> @ <branch>`,
+`release: <repo>`, `repos: <source> @ <rev>`, `override: <url> @ <rev>`,
+`unresolved`, or `ignored` (`ignore-deps`). Versions are shown when known
+(member versions, installed ament versions, rosdistro release versions).
+Classification only plans: nothing is installed or fetched. Like
+`resolve`, it runs in the project environment.
+
+```
+rosup tree [-p <pkg>] [-i <dep> | -d] [--edges <kinds>] [--source-only] [--offline]
+```
+
+| Option | Description |
+|---|---|
+| `-p, --package <pkg>` | Show only this package |
+| `-i, --invert <dep>` | Show the packages that depend on `<dep>` |
+| `-d, --duplicates` | Show deps shared by two or more packages, most used first |
+| `--edges <kinds>` | Comma-separated `build`, `exec`, `test`, `doc` (default: all). `build` = `depend`, `build_depend`, `build_export_depend`, `buildtool_depend`; `exec` = `depend`, `exec_depend` |
+| `--source-only` | Classify as `rosup resolve --source-only` would (no rosdep) |
+| `--offline` | Never fetch the rosdistro index |
+
+```
+$ rosup tree -p cpp_pkg
+cpp_pkg v0.2.0
+├── rclcpp v16.0.18-1 [ament]
+├── ament_cmake [ament]
+├── py_pkg v0.1.0 [workspace]
+└── cgal [rosdep: libcgal-dev]
+
+$ rosup tree -i rclcpp
+rclcpp v16.0.18-1 [ament]
+├── cpp_pkg v0.2.0
+└── py_pkg v0.1.0
+
+$ rosup tree -d
+rclcpp     2 packages  [ament] v16.0.18-1
+```
+
+---
+
+### `rosup list`
+
+List the project's packages, executables, or launch files without building
+(`docs/features/list.md`).
+
+```
+rosup list pkgs     [-p <pkg>] [--json | -q]
+rosup list nodes    [-p <pkg>] [--json | -q]
+rosup list launches [-p <pkg>] [--json | -q]
+```
+
+- `pkgs` — name, version, build type, path.
+- `nodes` — executables found statically: `add_executable` and
+  `ament_auto_add_executable` in `CMakeLists.txt` (not `IMPORTED` /
+  `ALIAS`), the `EXECUTABLE` of `rclcpp_components_register_node`, and
+  `console_scripts` entry points in `setup.py` / `setup.cfg`.
+  `${PROJECT_NAME}` and single-value `set()` variables are expanded; targets
+  created in loops or CMake functions are not found.
+- `launches` — names of `.py`, `.xml`, `.yaml`, `.yml`, and `.launch` files
+  under the package's `launch/` directory (recursively): the name
+  `rosup launch <pkg> <file>` takes.
+
+| Option | Description |
+|---|---|
+| `-p, --package <pkg>` | Only this package |
+| `--json` | JSON array, one object per package with every field: `package`, `version`, `build_type`, `path`, `nodes`, `launches` |
+| `-q, --quiet` | Only names (package, node, or launch file), one per line |
+
+---
+
 ### `rosup run`
 
 Run a ROS node in the project environment (base distro, overlays, dep
@@ -631,17 +714,26 @@ hint: rerun with --yes to install them (no TTY to prompt on), or run the command
 
 ### `rosup completions`
 
-Shell completions (static: subcommands and flags).
+Shell completions.
 
 ```
-rosup completions <shell> [--install | --print]
+rosup completions <shell> [--install | --print] [--static]
 ```
 
 | Option      | Description                                                         |
 |-------------|---------------------------------------------------------------------|
 | (none)      | Print installation instructions for `<shell>`                       |
 | `--install` | Write the script to the shell's completion directory (bash, zsh, fish) |
-| `--print`   | Print the raw script to stdout (any `clap_complete` shell)          |
+| `--print`   | Print the raw script to stdout                                      |
+| `--static`  | Commands and flags only, without calling back into `rosup`          |
+
+The default script (bash, zsh, fish, elvish, powershell) asks `rosup` for
+candidates while completing (`COMPLETE=<shell> rosup -- <words>`), so it
+also completes values from the project in the current directory: package
+names for `-p` (build, test, add, remove, clean, tree, list), executables for
+`rosup run <pkg>`, launch files for `rosup launch <pkg>`, and profile names
+(built-ins plus `[profile.*]`) for `--profile`. Re-run `--install` after
+upgrading rosup.
 
 ---
 
@@ -679,7 +771,8 @@ rosup clean [options]
 | `--deps --src`  | Also remove the `.rosup/src/` links (checkouts stay in the shared cache) |
 | `-p, --packages` | Clean only the specified packages from `build/` and `install/` |
 
-Default (no flags): removes `build/` and `log/` only.
+Default (no flags): removes `build/` and `log/` only. Prints `Nothing to
+clean.` when none of the selected artifacts exist.
 
 **Examples:**
 

@@ -138,6 +138,24 @@ impl Project {
         }
     }
 
+    /// The workspace member whose source directory contains `dir` (the
+    /// innermost one), for implicit `-p` scoping. `None` in package mode,
+    /// at the workspace root, or outside every member.
+    pub fn member_at(&self, dir: &Path) -> Result<Option<String>, ProjectError> {
+        if self.config.workspace.is_none() {
+            return Ok(None);
+        }
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        let dir = canon(dir);
+        Ok(self
+            .member_dirs()?
+            .into_iter()
+            .map(|(member_dir, m)| (canon(&member_dir), m.name))
+            .filter(|(member_dir, _)| dir.starts_with(member_dir))
+            .max_by_key(|(member_dir, _)| member_dir.components().count())
+            .map(|(_, name)| name))
+    }
+
     /// Collect all unique external dependency names.
     ///
     /// In workspace mode, deps whose names match workspace member package
@@ -416,6 +434,24 @@ mod tests {
         let nested = tmp.path().join("a/b/c");
         fs::create_dir_all(&nested).unwrap();
         assert_eq!(find_root(&nested).unwrap(), tmp.path());
+    }
+
+    #[test]
+    fn member_at_finds_enclosing_member() {
+        let tmp = TempDir::new().unwrap();
+        copy_fixture_dir("workspaces/list_ws", tmp.path());
+        let project = Project::load_at(tmp.path()).unwrap();
+        let cpp = tmp.path().join("src/cpp_pkg");
+        assert_eq!(project.member_at(&cpp).unwrap().as_deref(), Some("cpp_pkg"));
+        assert_eq!(
+            project
+                .member_at(&cpp.join("launch/nested"))
+                .unwrap()
+                .as_deref(),
+            Some("cpp_pkg")
+        );
+        assert_eq!(project.member_at(tmp.path()).unwrap(), None);
+        assert_eq!(project.member_at(&tmp.path().join("src")).unwrap(), None);
     }
 
     #[test]

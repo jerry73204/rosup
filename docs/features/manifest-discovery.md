@@ -2,8 +2,8 @@
 
 > **Status:** Implemented. `--manifest-path` global flag added, filesystem
 > boundary detection (home directory + device ID) added to the upward search.
-> Implicit `-p` scoping (section 4) is not yet implemented — planned in
-> Phase 5.4.
+> Implicit `-p` scoping (section 4) is implemented for `build` and `test`
+> (Phase 5.4).
 
 ---
 
@@ -67,12 +67,13 @@ When the current directory is inside a workspace member package, rosup may
 default `-p` to that package (like `cargo build` in a workspace member
 defaults to the current package), with `--workspace` to build everything.
 Because this differs from colcon, rosup prints the scope at the start of the
-command. Planned in Phase 5.4.
+command. Implemented in Phase 5.4 for `build` and `test`.
 
 ## Implementation Notes
 
 Implemented as described below (`find_root` in `project.rs` stops at the home
-directory and at device boundaries); only implicit `-p` scoping remains.
+directory and at device boundaries); implicit `-p` scoping uses
+`Project::member_at`.
 
 - Add `--manifest-path: Option<PathBuf>` to the top-level `Cli` struct in
   `rosup-cli`.

@@ -1,7 +1,12 @@
 # Feature: Shell Completion
 
-> **Status:** Static completions implemented (`rosup completions`). Dynamic
-> completions are planned in Phase 5.5.
+> **Status:** Implemented. Dynamic completions (Phase 5.5) use
+> `clap_complete`'s `CompleteEnv` instead of a hidden `__complete`
+> subcommand: the script `rosup completions <shell>` prints runs
+> `COMPLETE=<shell> rosup -- <words>`. `--static` prints the static script.
+> Candidates: package names for `-p`, executables and launch files for
+> `run` / `launch` (of the package already on the command line, else all),
+> profile names for `--profile`. See `docs/reference/cli.md`.
 
 ## Problem
 

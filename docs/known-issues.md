@@ -11,33 +11,22 @@ See `docs/reference/rosup-toml.md` and `docs/reference/cli.md`.
 
 ---
 
-## KI-002 — No pre-build package/node introspection
+## ~~KI-002 — No pre-build package/node introspection~~ CLOSED
 
-**Symptom:** There is no way to list the packages, executable nodes, or launch
-files in a workspace without building it first. Users must either build the
-workspace or manually inspect `CMakeLists.txt` and `setup.py` files.
-
-**Impact:** Medium. Affects discoverability, especially in large workspaces.
-
-**Workaround:** Inspect source files manually or use `colcon list`.
-
-**Planned fix:** Phase 5.3 — `rosup list pkgs|nodes|launches`, see
-`docs/features/list.md`.
+**Fixed** (Phase 5.3). `rosup list pkgs|nodes|launches [-p] [--json]` lists
+packages, executables (parsed from `CMakeLists.txt`, `setup.py`,
+`setup.cfg`), and launch files without building; `rosup tree` shows each
+package's dependencies. See `docs/features/list.md`.
 
 ---
 
-## KI-003 — Shell completion is static only
+## ~~KI-003 — Shell completion is static only~~ CLOSED
 
-**Status:** Partially fixed. `rosup completions <shell> [--install|--print]`
-generates static completions (subcommands and flags) for Bash, Zsh, and Fish.
-
-**Remaining:** Dynamic completions — package names for `-p`, node names and
-launch files for `rosup run` / `rosup launch`, profile names for `--profile`.
-
-**Impact:** Low.
-
-**Planned fix:** Phase 5.5 — see `docs/features/shell-completion.md`
-("Dynamic Completions").
+**Fixed** (Phase 5.5). The script `rosup completions <shell>` installs calls
+back into `rosup` and completes package names for `-p`, executables and
+launch files for `rosup run` / `rosup launch`, and profile names for
+`--profile`. `--static` still prints the static script. See
+`docs/features/shell-completion.md`.
 
 ---
 
@@ -121,14 +110,7 @@ if any are unresolved, but the full plan is always visible.
 
 ---
 
-## KI-014 — `rosup clean` produces no output when nothing to clean
+## ~~KI-014 — `rosup clean` produces no output when nothing to clean~~ CLOSED
 
-**Symptom:** `rosup clean` exits 0 with empty stdout when there are no build
-artifacts. The user gets no confirmation the command ran.
-
-**Impact:** Low. Minor UX annoyance.
-
-**Workaround:** None.
-
-**Planned fix:** Phase 5.6 — print "Nothing to clean." when no artifacts
-are found.
+**Fixed** (Phase 5.6). `rosup clean` prints "Nothing to clean." when none of
+the selected artifacts exist.

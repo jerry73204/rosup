@@ -110,3 +110,21 @@ fn unresolved_dep_exits_nonzero() {
         .failure()
         .stderr(predicates::str::contains("could not resolve"));
 }
+
+/// `--source-only` skips the binary step: rosdep is never called, the dep
+/// is fetched from source instead.
+#[test]
+fn source_only_skips_rosdep() {
+    let (proj, te) = setup("solo_pkg");
+    te.cmd(proj.root())
+        .args(["resolve", "--source-only"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("resolved solo_pkg"));
+    assert!(
+        te.rosdep_calls().is_empty(),
+        "rosdep must not be called: {:?}",
+        te.rosdep_calls()
+    );
+    assert!(!te.git_calls().is_empty(), "solo_pkg is fetched with git");
+}

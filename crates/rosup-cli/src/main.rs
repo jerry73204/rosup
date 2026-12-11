@@ -19,6 +19,9 @@ use rosup_core::{
     ros_env, runner,
 };
 
+mod complete;
+mod inspect;
+
 #[derive(Parser)]
 #[command(name = "rosup", about = "A Cargo-like package manager for ROS 2")]
 #[command(version, propagate_version = true)]
@@ -122,9 +125,13 @@ enum Command {
     },
     /// Build packages
     Build {
-        /// Build only the specified packages
-        #[arg(short, long, num_args = 1..)]
+        /// Build only the specified packages [default: the member containing
+        /// the current directory]
+        #[arg(short, long, num_args = 1.., add = complete::packages())]
         packages: Vec<String>,
+        /// Build the whole workspace, even from inside a member directory
+        #[arg(long, conflicts_with = "packages")]
+        workspace: bool,
         /// Also build dependencies of selected packages
         #[arg(long)]
         deps: bool,
@@ -154,9 +161,13 @@ enum Command {
     },
     /// Run tests
     Test {
-        /// Test only the specified packages
-        #[arg(short, long, num_args = 1..)]
+        /// Test only the specified packages [default: the member containing
+        /// the current directory]
+        #[arg(short, long, num_args = 1.., add = complete::packages())]
         packages: Vec<String>,
+        /// Test the whole workspace, even from inside a member directory
+        #[arg(long, conflicts_with = "packages")]
+        workspace: bool,
         /// Retry failed tests up to N times
         #[arg(long)]
         retest_until_pass: Option<usize>,
@@ -174,7 +185,7 @@ enum Command {
     Add {
         dep_name: String,
         /// Target package (workspace mode)
-        #[arg(short, long)]
+        #[arg(short, long, add = complete::packages())]
         package: Option<String>,
         /// Add as <build_depend> only
         #[arg(long, conflicts_with_all = ["exec", "test", "dev"])]
@@ -193,7 +204,7 @@ enum Command {
     Remove {
         dep_name: String,
         /// Target package (workspace mode)
-        #[arg(short, long)]
+        #[arg(short, long, add = complete::packages())]
         package: Option<String>,
     },
     /// Add a path glob or package name to the workspace exclude list
@@ -245,7 +256,9 @@ enum Command {
     Run {
         #[command(flatten)]
         profile: ProfileArgs,
+        #[arg(add = complete::packages())]
         package_name: String,
+        #[arg(add = complete::nodes())]
         executable_name: String,
         /// Arguments passed to the node
         #[arg(last = true)]
@@ -255,7 +268,9 @@ enum Command {
     Launch {
         #[command(flatten)]
         profile: ProfileArgs,
+        #[arg(add = complete::packages())]
         package_name: String,
+        #[arg(add = complete::launches())]
         launch_file: String,
         /// Arguments passed to ros2 launch
         #[arg(last = true)]
@@ -315,6 +330,17 @@ enum Command {
         /// Print raw completion script to stdout (for custom piping)
         #[arg(long, conflicts_with = "install")]
         print: bool,
+        /// Static script (commands and flags only) instead of one that asks
+        /// rosup for package, node, launch file, and profile names
+        #[arg(long = "static")]
+        static_script: bool,
+    },
+    /// Show packages and their direct dependencies with how each resolves
+    Tree(inspect::TreeArgs),
+    /// List packages, nodes, or launch files without building
+    List {
+        #[command(subcommand)]
+        what: inspect::ListWhat,
     },
     /// Remove build artifacts
     Clean {
@@ -328,7 +354,7 @@ enum Command {
         #[arg(long, requires = "deps")]
         src: bool,
         /// Clean only the specified packages
-        #[arg(short, long, num_args = 1..)]
+        #[arg(short, long, num_args = 1.., add = complete::packages())]
         packages: Vec<String>,
     },
 }
@@ -377,7 +403,7 @@ impl EngineArgs {
 struct ProfileArgs {
     /// Build profile: a `[profile.<name>]` of rosup.toml, or `dev`,
     /// `release`, `deps`
-    #[arg(long, conflicts_with_all = ["release", "debug"])]
+    #[arg(long, conflicts_with_all = ["release", "debug"], add = complete::profiles())]
     profile: Option<String>,
     /// Same as `--profile release`
     #[arg(long, conflicts_with = "debug")]
@@ -501,6 +527,10 @@ enum SourceAction {
 }
 
 fn main() -> Result<()> {
+    // `COMPLETE=<shell> rosup -- <words>`: answer a completion request.
+    clap_complete::CompleteEnv::with_factory(Cli::command)
+        .var(complete::VAR)
+        .complete();
     color_eyre::install()?;
 
     let cli = Cli::parse();
@@ -592,6 +622,7 @@ fn main() -> Result<()> {
         }
         Command::Build {
             packages,
+            workspace,
             deps,
             cmake_args,
             jobs,
@@ -602,7 +633,7 @@ fn main() -> Result<()> {
             profile,
             engine,
         } => cmd_build(
-            packages,
+            inspect::package_scope(packages, workspace)?,
             deps,
             profile::Selection {
                 profile: profile.name(),
@@ -617,13 +648,14 @@ fn main() -> Result<()> {
         ),
         Command::Test {
             packages,
+            workspace,
             retest_until_pass,
             no_resolve,
             install,
             profile,
             engine,
         } => cmd_test(
-            packages,
+            inspect::package_scope(packages, workspace)?,
             retest_until_pass,
             no_resolve,
             install,
@@ -650,7 +682,10 @@ fn main() -> Result<()> {
             shell,
             install,
             print,
-        } => cmd_completions(shell, install, print),
+            static_script,
+        } => cmd_completions(shell, install, print, static_script),
+        Command::Tree(args) => inspect::cmd_tree(args),
+        Command::List { what } => inspect::cmd_list(what),
         Command::Run {
             profile,
             package_name,
@@ -671,17 +706,33 @@ fn main() -> Result<()> {
 
 // ── completions ───────────────────────────────────────────────────────────────
 
-fn cmd_completions(shell: clap_complete::Shell, install: bool, print: bool) -> Result<()> {
+fn cmd_completions(
+    shell: clap_complete::Shell,
+    install: bool,
+    print: bool,
+    static_script: bool,
+) -> Result<()> {
     use clap_complete::Shell::*;
 
+    let script = || {
+        let dynamic = (!static_script)
+            .then(|| complete::registration(shell))
+            .flatten();
+        dynamic.unwrap_or_else(|| {
+            let mut buf = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "rosup", &mut buf);
+            buf
+        })
+    };
+
     if print {
-        clap_complete::generate(shell, &mut Cli::command(), "rosup", &mut std::io::stdout());
+        use std::io::Write;
+        std::io::stdout().write_all(&script())?;
         return Ok(());
     }
 
     if install {
-        let mut buf = Vec::new();
-        clap_complete::generate(shell, &mut Cli::command(), "rosup", &mut buf);
+        let buf = script();
 
         let home = std::env::var("HOME")
             .map(std::path::PathBuf::from)
@@ -706,6 +757,9 @@ fn cmd_completions(shell: clap_complete::Shell, install: bool, print: bool) -> R
             .wrap_err_with(|| format!("failed to write {}", dest.display()))?;
 
         println!("Wrote completions to {}", dest.display());
+        if !static_script {
+            println!("Re-run this command after upgrading rosup.");
+        }
 
         // Print any remaining activation steps.
         match shell {
@@ -2129,8 +2183,11 @@ fn cmd_clean(all: bool, deps: bool, src: bool, packages: Vec<String>) -> Result<
         src,
         packages: &packages,
     };
-    builder::clean(&project.root, &project_store, &opts)
+    let removed = builder::clean(&project.root, &project_store, &opts)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    if !removed {
+        println!("Nothing to clean.");
+    }
 
     Ok(())
 }

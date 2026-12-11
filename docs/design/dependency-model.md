@@ -246,7 +246,7 @@ Which of the planned deps still need work on this machine is decided by
 | `resolve --dry-run` | `external_deps()` → `plan()` (prints everything, then unresolved) |
 | `resolve` | `external_deps()` → `resolve()` |
 | `build`, `test` | `external_deps()` → `plan()` → `missing()` → `execute()` (`ensure_deps` in `main.rs`) |
-| `tree` (planned, Phase 5.3) | `all_dep_names()` → `classify_all()` |
+| `tree` | each member's direct deps → `classify_all()` (`tree.rs`; plans only) |
 
 `format_method()` in `main.rs` renders a `ResolutionMethod` for output.
 

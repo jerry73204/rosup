@@ -305,31 +305,33 @@ pub struct CleanOptions<'a> {
     pub packages: &'a [String],
 }
 
-/// Remove build artifacts according to the requested scope.
+/// Remove build artifacts according to the requested scope. Returns
+/// whether anything was removed.
 pub fn clean(
     project_root: &Path,
     project_store: &ProjectStore,
     opts: &CleanOptions<'_>,
-) -> Result<(), BuildError> {
+) -> Result<bool, BuildError> {
+    let mut removed = false;
     if opts.packages.is_empty() {
-        remove_if_exists(&project_root.join("build"))?;
-        remove_if_exists(&project_root.join("log"))?;
+        removed |= remove_if_exists(&project_root.join("build"))?;
+        removed |= remove_if_exists(&project_root.join("log"))?;
         if opts.all {
-            remove_if_exists(&project_root.join("install"))?;
+            removed |= remove_if_exists(&project_root.join("install"))?;
         }
         if opts.deps || opts.src {
-            crate::cache::DepLayer::remove(&project_store.root);
-            remove_if_exists(&project_store.build)?;
-            remove_if_exists(&project_store.install)?;
+            removed |= crate::cache::DepLayer::remove(&project_store.root);
+            removed |= remove_if_exists(&project_store.build)?;
+            removed |= remove_if_exists(&project_store.install)?;
         }
         if opts.src {
-            remove_if_exists(&project_store.src)?;
+            removed |= remove_if_exists(&project_store.src)?;
         }
     } else {
         for pkg in opts.packages {
             for dir in ["build", "install"] {
                 let top = project_root.join(dir);
-                remove_if_exists(&top.join(pkg))?;
+                removed |= remove_if_exists(&top.join(pkg))?;
                 // Profile directories: build/<profile>/<pkg>. A profile
                 // directory is a colcon base of its own (marker files), not
                 // a package directory.
@@ -338,13 +340,13 @@ pub fn clean(
                     let is_base = base.join("COLCON_IGNORE").exists()
                         || base.join(".colcon_install_layout").exists();
                     if is_base {
-                        remove_if_exists(&base.join(pkg))?;
+                        removed |= remove_if_exists(&base.join(pkg))?;
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(removed)
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -358,13 +360,15 @@ fn run_colcon(cmd: &mut Command) -> Result<(), BuildError> {
     Ok(())
 }
 
-fn remove_if_exists(path: &Path) -> Result<(), BuildError> {
+/// Remove a directory tree; `false` when it did not exist.
+fn remove_if_exists(path: &Path) -> Result<bool, BuildError> {
     if !path.exists() {
-        return Ok(());
+        return Ok(false);
     }
     info!("removing {}", path.display());
     std::fs::remove_dir_all(path).map_err(|e| BuildError::Remove {
         path: path.to_owned(),
         source: e,
-    })
+    })?;
+    Ok(true)
 }

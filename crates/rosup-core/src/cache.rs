@@ -244,8 +244,9 @@ impl DepLayer {
         std::fs::write(&file, text).map_err(io(&file))
     }
 
-    pub fn remove(rosup_dir: &Path) {
-        let _ = std::fs::remove_file(rosup_dir.join(Self::FILE));
+    /// Returns whether the file existed.
+    pub fn remove(rosup_dir: &Path) -> bool {
+        std::fs::remove_file(rosup_dir.join(Self::FILE)).is_ok()
     }
 }
 

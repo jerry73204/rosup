@@ -114,6 +114,10 @@ rosup build -p my_pkg -p my_msgs
 rosup build --release               # -DCMAKE_BUILD_TYPE=Release
 ```
 
+Inside a workspace member's directory, `build` and `test` default to that
+member (like Cargo); `--workspace` builds everything. The scope is printed
+first.
+
 ### Test
 
 ```sh
@@ -184,6 +188,27 @@ rosup clone gscam --distro humble
 Clones the upstream source from rosdistro into the current directory and
 initialises a `rosup.toml`.
 
+### Inspect a workspace
+
+```sh
+rosup tree                    # members and direct deps, with how each resolves
+rosup tree -i rclcpp          # which members depend on rclcpp
+rosup tree -d                 # deps shared by several members, most used first
+rosup list pkgs               # members with version, build type, path
+rosup list nodes -p my_pkg    # executables, found without building
+rosup list launches --json    # launch files, as JSON
+```
+
+### Shell completions
+
+```sh
+rosup completions bash --install   # also zsh, fish
+```
+
+Completes commands and flags, plus package names for `-p`, executables and
+launch files for `rosup run` / `rosup launch`, and profile names for
+`--profile`.
+
 ### Clean build artifacts
 
 ```sh
@@ -191,7 +216,7 @@ rosup clean               # remove build/ and log/
 rosup clean --all         # also remove install/
 rosup clean --deps        # forget this project's dependency prefixes
 rosup cache gc            # remove cached dependency builds unused for 30 days
-autoware_launch/autoware.launch.xml  ns=/rosup clean --deps --src  # also remove .rosup/src/ worktrees
+rosup clean --deps --src  # also remove .rosup/src/ worktrees
 ```
 
 ## rosup.toml reference
@@ -350,6 +375,9 @@ Shared cache (`$ROSUP_CACHE_DIR`, default `~/.cache/rosup`):
 | `rosup source`         | Manage dependency source registries (.repos / git)       |
 | `rosup ignore <dep>`   | Ignore an external dependency during resolution          |
 | `rosup unignore <dep>` | Stop ignoring a dependency                               |
+| `rosup tree`           | Show members' deps and how each resolves                 |
+| `rosup list <what>`    | List packages, nodes, or launch files without building   |
+| `rosup completions`    | Install shell completions                                |
 | `rosup clean`          | Remove build artifacts                                   |
 
 Pass `--help` to any command for the full flag list.

@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.8)
+project(demo_cpp)
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+
+add_executable(talker src/talker.cpp)
+ament_target_dependencies(talker rclcpp)
+
+ADD_EXECUTABLE(${PROJECT_NAME}_listener
+  src/listener.cpp
+)
+
+ament_auto_add_executable(auto_node src/auto_node.cpp)
+
+rclcpp_components_register_node(demo_component
+  PLUGIN "demo::Component"
+  EXECUTABLE component_exe
+)
+
+set(NODE_NAME renamed_node)
+add_executable("${NODE_NAME}" src/renamed.cpp)
+
+# Registered without an executable: no ros2 run target.
+rclcpp_components_register_nodes(demo_component "demo::Other")
+
+ament_package()

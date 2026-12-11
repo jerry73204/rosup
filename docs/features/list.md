@@ -1,6 +1,12 @@
 # Feature: Package and Node Listing (`rosup list`)
 
-> **Status:** Not implemented — planned in Phase 5.3.
+> **Status:** Implemented (Phase 5.3). The command reference in
+> `docs/reference/cli.md` is authoritative; differences from this design:
+> `add_executable` also covers `ament_auto_add_executable` and
+> `rclcpp_components_register_node(... EXECUTABLE)`; launch files are
+> listed by name (what `ros2 launch` takes), recursively under `launch/`;
+> `--json` emits one object per package with every field for all
+> subcommands.
 
 ## Problem
 

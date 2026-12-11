@@ -1,0 +1,257 @@
+//! Read-only project introspection: `rosup tree`, `rosup list`, and the
+//! package scope of `build` / `test`.
+
+use clap::Subcommand;
+use color_eyre::eyre::{Result, WrapErr, eyre};
+use rosup_core::{
+    list,
+    project::Project,
+    resolver::Resolver,
+    tree::{self, EdgeKind},
+};
+
+use crate::complete;
+
+// ── tree ──────────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum Edge {
+    /// depend, build_depend, build_export_depend, buildtool_depend
+    Build,
+    /// depend, exec_depend
+    Exec,
+    /// test_depend
+    Test,
+    /// doc_depend
+    Doc,
+}
+
+impl From<Edge> for EdgeKind {
+    fn from(e: Edge) -> Self {
+        match e {
+            Edge::Build => EdgeKind::Build,
+            Edge::Exec => EdgeKind::Exec,
+            Edge::Test => EdgeKind::Test,
+            Edge::Doc => EdgeKind::Doc,
+        }
+    }
+}
+
+#[derive(clap::Args, Debug)]
+pub struct TreeArgs {
+    /// Show only this package
+    #[arg(short, long, add = complete::packages())]
+    package: Option<String>,
+    /// Inverted: show the packages that depend on DEP
+    #[arg(short, long, value_name = "DEP", conflicts_with = "duplicates")]
+    invert: Option<String>,
+    /// Show dependencies shared by two or more packages, most used first
+    #[arg(short, long)]
+    duplicates: bool,
+    /// Dependency kinds to include, comma-separated [default: all]
+    #[arg(long, value_enum, value_delimiter = ',')]
+    edges: Vec<Edge>,
+    /// Classify external deps as `rosup resolve --source-only` would
+    #[arg(long)]
+    source_only: bool,
+    /// Never fetch the rosdistro index from the network
+    #[arg(long)]
+    offline: bool,
+}
+
+pub fn cmd_tree(args: TreeArgs) -> Result<()> {
+    let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
+    let project = Project::load_from(&cwd)?;
+    // Ament classification needs the project's environment (base distro,
+    // overlays, dependency prefixes). Nothing is installed.
+    crate::activate_env(crate::EnvLayers::Deps)?;
+
+    let kinds: Vec<EdgeKind> = args.edges.iter().map(|&e| e.into()).collect();
+    let manifests = project.manifests().map_err(|e| eyre!("{e}"))?;
+    let all: Vec<tree::Member> = manifests
+        .iter()
+        .map(|m| tree::Member {
+            name: m.name.clone(),
+            version: m.version.clone(),
+            deps: tree::direct_deps(m, &kinds),
+        })
+        .collect();
+    // Member names classify as workspace members even when filtered out.
+    let mut members = all.clone();
+    if let Some(p) = &args.package {
+        members.retain(|m| &m.name == p);
+        if members.is_empty() {
+            return Err(eyre!("package `{p}` not found in the project"));
+        }
+    }
+    if members.is_empty() {
+        println!("No packages in the project.");
+        return Ok(());
+    }
+
+    let resolver = Resolver::new(project.config.resolve.clone(), &project.root)
+        .map_err(|e| eyre!("{e}"))?
+        .offline(args.offline);
+    // Classify only what is shown.
+    let shown: Vec<String> = match &args.invert {
+        Some(dep) => vec![dep.clone()],
+        None => members.iter().flat_map(|m| m.deps.clone()).collect(),
+    };
+    let labels = tree::classify(
+        &resolver,
+        &shown,
+        &all,
+        &project.config.resolve.ignore_deps,
+        args.source_only,
+    )
+    .map_err(|e| eyre!("{e}"))?;
+
+    if let Some(dep) = &args.invert {
+        match tree::render_inverted(dep, &members, &labels) {
+            Some(out) => print!("{out}"),
+            None => println!("No package depends on `{dep}`."),
+        }
+    } else if args.duplicates {
+        let shared = tree::shared_deps(&members);
+        if shared.is_empty() {
+            println!("No dependency is shared by two or more packages.");
+        } else {
+            print!("{}", tree::render_shared(&shared, &labels));
+        }
+    } else {
+        print!("{}", tree::render(&members, &labels));
+    }
+    Ok(())
+}
+
+// ── list ──────────────────────────────────────────────────────────────────────
+
+#[derive(clap::Args, Debug)]
+pub struct ListOpts {
+    /// Only this package
+    #[arg(short, long, add = complete::packages())]
+    package: Option<String>,
+    /// JSON output: one object per package with all fields
+    #[arg(long, conflicts_with = "quiet")]
+    json: bool,
+    /// Print only names, one per line
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ListWhat {
+    /// Packages with version, build type, and path
+    Pkgs(ListOpts),
+    /// Executables found in CMakeLists.txt and Python entry points (static)
+    Nodes(ListOpts),
+    /// Launch files under each package's launch/ directory
+    Launches(ListOpts),
+}
+
+pub fn cmd_list(what: ListWhat) -> Result<()> {
+    let (opts, column) = match &what {
+        ListWhat::Pkgs(o) => (o, None),
+        ListWhat::Nodes(o) => (o, Some("NODE")),
+        ListWhat::Launches(o) => (o, Some("LAUNCH FILE")),
+    };
+    let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
+    let project = Project::load_from(&cwd)?;
+    let pkgs = list::packages(&project, opts.package.as_deref()).map_err(|e| eyre!("{e}"))?;
+
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&pkgs)?);
+        return Ok(());
+    }
+
+    let Some(column) = column else {
+        if opts.quiet {
+            for p in &pkgs {
+                println!("{}", p.name);
+            }
+            return Ok(());
+        }
+        let rows: Vec<[String; 4]> = pkgs
+            .iter()
+            .map(|p| {
+                [
+                    p.name.clone(),
+                    p.version.clone(),
+                    p.build_type.clone().unwrap_or_else(|| "-".to_owned()),
+                    p.path.clone(),
+                ]
+            })
+            .collect();
+        print_table(["NAME", "VERSION", "BUILD TYPE", "PATH"], &rows);
+        return Ok(());
+    };
+
+    let rows: Vec<[String; 2]> = pkgs
+        .iter()
+        .flat_map(|p| {
+            let items = match what {
+                ListWhat::Nodes(_) => &p.nodes,
+                _ => &p.launches,
+            };
+            items.iter().map(|i| [p.name.clone(), i.clone()])
+        })
+        .collect();
+    if opts.quiet {
+        for [_, item] in &rows {
+            println!("{item}");
+        }
+    } else {
+        print_table(["PACKAGE", column], &rows);
+    }
+    Ok(())
+}
+
+fn print_table<const N: usize>(header: [&str; N], rows: &[[String; N]]) {
+    let mut widths = header.map(str::len);
+    for row in rows {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.len());
+        }
+    }
+    let line = |cells: [&str; N]| {
+        let mut out = String::new();
+        for (i, cell) in cells.iter().enumerate() {
+            if i + 1 == N {
+                out.push_str(cell);
+            } else {
+                out.push_str(&format!("{cell:<w$}  ", w = widths[i]));
+            }
+        }
+        println!("{}", out.trim_end());
+    };
+    line(header);
+    for row in rows {
+        line(std::array::from_fn(|i| row[i].as_str()));
+    }
+}
+
+// ── package scope (build / test) ──────────────────────────────────────────────
+
+/// The packages a `build` / `test` operates on: explicit `-p`, else the
+/// workspace member containing the current directory (unless
+/// `--workspace`), else everything. Prints the scope to stderr. Without a
+/// project, `packages` is returned unchanged (the command reports that).
+pub fn package_scope(packages: Vec<String>, workspace: bool) -> Result<Vec<String>> {
+    let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
+    let Ok(project) = Project::load_from(&cwd) else {
+        return Ok(packages);
+    };
+    if !packages.is_empty() {
+        eprintln!("Scope: {}", packages.join(", "));
+        return Ok(packages);
+    }
+    if project.config.workspace.is_none() {
+        return Ok(packages);
+    }
+    if !workspace && let Some(member) = project.member_at(&cwd).map_err(|e| eyre!("{e}"))? {
+        eprintln!("Scope: {member} (current directory; --workspace for all packages)");
+        return Ok(vec![member]);
+    }
+    eprintln!("Scope: workspace");
+    Ok(packages)
+}

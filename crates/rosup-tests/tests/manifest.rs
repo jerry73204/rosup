@@ -138,3 +138,21 @@ fn add_with_package_flag_nonexistent_package_fails() {
         .failure()
         .stderr(predicates::str::contains("nonexistent"));
 }
+
+/// `add -p` in a glob-mode workspace (explicit `members`) edits only the
+/// named member's package.xml.
+#[test]
+fn workspace_add_with_p_flag() {
+    let ws = WorkspaceProject::new(&["pkg_a", "pkg_b"]);
+    let before_b = fs::read_to_string(ws.root().join("src/pkg_b/package.xml")).unwrap();
+    env()
+        .cmd(ws.root())
+        .args(["add", "-p", "pkg_a", "sensor_msgs"])
+        .assert()
+        .success();
+
+    let xml_a = fs::read_to_string(ws.root().join("src/pkg_a/package.xml")).unwrap();
+    assert!(xml_a.contains("<depend>sensor_msgs</depend>"), "{xml_a}");
+    let after_b = fs::read_to_string(ws.root().join("src/pkg_b/package.xml")).unwrap();
+    assert_eq!(before_b, after_b, "pkg_b/package.xml must not change");
+}

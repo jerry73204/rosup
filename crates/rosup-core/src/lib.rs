@@ -5,6 +5,7 @@ pub mod condition;
 pub mod config;
 pub mod git;
 pub mod init;
+pub mod list;
 pub mod lockfile;
 pub mod manifest;
 pub mod new;
@@ -15,6 +16,7 @@ pub mod project;
 pub mod resolver;
 pub mod ros_env;
 pub mod runner;
+pub mod tree;
 pub mod version;
 
 #[cfg(test)]

@@ -1,0 +1,7 @@
+project(skipped)
+
+# add_executable(commented_out src/a.cpp)
+add_executable(imported_tool IMPORTED)
+add_executable(alias_tool ALIAS real_one)
+add_executable(${UNKNOWN_VAR}_node src/b.cpp)
+add_executable(real_one src/c.cpp)  # add_executable(trailing src/d.cpp)

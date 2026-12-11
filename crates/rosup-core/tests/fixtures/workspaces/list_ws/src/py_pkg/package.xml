@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>py_pkg</name>
+  <version>0.1.0</version>
+  <description>Python package for rosup list and tree tests</description>
+  <maintainer email="test@example.com">Test</maintainer>
+  <license>MIT</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>rclcpp</exec_depend>
+  <test_depend>pytest</test_depend>
+  <doc_depend>rosdoc2</doc_depend>
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
