@@ -1,0 +1,363 @@
+//! `rosup tree`, `rosup list`, dynamic completions, implicit package scope
+//! of `build` / `test`, and `rosup clean` with nothing to clean.
+
+use predicates::prelude::*;
+use rosup_tests::project::core_fixture;
+use rosup_tests::{PackageProject, TestEnv, copy_dir};
+use tempfile::TempDir;
+
+/// A copy of the `list_ws` fixture workspace: `cpp_pkg` (CMake, launch
+/// files) and `py_pkg` (setup.py), humble.
+fn list_ws() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    copy_dir(&core_fixture("workspaces/list_ws"), dir.path());
+    dir
+}
+
+fn stdout(assert: assert_cmd::assert::Assert) -> String {
+    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
+}
+
+// ── tree ──────────────────────────────────────────────────────────────────────
+
+/// rosdep knows only these; the rest are unresolved.
+const ROSDEP_KNOWS: &str = "rclcpp,ament_cmake,rclpy";
+
+#[test]
+fn tree_annotates_members_and_deps() {
+    let ws = list_ws();
+    let te = TestEnv::new().with_cache();
+    let out = stdout(
+        te.cmd(ws.path())
+            .env("FAKE_ROSDEP_PACKAGES", ROSDEP_KNOWS)
+            .arg("tree")
+            .assert()
+            .success(),
+    );
+    assert!(out.contains("cpp_pkg v0.2.0\n"), "{out}");
+    assert!(
+        out.contains("├── rclcpp v16.0.18-1 [rosdep: ros-humble-rclcpp]"),
+        "{out}"
+    );
+    assert!(out.contains("├── py_pkg v0.1.0 [workspace]"), "{out}");
+    assert!(out.contains("└── ament_lint_auto [unresolved]"), "{out}");
+    assert!(out.contains("py_pkg v0.1.0\n"), "{out}");
+
+    // Planning only: nothing installed or fetched.
+    assert!(
+        te.rosdep_calls()
+            .iter()
+            .all(|c| c.args.first().map(String::as_str) == Some("resolve"))
+    );
+    assert!(te.sudo_calls().is_empty());
+    assert!(te.git_calls().is_empty());
+}
+
+#[test]
+fn tree_package_and_edges_filter() {
+    let ws = list_ws();
+    let te = TestEnv::new().with_cache();
+    let out = stdout(
+        te.cmd(ws.path())
+            .args(["tree", "-p", "cpp_pkg", "--edges", "test"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(
+        out,
+        "cpp_pkg v0.2.0\n└── ament_lint_auto [rosdep: ros-humble-ament-lint-auto]\n"
+    );
+
+    let out = stdout(
+        te.cmd(ws.path())
+            .args(["tree", "-p", "py_pkg", "--edges", "exec,doc"])
+            .assert()
+            .success(),
+    );
+    assert!(out.contains("rclpy"), "{out}");
+    assert!(out.contains("rosdoc2"), "{out}");
+    assert!(!out.contains("pytest"), "{out}");
+}
+
+#[test]
+fn tree_inverted_and_duplicates() {
+    let ws = list_ws();
+    let te = TestEnv::new().with_cache();
+    let out = stdout(
+        te.cmd(ws.path())
+            .args(["tree", "-i", "rclcpp"])
+            .assert()
+            .success(),
+    );
+    assert!(out.starts_with("rclcpp v16.0.18-1 [rosdep:"), "{out}");
+    assert!(out.contains("├── cpp_pkg v0.2.0\n"), "{out}");
+    assert!(out.contains("└── py_pkg v0.1.0\n"), "{out}");
+
+    let out = stdout(te.cmd(ws.path()).args(["tree", "-d"]).assert().success());
+    assert!(out.starts_with("rclcpp"), "{out}");
+    assert!(out.contains("2 packages"), "{out}");
+    assert_eq!(out.lines().count(), 1, "only rclcpp is shared: {out}");
+}
+
+#[test]
+fn tree_marks_ignored_deps() {
+    let ws = list_ws();
+    std::fs::write(
+        ws.path().join("rosup.toml"),
+        "[workspace]\n\n[resolve]\nros-distro = \"humble\"\nignore-deps = [\"rosdoc2\"]\n",
+    )
+    .unwrap();
+    let te = TestEnv::new().with_cache();
+    te.cmd(ws.path())
+        .args(["tree", "-p", "py_pkg"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("rosdoc2 [ignored]"));
+}
+
+#[test]
+fn tree_unknown_package_fails() {
+    let ws = list_ws();
+    let te = TestEnv::new().with_cache();
+    te.cmd(ws.path())
+        .args(["tree", "-p", "nope"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("`nope` not found"));
+}
+
+// ── list ──────────────────────────────────────────────────────────────────────
+
+#[test]
+fn list_pkgs_nodes_launches() {
+    let ws = list_ws();
+    let te = TestEnv::new();
+    let out = stdout(te.cmd(ws.path()).args(["list", "pkgs"]).assert().success());
+    assert!(out.starts_with("NAME"), "{out}");
+    assert!(out.contains("cpp_pkg  0.2.0    ament_cmake"), "{out}");
+
+    let out = stdout(
+        te.cmd(ws.path())
+            .args(["list", "nodes", "-q"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(out, "cpp_node\ncpp_pkg_component\npy_listener\npy_talker\n");
+
+    let out = stdout(
+        te.cmd(ws.path())
+            .args(["list", "launches", "-p", "cpp_pkg"])
+            .assert()
+            .success(),
+    );
+    assert!(out.contains("cpp_pkg  robot.launch.py"), "{out}");
+    assert!(out.contains("cpp_pkg  inner.launch.yaml"), "{out}");
+    assert!(!out.contains("README"), "{out}");
+    assert!(!out.contains("py.launch.py"), "{out}");
+}
+
+#[test]
+fn list_json() {
+    let ws = list_ws();
+    let out = stdout(
+        TestEnv::new()
+            .cmd(ws.path())
+            .args(["list", "nodes", "--json", "-p", "py_pkg"])
+            .assert()
+            .success(),
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v[0]["package"], "py_pkg");
+    assert_eq!(v[0]["build_type"], "ament_python");
+    assert_eq!(
+        v[0]["nodes"],
+        serde_json::json!(["py_listener", "py_talker"])
+    );
+    assert_eq!(v[0]["launches"], serde_json::json!(["py.launch.py"]));
+}
+
+#[test]
+fn list_single_package_project() {
+    let proj = PackageProject::new("my_pkg");
+    TestEnv::new()
+        .cmd(proj.root())
+        .args(["list", "pkgs", "-q"])
+        .assert()
+        .success()
+        .stdout("my_pkg\n");
+}
+
+// ── dynamic completions ───────────────────────────────────────────────────────
+
+/// Completion candidates for `words` (fish protocol: one per line, the
+/// last word is completed), run from `dir`.
+fn complete(te: &TestEnv, dir: &std::path::Path, words: &[&str]) -> Vec<String> {
+    let out = stdout(
+        te.cmd(dir)
+            .env("COMPLETE", "fish")
+            .arg("--")
+            .arg("rosup")
+            .args(words)
+            .assert()
+            .success(),
+    );
+    out.lines()
+        .map(|l| l.split('\t').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn complete_package_names() {
+    let ws = list_ws();
+    let te = TestEnv::new();
+    assert_eq!(
+        complete(&te, ws.path(), &["build", "-p", ""]),
+        ["cpp_pkg", "py_pkg"]
+    );
+    assert_eq!(complete(&te, ws.path(), &["test", "-p", "py"]), ["py_pkg"]);
+}
+
+#[test]
+fn complete_nodes_and_launch_files_of_named_package() {
+    let ws = list_ws();
+    let te = TestEnv::new();
+    let nodes = complete(&te, ws.path(), &["run", "cpp_pkg", "cpp"]);
+    assert_eq!(nodes, ["cpp_node", "cpp_pkg_component"]);
+    let launches = complete(&te, ws.path(), &["launch", "py_pkg", "py"]);
+    assert_eq!(launches, ["py.launch.py"]);
+}
+
+#[test]
+fn complete_profile_names() {
+    let ws = list_ws();
+    std::fs::write(
+        ws.path().join("rosup.toml"),
+        "[workspace]\n\n[resolve]\nros-distro = \"humble\"\n\n[profile.ci]\ninherits = \"release\"\n",
+    )
+    .unwrap();
+    let te = TestEnv::new();
+    assert_eq!(
+        complete(&te, ws.path(), &["build", "--profile", ""]),
+        ["ci", "deps", "dev", "release"]
+    );
+}
+
+#[test]
+fn completions_print_dynamic_and_static_scripts() {
+    let dir = TempDir::new().unwrap();
+    let te = TestEnv::new();
+    let dynamic = stdout(
+        te.cmd(dir.path())
+            .args(["completions", "bash", "--print"])
+            .assert()
+            .success(),
+    );
+    assert!(dynamic.contains("COMPLETE=\"bash\""), "{dynamic}");
+    let fixed = stdout(
+        te.cmd(dir.path())
+            .args(["completions", "bash", "--print", "--static"])
+            .assert()
+            .success(),
+    );
+    assert!(!fixed.contains("COMPLETE="), "{fixed}");
+    assert!(fixed.contains("_rosup()"), "{fixed}");
+}
+
+// ── implicit package scope ────────────────────────────────────────────────────
+
+fn colcon_build_args(te: &TestEnv) -> Vec<String> {
+    let calls = te.colcon_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    calls[0].args.clone()
+}
+
+#[test]
+fn build_in_member_dir_scopes_to_member() {
+    let ws = list_ws();
+    let te = TestEnv::new();
+    te.cmd(&ws.path().join("src/cpp_pkg/launch"))
+        .args(["build", "--no-resolve"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Scope: cpp_pkg (current directory",
+        ));
+    let args = colcon_build_args(&te);
+    let i = args.iter().position(|a| a == "--packages-select").unwrap();
+    assert_eq!(args[i + 1], "cpp_pkg");
+}
+
+#[test]
+fn build_workspace_flag_overrides_member_dir() {
+    let ws = list_ws();
+    let te = TestEnv::new();
+    te.cmd(&ws.path().join("src/cpp_pkg"))
+        .args(["build", "--no-resolve", "--workspace"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Scope: workspace"));
+    let args = colcon_build_args(&te);
+    assert!(!args.iter().any(|a| a == "--packages-select"), "{args:?}");
+}
+
+#[test]
+fn build_explicit_package_wins_over_member_dir() {
+    let ws = list_ws();
+    let te = TestEnv::new();
+    te.cmd(&ws.path().join("src/cpp_pkg"))
+        .args(["build", "--no-resolve", "-p", "py_pkg"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Scope: py_pkg"));
+    let args = colcon_build_args(&te);
+    let i = args.iter().position(|a| a == "--packages-select").unwrap();
+    assert_eq!(args[i + 1], "py_pkg");
+}
+
+#[test]
+fn build_at_root_is_whole_workspace() {
+    let ws = list_ws();
+    let te = TestEnv::new();
+    te.cmd(ws.path())
+        .args(["build", "--no-resolve"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Scope: workspace"));
+    let args = colcon_build_args(&te);
+    assert!(!args.iter().any(|a| a == "--packages-select"), "{args:?}");
+}
+
+#[test]
+fn test_in_member_dir_scopes_to_member() {
+    let ws = list_ws();
+    std::fs::create_dir_all(ws.path().join("install")).unwrap();
+    let te = TestEnv::new();
+    te.cmd(&ws.path().join("src/py_pkg"))
+        .args(["test", "--no-resolve"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Scope: py_pkg"));
+    let calls = te.colcon_calls();
+    let test = calls.iter().find(|c| c.args[0] == "test").unwrap();
+    assert_eq!(test.args[1..], ["--packages-select", "py_pkg"]);
+}
+
+// ── clean ─────────────────────────────────────────────────────────────────────
+
+#[test]
+fn clean_with_nothing_says_so() {
+    let proj = PackageProject::new("my_pkg");
+    let te = TestEnv::new();
+    te.cmd(proj.root())
+        .arg("clean")
+        .assert()
+        .success()
+        .stdout("Nothing to clean.\n");
+
+    let proj = PackageProject::new("my_pkg").with_artifacts();
+    te.cmd(proj.root())
+        .arg("clean")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Nothing to clean.").not());
+}

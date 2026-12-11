@@ -59,6 +59,15 @@ see `docs/testing/real-world-edge-cases.md`.
 - [x] `init` existence check before the distro prompt.
 - [x] `ROS_DISTRO` fallback for `search` / `clone`.
 
+### 7.5 Missing integration tests — DONE
+
+- [x] `workspace_add_with_p_flag` (`manifest`): `add -p pkg_a sensor_msgs`
+  in a glob-mode workspace leaves `pkg_b/package.xml` byte-identical.
+- [x] `source_only_skips_rosdep` (`resolve`): `resolve --source-only` makes
+  no `rosdep` call and fetches with git.
+- [x] Suite `inspect`: `tree`, `list`, dynamic completions, implicit package
+  scope, `clean` with nothing to clean.
+
 ---
 
 ## Open
@@ -94,13 +103,6 @@ Gates Phase 3.5 (making `--native` the default).
   timing compared with `hyperfine`.
 - [ ] AutoSDV with excludes; cuda_ndt_matcher (mixed Rust + ROS).
 - [ ] Second `rosup build --native` skips every package.
-
-### 7.5 Missing integration tests
-
-- [ ] `workspace_add_with_p_flag`: `rosup add -p pkg_a sensor_msgs` changes
-  only `pkg_a/package.xml` in a glob-mode workspace.
-- [ ] `source_only_skips_rosdep`: `rosup resolve --source-only` never calls
-  `rosdep`.
 
 ---
 

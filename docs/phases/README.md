@@ -10,7 +10,7 @@ orders the open items across phases.
 | [2](2-dependency-resolution.md) | Dependency resolution: resolver, source checkouts, `.repos`, binary installs, release tags, version constraints, source cache, lockfile | Done |
 | [3](3-build.md) | Build and test: colcon pipeline, native engine, plugins, profiles, artifact cache | Done |
 | [4](4-environment-and-run.md) | Environment, run, launch: overlays, base distro, `env`/`shell` | Done |
-| [5](5-cli-ux.md) | CLI discovery and ergonomics: search, clone, tree, list, completions | In progress |
+| [5](5-cli-ux.md) | CLI discovery and ergonomics: search, clone, tree, list, completions | Done |
 | [6](6-toolchain-and-registry.md) | Toolchain and registry: `rosup distro`, private rosdep keys, publish, private debs | Planned |
 | [7](7-testing.md) | Testing: harness, edge cases, native compatibility suite | In progress |
 
@@ -18,13 +18,11 @@ orders the open items across phases.
 
 Open items in suggested order. Items on the same line are independent.
 
-Phases 1–4 are complete.
+Phases 1–5 are complete.
 
 1. **7.3** native-engine compatibility suite (start: `just compare-native`)
    · **7.4** smoke tests · making `--native` the default
-2. **5.3** `tree` / `list` · **5.4** package-scoped commands · **5.5** dynamic
-   completions · **5.6**, **7.5** small items
-3. **6.x** toolchain and registry
+2. **6.x** toolchain and registry
 
 ## Former phase numbers
 

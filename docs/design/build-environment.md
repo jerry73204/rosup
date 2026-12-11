@@ -173,7 +173,8 @@ it.
   environment the overlays are sourced on, the overlay paths, and the
   modification times of each overlay's `setup.bash`, `local_setup.bash`,
   root directory, and package index directories.
-- **Layers per command.** `resolve` and `build` use layers 0–3; `test`,
+- **Layers per command.** `resolve`, `build`, and `tree` (to classify
+  ament-installed deps) use layers 0–3; `test`,
   `run`, `launch`, `env`, and `shell` add `install/`. Before this change,
   `install/setup.bash` was sourced for every command when no overlays were
   configured.
