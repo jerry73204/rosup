@@ -27,11 +27,12 @@ impl BuildTask for AmentCmakeBuildTask {
             source: e,
         })?;
 
-        // Phase 1: configure (skip if CMakeCache.txt exists for incremental builds)
-        let needs_configure = !ctx.build_base.join("CMakeCache.txt").exists();
-        if needs_configure {
+        // Phase 1: configure, when colcon would: no cache, no build file
+        // (removed after a failed configure), or different arguments.
+        let args = configure_args(ctx);
+        if needs_configure(&ctx.build_base, &args) {
             info!("{}: cmake configure", ctx.pkg_name);
-            self.configure(ctx)?;
+            self.configure(ctx, &args)?;
         }
 
         // Phase 2: build
@@ -111,42 +112,74 @@ fn cmake_env(env: &HashMap<String, String>) -> HashMap<String, String> {
     env
 }
 
+/// The arguments of the last successful configure, one per line.
+const LAST_ARGS: &str = "rosup_cmake_args.last";
+
+/// The build files a configure writes (Makefiles or Ninja).
+const BUILD_FILES: [&str; 2] = ["Makefile", "build.ninja"];
+
+/// The `cmake` configure command line for `ctx`.
+fn configure_args(ctx: &BuildContext) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        ctx.source_path.display().to_string(),
+        format!("-B{}", ctx.build_base.display()),
+        format!("-DCMAKE_INSTALL_PREFIX={}", ctx.install_base.display()),
+    ];
+
+    // CMAKE_PREFIX_PATH from resolved deps
+    if !ctx.dep_install_paths.is_empty() {
+        let prefix_path: String = ctx
+            .dep_install_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(";");
+        args.push(format!("-DCMAKE_PREFIX_PATH={prefix_path}"));
+    }
+
+    if ctx.symlink_install {
+        args.push("-DAMENT_CMAKE_SYMLINK_INSTALL=1".into());
+    }
+
+    // BUILD_TESTING is left to the package default (ON for ament), as
+    // colcon does; `rosup test` needs the test targets. Pass
+    // `-DBUILD_TESTING=OFF` in the profile's cmake-args to skip them.
+
+    args.extend(ctx.cmake_args.iter().cloned());
+    args
+}
+
+/// Whether `build_base` needs a configure with `args`: colcon-cmake's
+/// rule (no `CMakeCache.txt`, no build file, or arguments that differ from
+/// the last configure's).
+fn needs_configure(build_base: &Path, args: &[String]) -> bool {
+    if !build_base.join("CMakeCache.txt").exists() {
+        return true;
+    }
+    if !BUILD_FILES.iter().any(|f| build_base.join(f).exists()) {
+        return true;
+    }
+    std::fs::read_to_string(build_base.join(LAST_ARGS)).ok() != Some(args.join("\n"))
+}
+
 impl AmentCmakeBuildTask {
-    fn configure(&self, ctx: &BuildContext) -> Result<(), TaskError> {
-        let source = ctx.source_path.display().to_string();
-        let install_prefix = format!("-DCMAKE_INSTALL_PREFIX={}", ctx.install_base.display());
-
-        let mut args: Vec<String> = vec![
-            source,
-            format!("-B{}", ctx.build_base.display()),
-            install_prefix,
-        ];
-
-        // CMAKE_PREFIX_PATH from resolved deps
-        if !ctx.dep_install_paths.is_empty() {
-            let prefix_path: String = ctx
-                .dep_install_paths
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(";");
-            args.push(format!("-DCMAKE_PREFIX_PATH={prefix_path}"));
-        }
-
-        // Symlink install
-        if ctx.symlink_install {
-            args.push("-DAMENT_CMAKE_SYMLINK_INSTALL=1".into());
-        }
-
-        // BUILD_TESTING is left to the package default (ON for ament), as
-        // colcon does; `rosup test` needs the test targets. Pass
-        // `-DBUILD_TESTING=OFF` in the profile's cmake-args to skip them.
-
-        // User cmake args
-        args.extend(ctx.cmake_args.iter().cloned());
-
+    fn configure(&self, ctx: &BuildContext, args: &[String]) -> Result<(), TaskError> {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_command("cmake", &arg_refs, &ctx.source_path, &cmake_env(&ctx.env))
+        let result = run_command("cmake", &arg_refs, &ctx.source_path, &cmake_env(&ctx.env));
+        let last = ctx.build_base.join(LAST_ARGS);
+        match &result {
+            Ok(()) => {
+                let _ = std::fs::write(&last, args.join("\n"));
+            }
+            Err(_) => {
+                // Make the next build configure again, as colcon does.
+                let _ = std::fs::remove_file(&last);
+                for f in BUILD_FILES {
+                    let _ = std::fs::remove_file(ctx.build_base.join(f));
+                }
+            }
+        }
+        result
     }
 
     fn cmake_build(&self, ctx: &BuildContext) -> Result<(), TaskError> {
@@ -313,5 +346,27 @@ mod tests {
 
         // CMakeCache.txt should not be rewritten
         assert_eq!(cache_mtime_1, cache_mtime_2, "configure should be skipped");
+
+        // Different arguments configure again.
+        let mut ctx = ctx;
+        ctx.cmake_args.push("-DFOO=1".into());
+        assert!(needs_configure(&build, &configure_args(&ctx)));
+        task.build(&ctx).unwrap();
+        assert!(!needs_configure(&build, &configure_args(&ctx)));
+    }
+
+    #[test]
+    fn missing_build_file_or_changed_args_configure_again() {
+        let tmp = TempDir::new().unwrap();
+        let build = tmp.path();
+        let args = vec!["src".to_owned(), "-DA=1".to_owned()];
+        assert!(needs_configure(build, &args));
+        std::fs::write(build.join("CMakeCache.txt"), "").unwrap();
+        std::fs::write(build.join(LAST_ARGS), args.join("\n")).unwrap();
+        // A failed configure leaves the cache but no build file.
+        assert!(needs_configure(build, &args));
+        std::fs::write(build.join("Makefile"), "").unwrap();
+        assert!(!needs_configure(build, &args));
+        assert!(needs_configure(build, &["src".to_owned()]));
     }
 }
