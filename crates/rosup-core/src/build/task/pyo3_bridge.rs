@@ -58,7 +58,9 @@ def find(build_type, verb):
 def augment(paths_json):
     """Identify and augment the workspace packages, as colcon does."""
     import json
-    from colcon_core.package_augmentation import augment_packages
+    from colcon_core.package_augmentation import (
+        augment_packages, get_package_augmentation_extensions)
+    from colcon_core.package_discovery import PackageDiscoveryExtensionPoint
     from colcon_core.package_identification import (
         get_package_identification_extensions, identify)
 
@@ -68,7 +70,13 @@ def augment(paths_json):
         desc = identify(extensions, path)
         if desc and getattr(desc, 'type', None):
             descs.add(desc)
-    augment_packages(descs)
+    # Extensions that are also discovery extensions (colcon-package-selection's
+    # `ignore`) act on discovery arguments; rosup selects packages itself.
+    extensions = OrderedDict(
+        (name, ext)
+        for name, ext in get_package_augmentation_extensions().items()
+        if not isinstance(ext, PackageDiscoveryExtensionPoint))
+    augment_packages(descs, augmentation_extensions=extensions)
 
 
 def run(build_type, verb, request, env):
