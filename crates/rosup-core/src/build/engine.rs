@@ -140,6 +140,8 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
         .map(|(dir, m)| node_for(dir, m, true))
         .collect();
     let by_name: HashMap<&str, &PackageNode> = all.iter().map(|n| (n.name.as_str(), n)).collect();
+    #[cfg(feature = "pyo3")]
+    super::task::pyo3_bridge::set_workspace(all.iter().map(|n| n.path.clone()).collect());
     let runtime_deps: HashMap<&str, Vec<String>> = opts
         .packages
         .iter()

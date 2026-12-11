@@ -1,2 +1,5 @@
+[colcon_core.package_augmentation]
+mock = colcon_mock:MockAugmentation
+
 [colcon_core.task.build]
 mock = colcon_mock:MockBuildTask

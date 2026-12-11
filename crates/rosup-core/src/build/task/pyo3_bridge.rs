@@ -12,9 +12,17 @@
 //! The colcon task writes its own colcon layer (hooks, `package.dsv`,
 //! `colcon-core/packages`), so rosup's post-install step is not run.
 //! Output events (`StdoutLine`, `StderrLine`) go to the terminal.
+//!
+//! Before the first task, colcon's package identification and augmentation
+//! extensions run over every workspace package ([`set_workspace`]), as
+//! colcon does after discovery: plugins such as colcon-cargo-ros2 collect
+//! workspace-wide state there. Plugin tasks run one at a time: each one
+//! replaces `os.environ`, and plugins expect colcon's single event loop,
+//! where a task's synchronous steps never interleave with another's.
 
 use std::ffi::CString;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use pyo3::prelude::*;
 use serde::Serialize;
@@ -47,8 +55,20 @@ def find(build_type, verb):
     return None
 
 
-class _Context:
-    pass
+def augment(paths_json):
+    """Identify and augment the workspace packages, as colcon does."""
+    import json
+    from colcon_core.package_augmentation import augment_packages
+    from colcon_core.package_identification import (
+        get_package_identification_extensions, identify)
+
+    extensions = get_package_identification_extensions()
+    descs = set()
+    for path in json.loads(paths_json):
+        desc = identify(extensions, path)
+        if desc and getattr(desc, 'type', None):
+            descs.add(desc)
+    augment_packages(descs)
 
 
 def run(build_type, verb, request, env):
@@ -144,6 +164,34 @@ struct Request<'a> {
     dependency_prefixes: Vec<(String, String)>,
 }
 
+/// Workspace package directories, and whether they have been augmented.
+static WORKSPACE: Mutex<(Vec<PathBuf>, bool)> = Mutex::new((Vec::new(), true));
+
+/// Serializes plugin tasks (see the module documentation).
+static RUN: Mutex<()> = Mutex::new(());
+
+/// Record the workspace's package directories; colcon's identification
+/// and augmentation run over them before the next plugin task.
+pub fn set_workspace(dirs: Vec<PathBuf>) {
+    let mut ws = WORKSPACE.lock().unwrap_or_else(|e| e.into_inner());
+    if ws.0 != dirs {
+        *ws = (dirs, false);
+    }
+}
+
+/// Run colcon's augmentation over the recorded workspace, once.
+fn augment_workspace(py: Python<'_>) -> PyResult<()> {
+    let mut ws = WORKSPACE.lock().unwrap_or_else(|e| e.into_inner());
+    if ws.1 {
+        return Ok(());
+    }
+    let paths: Vec<String> = ws.0.iter().map(|p| p.display().to_string()).collect();
+    let paths = serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into());
+    driver(py)?.call_method1("augment", (paths,))?;
+    ws.1 = true;
+    Ok(())
+}
+
 /// A colcon build plugin run in-process.
 pub struct ColconPluginTask {
     build_type: String,
@@ -199,7 +247,9 @@ impl ColconPluginTask {
             serde_json::to_string(&request).map_err(|e| TaskError::Other(e.to_string()))?;
         let env = serde_json::to_string(&ctx.env).map_err(|e| TaskError::Other(e.to_string()))?;
         let cmd = format!("colcon {verb} task for {}", self.build_type);
+        let _serial = RUN.lock().unwrap_or_else(|e| e.into_inner());
         let rc = Python::attach(|py| -> PyResult<i32> {
+            augment_workspace(py)?;
             driver(py)?
                 .call_method1("run", (&self.build_type, verb, request, env))?
                 .extract()
@@ -270,12 +320,23 @@ mod tests {
             .unwrap()
             .expect("mock plugin found");
 
+        // colcon's identification and augmentation see the whole workspace.
+        let ws = crate::test_helpers::fixture_path("workspaces/list_ws/src");
+        set_workspace(vec![ws.join("cpp_pkg"), ws.join("py_pkg")]);
+
         let tmp = tempfile::TempDir::new().unwrap();
         let ctx = mock_context(tmp.path(), "mock_pkg");
         std::fs::create_dir_all(&ctx.source_path).unwrap();
         task.build(&ctx).unwrap();
-        let marker = ctx.install_base.join("share/mock_pkg/mock_built");
-        assert_eq!(std::fs::read_to_string(marker).unwrap(), "dep_a");
+        let share = ctx.install_base.join("share/mock_pkg");
+        assert_eq!(
+            std::fs::read_to_string(share.join("mock_built")).unwrap(),
+            "dep_a"
+        );
+        assert_eq!(
+            std::fs::read_to_string(share.join("mock_workspace")).unwrap(),
+            "cpp_pkg,py_pkg"
+        );
 
         let ctx = mock_context(tmp.path(), "mock_fail");
         std::fs::create_dir_all(&ctx.source_path).unwrap();

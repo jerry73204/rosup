@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "crates/shims"]
+# Scratch and study trees may hold their own Cargo packages (such as Rust
+# ROS packages in smoke-test workspaces); keep them out of this workspace.
+exclude = ["tmp", "external"]
 
 [workspace.package]
 version = "0.1.0"
