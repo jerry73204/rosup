@@ -91,14 +91,19 @@ fn names(deps: &[Dependency]) -> impl Iterator<Item = String> + '_ {
     deps.iter().map(|d| d.name.clone())
 }
 
-/// A graph node for a package. Ordering uses build and run dependencies
-/// (not test dependencies, which may legitimately form cycles).
-pub fn node_for(dir: &Path, m: &PackageManifest) -> PackageNode {
+/// A graph node for a package, ordered by its build and run dependencies.
+/// With `with_tests`, test dependencies count as build dependencies, as in
+/// colcon: a workspace package's tests are built with it (`BUILD_TESTING`
+/// is on), so its test dependencies must be built and in its environment
+/// first. Dependencies built into the artifact cache skip their tests and
+/// pass `false`.
+pub fn node_for(dir: &Path, m: &PackageManifest, with_tests: bool) -> PackageNode {
     let d = &m.deps;
     let build_deps: HashSet<String> = names(&d.depend)
         .chain(names(&d.build_depend))
         .chain(names(&d.buildtool_depend))
         .chain(names(&d.build_export_depend))
+        .chain(names(&d.test_depend).filter(|_| with_tests))
         .collect();
     let all_deps: HashSet<String> = build_deps
         .iter()
@@ -132,7 +137,7 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
     let all: Vec<PackageNode> = opts
         .packages
         .iter()
-        .map(|(dir, m)| node_for(dir, m))
+        .map(|(dir, m)| node_for(dir, m, true))
         .collect();
     let by_name: HashMap<&str, &PackageNode> = all.iter().map(|n| (n.name.as_str(), n)).collect();
     let runtime_deps: HashMap<&str, Vec<String>> = opts

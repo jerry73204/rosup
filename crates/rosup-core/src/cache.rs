@@ -275,7 +275,7 @@ pub fn build_deps(opts: &DepBuildOptions<'_>) -> Result<DepLayer, CacheError> {
             continue;
         }
         let (dir, m) = by_name[n.as_str()];
-        let node = crate::build::engine::node_for(dir, m);
+        let node = crate::build::engine::node_for(dir, m, false);
         for d in &node.all_deps {
             if by_name.contains_key(d.as_str()) {
                 stack.push(d.clone());
@@ -287,7 +287,7 @@ pub fn build_deps(opts: &DepBuildOptions<'_>) -> Result<DepLayer, CacheError> {
         .iter()
         .map(|n| {
             let (dir, m) = by_name[n.as_str()];
-            crate::build::engine::node_for(dir, m)
+            crate::build::engine::node_for(dir, m, false)
         })
         .collect();
     let order: Vec<PackageNode> = BuildGraph::new(nodes.clone())?.drain_sequential();
@@ -397,7 +397,10 @@ fn build_record(
     ament_prefix: &str,
 ) -> BuildRecord {
     let settings = opts.profile.for_package(&node.name);
-    let cmake_args = settings.final_cmake_args(&opts.profile.mixins);
+    // Dependencies are never tested here: skip their test targets (and the
+    // test dependencies those would need), unless the profile says otherwise.
+    let mut cmake_args = vec!["-DBUILD_TESTING=OFF".to_owned()];
+    cmake_args.extend(settings.final_cmake_args(&opts.profile.mixins));
     let env = settings.final_env();
     let source_dir = std::fs::canonicalize(&node.path).unwrap_or_else(|_| node.path.clone());
     // A checkout in the shared source cache is identified by its path

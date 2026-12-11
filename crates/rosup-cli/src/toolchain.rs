@@ -307,7 +307,10 @@ pub fn cmd_package(args: PackageArgs) -> Result<()> {
     let project = require_project()?;
     let distro = project_distro(&project, args.distro)?;
     let selected = selected_members(&project, &args.packages)?;
-    let nodes = selected.iter().map(|(dir, m)| node_for(dir, m)).collect();
+    let nodes = selected
+        .iter()
+        .map(|(dir, m)| node_for(dir, m, false))
+        .collect();
     let order = BuildGraph::new(nodes)
         .map_err(|e| eyre!("{e}"))?
         .drain_sequential();
