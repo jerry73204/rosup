@@ -200,8 +200,9 @@ fn write_setup_zsh(
     let mut chains = String::new();
     for prefix in chained_prefixes {
         chains.push_str(&format!(
-            "COLCON_CURRENT_PREFIX=\"{prefix}\"\n\
-             _colcon_prefix_chain_zsh_source_script \"$COLCON_CURRENT_PREFIX/local_setup.zsh\"\n\n"
+            "# setting COLCON_CURRENT_PREFIX avoids determining the prefix in the sourced script\n\
+             COLCON_CURRENT_PREFIX=\"{prefix}\"\n\
+             _colcon_prefix_chain_zsh_source_script \"$COLCON_CURRENT_PREFIX/local_setup.zsh\"\n"
         ));
     }
 
@@ -229,7 +230,6 @@ _colcon_prefix_chain_zsh_source_script() {
 }
 
 # source chained prefixes
-# setting COLCON_CURRENT_PREFIX avoids determining the prefix in the sourced script
 @CHAINS@
 # source this prefix
 # setting COLCON_CURRENT_PREFIX avoids determining the prefix in the sourced script
@@ -661,7 +661,8 @@ unset _colcon_prefix_zsh_COLCON_CURRENT_PREFIX
 
 /// Colcon's Python helper script for dynamic package discovery.
 ///
-/// This is shipped verbatim from colcon_core. It discovers packages from
+/// This is shipped verbatim from colcon-core 0.21 (the output of its
+/// `prefix_util.py` template; update it with colcon). It discovers packages from
 /// `share/colcon-core/packages/` files, reads their runtime deps, sorts
 /// them topologically, and outputs shell commands to source each package's
 /// DSV/shell hooks.
