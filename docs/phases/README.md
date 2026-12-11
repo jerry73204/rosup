@@ -11,18 +11,19 @@ orders the open items across phases.
 | [3](3-build.md) | Build and test: colcon pipeline, native engine, plugins, profiles, artifact cache | Done |
 | [4](4-environment-and-run.md) | Environment, run, launch: overlays, base distro, `env`/`shell` | Done |
 | [5](5-cli-ux.md) | CLI discovery and ergonomics: search, clone, tree, list, completions | Done |
-| [6](6-toolchain-and-registry.md) | Toolchain and registry: `rosup distro`, private rosdep keys, publish, private debs | Planned |
+| [6](6-toolchain-and-registry.md) | Toolchain and registry: `rosup distro`, private rosdep keys, publish, private debs | Done |
 | [7](7-testing.md) | Testing: harness, edge cases, native compatibility suite | In progress |
 
 ## Roadmap
 
 Open items in suggested order. Items on the same line are independent.
 
-Phases 1–5 are complete.
+Phases 1–6 and 7.1–7.3, 7.5 are complete.
 
-1. **7.3** native-engine compatibility suite (start: `just compare-native`)
-   · **7.4** smoke tests · making `--native` the default
-2. **6.x** toolchain and registry
+1. **7.4** workspace smoke tests, then the decision on making `--native`
+   the default
+2. Open decisions for the user: the registry-server direction
+   (`docs/design/registry-server-study.md`) and support beyond Ubuntu
 
 ## Former phase numbers
 
