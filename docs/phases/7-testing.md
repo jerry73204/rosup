@@ -96,12 +96,67 @@ fixture (C++ library, C++ executable using it, Python package), built with
 
 ## Open
 
-### 7.4 Workspace smoke tests and benchmarks
+### 7.4 Workspace smoke tests and benchmarks — DONE
 
-- [ ] Autoware 1.5.0 builds identically with `--native` and `--colcon`;
-  timing compared with `hyperfine`.
-- [ ] AutoSDV with excludes; cuda_ndt_matcher (mixed Rust + ROS).
-- [ ] Second `rosup build --native` skips every package.
+Scripts: `tmp/smoke-autoware.sh` (colcon vs `--native`, trees, environment)
+and `tmp/smoke-ws.sh` (native build plus second build) — scratch, not
+committed. Host: aarch64, 80 cores, Ubuntu 22.04, Humble, colcon-core 0.21; builds
+run with a bare environment (`env -i`).
+
+**Autoware** (`autoware/2025.02-ws`, 418 packages, Release,
+`--continue-on-error`; `traffic_simulator` ignored in both, it fails
+`-Werror=class-memaccess` in Eigen on aarch64):
+
+| | colcon | native |
+|---|---|---|
+| Clean build | 1340 s | 1301 s |
+| Result | 409 built, 4 failed, 5 skipped | same packages |
+| No-op rebuild | 33–778 s | 2.6–20 s (all 409 up to date) |
+
+The 4 failures (scenario_simulator plugins, openscenario_interpreter) are
+the same in both. Install trees match except:
+
+- PowerShell files and their `package.dsv` lines (not generated; Ubuntu
+  only);
+- `bag2lanelet`, whose `package.xml` has no build type: colcon builds it
+  as catkin, native as ament_cmake, which its CMakeLists uses (kept);
+- the order of features in rosidl's generated `rust/Cargo.toml` (set
+  order in the generator);
+- `SOURCES.txt` in the egg-info of message packages' Python modules (the
+  installed modules are the same).
+
+The environment after sourcing `install/setup.bash` matches except
+bag2lanelet's catkin hooks. No-op timings vary with machine load; colcon
+re-runs every cmake step.
+
+Bugs found and fixed on the way: `BUILD_TESTING` was forced off; test
+dependencies did not order the build; hooks followed catkin's set instead
+of colcon's environment extensions; `colcon-core/packages` missed external
+and `buildtool_export_depend` dependencies; overlays that set only
+`AMENT_PREFIX_PATH` were invisible to `find_package` (colcon-ros's
+`add_app_to_cpp`); stale CMake caches after a failed configure or changed
+prefixes (colcon's reconfigure rule); make ran serially in each package
+(colcon's `-j<N> -l<N>`); older `_local_setup_util_sh.py` and `setup.zsh`.
+
+**golf-cart** (47 packages, overlay `/opt/autoware/1.5.0`, pyo3 build)
+and **AutoSDV** (32 packages, same overlay): mixed C++, Python, Rust
+(`ament_cargo` through colcon-cargo-ros2) and CUDA. `cuda_ndt_matcher`
+(Rust + CUDA) builds in both. Remaining failures are host-side:
+GTSAM not installed (`rigloc_core`), ZED SDK older than the wrapper
+(`zed_components`), a proprietary CAN database
+(`golfcart_vehicle_interface`). The PyO3 bridge needed colcon's package
+augmentation, serialized plugin tasks, UTF-8 mode under the C locale, and
+the smoke copies needed `tmp/` excluded from rosup's Cargo workspace.
+A second build reports every built package up to date (failed ones are
+retried) in 18–24 s.
+
+**Default engine: colcon stays the default.** The native engine matches
+colcon on these workspaces, but build types other than `ament_cmake`,
+`cmake` and `ament_python` need the `pyo3` feature (or a
+`rosup-task-<type>` executable), which a default `cargo install` does not
+build; with colcon as the default those workspaces keep working. Switching
+the default is reasonable once plugin build types fall back to colcon when
+no task is found, or the `pyo3` feature is on by default.
 
 ---
 

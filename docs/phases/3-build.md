@@ -136,8 +136,8 @@ Design: `docs/design/native-builder.md` (engine architecture),
   `ros2 run` works for both; first build 2.9 s vs 3.6 s, no-op rebuild
   0.08 s vs 2.4 s. Integration tests pass with both engines (native via
   the echo plugin).
-- [ ] Not done: the Autoware-scale comparison and making `--native` the
-  default; `.ps1` scripts; Python symlink installs.
+- [x] Autoware-scale comparison: see 7.4 (parity; colcon stays default).
+- [ ] Not done: `.ps1` scripts; Python symlink installs.
 
 ### 3.6 Build profiles — DONE
 
