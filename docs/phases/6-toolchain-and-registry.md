@@ -1,82 +1,91 @@
-# Phase 6 — Toolchain and Registry
+# Phase 6 — Toolchain and Registry — DONE
 
 The rustup half of rosup (installing and selecting ROS distros) and the
 registry half (private indexes, publishing, private binaries). Everything
 builds on existing ROS 2 formats and services — rosdistro, bloom, rosdep,
 apt — rather than a new server or index format.
 
-Formerly phase 16. Depends on Phase 2.6 (index location), Phase 4.3 (build
-environment), and Phase 2.9 (lockfile).
+Formerly phase 16. Design: `docs/design/toolchain.md`,
+`docs/design/registry.md`.
 
 ---
 
-## 6.1 Design docs
+## 6.1 Design docs — DONE
 
-- [ ] `docs/design/toolchain.md`: distro discovery order, install methods,
-  OS/arch matrix, interaction with `ros-distro` in `rosup.toml` (the
-  `rust-toolchain.toml` analogue), uninstall.
-- [ ] `docs/design/registry.md`: rosdistro index as the registry, private
+- [x] `docs/design/toolchain.md`: distro discovery order, install methods,
+  OS/arch matrix, `ros-distro` as the `rust-toolchain.toml` analogue,
+  default distro, removal, data directory.
+- [x] `docs/design/registry.md`: rosdistro index as the registry, private
   registry = rosdistro fork + `ROSDISTRO_INDEX_URL`, publish via bloom,
-  private rosdep keys, private apt repo, namespace policy for names that
-  shadow public rosdistro packages.
-- [ ] Update `docs/design/architecture.md`: replace "ROS does not have a
-  central source registry" with the rosdistro-as-registry model.
+  private rosdep keys, private apt repo, namespace policy.
+- [x] `docs/design/architecture.md`: rosdistro-as-registry model; cache
+  layout brought up to date.
 
-## 6.2 `rosup distro`
+## 6.2 `rosup distro` — DONE
 
-**Files:** new `crates/rosup-core/src/distro.rs`, `crates/rosup-cli/src/main.rs`
+**Files:** `crates/rosup-core/src/distro.rs`, `crates/rosup-cli/src/toolchain.rs`
 
-- [ ] `rosup distro list` — distros from `index.yaml` with
-  `distribution_status` (active / end-of-life / rolling) and install state.
-- [ ] `rosup distro install <d>` via apt (`ros-<d>-ros-base`) when the host OS
-  matches; prompt for sudo like binary dep installs.
-- [ ] `rosup distro install <d> --archive` — official binary archive from the
-  `ros2/ros2` GitHub release, unpacked to
-  `~/.local/share/rosup/distros/<d>/` (no root). Error clearly for distro/OS
-  pairs without an archive.
-- [ ] Base distro discovery (Phase 4.3) checks the rosup-managed location.
-- [ ] `rosup distro default <d>` — used by `rosup init` / `rosup new` when no
-  `--ros-distro` and no `ROS_DISTRO`.
-- [ ] `rosup distro remove <d>` for rosup-managed installs only.
-- [ ] Warn when `ros-distro` in `rosup.toml` is end-of-life.
+- [x] `rosup distro list` — distros from `index.yaml` with
+  `distribution_status` and install state; the index is cached for 24 h
+  and refreshed with the distribution cache.
+- [x] `rosup distro install <d>` via apt (`ros-<d>-ros-base`) after an
+  `apt-cache policy` check; TTY prompt or `--yes`.
+- [x] `rosup distro install <d> --archive` — newest matching archive of
+  the `ros2/ros2` releases, unpacked to `<data>/distros/<d>/`; the error
+  lists the platforms that have archives.
+- [x] Base distro discovery checks the rosup-managed location after
+  `/opt/ros/<d>`.
+- [x] `rosup distro default [<d>]`, used by `rosup init` / `rosup new`
+  after `--ros-distro` and `ROS_DISTRO`; the first install sets it.
+- [x] `rosup distro remove <d>` for rosup-managed installs only.
+- [x] End-of-life warning from the cached index in every command that
+  builds the environment.
 
-## 6.3 Private rosdep keys
+## 6.3 Private rosdep keys — DONE
 
-- [ ] `[resolve] rosdep-sources = ["<url or path>.yaml"]` — extra rosdep
-  YAML files, applied without editing `/etc/ros/rosdep/sources.list.d`
-  (passed through `ROSDEP_SOURCE_PATH` to a rosup-managed sources dir).
-- [ ] Rules are cached per URL under the cache root and refreshed with the
-  rosdistro cache.
+**File:** `crates/rosup-core/src/resolver/rosdep_sources.rs`
 
-## 6.4 `rosup publish`
+- [x] `[resolve] rosdep-sources` — URLs or project-relative paths; rosdep
+  runs with `ROSDEP_SOURCE_PATH` and `ROS_HOME` pointing at a rosup-managed
+  sources directory (`<cache>/rosdep/<hash>/`), private lists first, system
+  lists copied after.
+- [x] Rule files cached per URL; `rosdep update` re-run when the set
+  changes, after 24 h, or on `--refresh`. Checked with real rosdep: a
+  private key resolves to its apt package.
 
-- [ ] Preflight: `package.xml` valid, version bumped vs the index, changelog
-  present (`catkin_generate_changelog` format), clean git tree, tag exists.
-- [ ] Delegate to `bloom-release --rosdistro <d> --track <d> <repo>` against
-  the configured index (public or private); require bloom to be installed
-  and print the install hint otherwise.
-- [ ] `--dry-run` runs preflight only.
+## 6.4 `rosup publish` — DONE
 
-## 6.5 Private binary packages
+**File:** `crates/rosup-core/src/release.rs`
 
-For organisations that publish to a private rosdistro but do not run
-ros_buildfarm.
+- [x] Preflight: `package.xml`, one version per repository, version newer
+  than the index, `CHANGELOG.rst` section, clean git tree, tag.
+- [x] `bloom-release --rosdistro <d> --track <d> [--new-track] <repo>` with
+  the configured index in `ROSDISTRO_INDEX_URL`; install hint when bloom
+  is missing. `--repo` for first releases.
+- [x] `--dry-run` runs preflight only and prints the bloom command.
 
-- [ ] `rosup package` — build a `.deb` for a member with
-  `bloom-generate rosdebian` + `dpkg-buildpackage`, output to
-  `target/deb/` (or `<project>/debian-out/`).
-- [ ] Document pushing to a plain apt repository (aptly / reprepro) and
-  adding the matching rosdep key, so other rosup users resolve it as a
-  binary dep (ladder step 4).
-- [ ] No hosted service is part of rosup.
+## 6.5 Private binary packages — DONE
+
+- [x] `rosup package` — `.deb` per member (dependency order) with
+  `bloom-generate rosdebian` + `dpkg-buildpackage` on a copy of the
+  package, output to `target/deb/`. Checked with real bloom on Humble.
+- [x] Pushing to a plain apt repository (aptly / reprepro) and the matching
+  rosdep key documented in `registry.md`.
+- [x] No hosted service is part of rosup.
 
 ## 6.6 Open questions
 
-- **Non-Ubuntu hosts:** apt-only installs leave Fedora / macOS / Windows with
-  archive installs only. RoboStack (conda) is the other widely used binary
-  source; decide whether `rosup distro install --conda` is in scope.
-- **pip deps:** decided in Phase 2.10 (`--user` install, PEP 668 hint); a
-  per-distro venv may return with the environment work in Phase 4.3.
+- **Non-Ubuntu hosts:** apt and the official archives cover Ubuntu only.
+  RoboStack (conda) is the other widely used binary source; decide whether
+  `rosup distro install --conda` is in scope. Today such hosts set
+  `[resolve] distro-prefix`.
+- **pip deps:** decided in Phase 2.10 (`--user` install, PEP 668 hint).
+- **`rosup cache gc` and source checkouts:** gc removes cached builds only;
+  whether it should also prune `src/` checkouts no project links to is
+  undecided.
+- **Packaging members that depend on each other:** today each needs the
+  other's `.deb` installed first. Building them in one pass (installing
+  each deb into a scratch prefix) would need root or a chroot.
 
 ---
 

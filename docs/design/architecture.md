@@ -83,10 +83,14 @@ installed (binary) or cloned (source).
 
 ### Source Package Resolution
 
-ROS does not have a central source registry (no crates.io equivalent).
-rosdistro is purely an index — it maps package names to git repository URLs
-hosted on GitHub or other services. Source availability depends on the upstream
-host.
+The rosdistro index is rosup's registry (`registry.md`). It plays the
+role of crates.io's index: it maps package names to source repositories,
+release repositories and released versions, and it is extended privately
+by forking it and pointing `ROSDISTRO_INDEX_URL` (or `[resolve] index`) at
+the fork. Unlike crates.io it stores no source itself: the code stays on
+GitHub or other git hosts, so source availability depends on the upstream
+host. Binaries come from apt repositories (public ROS ones, or private ones
+filled by `rosup package`), found through rosdep keys.
 
 Source packages are tracked at the **repository level**, not the package level.
 A single repository often contains multiple ROS packages (e.g.,
@@ -99,10 +103,11 @@ which is the escape hatch for private or custom forks not listed in rosdistro.
 
 ## Storage Layout
 
-External sources live in a shared user cache; each project keeps only
-links to them plus its own dep-layer build. Planned next: dep builds move to
-the cache as well and `<project>/.rosup/` goes away (`dependency-cache.md`,
-Phase 3.7).
+External sources and their builds live in a shared user cache; each
+project keeps only links to the sources and the list of build prefixes it
+uses (`dependency-cache.md`). Distros installed by `rosup distro install
+--archive` and the default distro live in the rosup data directory
+(`toolchain.md`).
 
 ### Shared cache (`$ROSUP_CACHE_DIR`, default `~/.cache/rosup`)
 
@@ -113,6 +118,7 @@ Shared across all projects. Contains only data that is safe to share:
 ├── index/                                # rosdistro index + distribution caches
 │   ├── humble-cache.yaml                 # default (public) index
 │   ├── humble-cache.timestamp
+│   ├── index.yaml                        # distro list and status
 │   └── index-<hash>/                     # one dir per custom index
 ├── git/                                  # bare clones, one per URL
 │   ├── <hash>-common_interfaces-release.git/   # bloom release repo
@@ -120,13 +126,16 @@ Shared across all projects. Contains only data that is safe to share:
 ├── src/                                  # detached checkouts, keyed by commit
 │   ├── sensor_msgs/<sha>/
 │   └── navigation2/<sha>/                # sparse for multi-package dev repos
+├── install/<distro>/<pkg>/<hash>/        # built source deps (artifact cache)
+├── env/                                  # cached overlay environments
+├── rosdep/<hash>/                        # private rosdep sources, see registry.md
 └── locks/                                # one lock file per bare clone
 ```
 
 A checkout is created once per commit and never moved, so projects can share
 it. Work on one bare clone (clone, fetch, worktree add) is serialised by a
-lock file. The cache is never a colcon workspace — it holds no build or
-install artifacts. The pre-cache layout (`~/.rosup/cache`, `~/.rosup/src`)
+lock file. Built dependencies live under `install/`, one prefix per build
+hash (`dependency-cache.md`). The pre-cache layout (`~/.rosup/cache`, `~/.rosup/src`)
 is migrated on first use.
 
 ### Per-project store (`.rosup/`)

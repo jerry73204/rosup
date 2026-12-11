@@ -24,7 +24,11 @@ fn main() {
         .subsec_nanos();
 
     if let Ok(log_dir) = env::var("SHIM_LOG_DIR") {
-        let record = serde_json::json!({ "tool": "rosdep", "args": &args });
+        let env: serde_json::Map<String, serde_json::Value> = ["ROSDEP_SOURCE_PATH", "ROS_HOME"]
+            .iter()
+            .filter_map(|k| env::var(k).ok().map(|v| ((*k).to_owned(), v.into())))
+            .collect();
+        let record = serde_json::json!({ "tool": "rosdep", "args": &args, "env": env });
         let path = PathBuf::from(&log_dir).join(format!("rosdep-{pid}-{nanos}.json"));
         let _ = fs::write(&path, record.to_string());
     }
@@ -57,6 +61,13 @@ fn main() {
                 eprintln!("ERROR: No definition for [{pkg}]");
                 std::process::exit(1);
             }
+        }
+        "update" => {
+            println!(
+                "updated cache in {}",
+                env::var("ROS_HOME").unwrap_or_default()
+            );
+            std::process::exit(0);
         }
         "install" => {
             println!("Installing packages: done.");

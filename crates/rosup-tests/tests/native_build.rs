@@ -133,7 +133,11 @@ fn failure_stops_or_skips_downstream() {
         .stderr(predicate::str::contains("1 package(s) failed"));
     assert!(!built(&te).contains(&"c".to_owned()));
 
+    // Start over, so nothing is up to date from the first run.
     clear_log(&te);
+    for dir in ["build", "install", "log"] {
+        let _ = std::fs::remove_dir_all(ws.path().join(dir));
+    }
     te.cmd(ws.path())
         .env("FAKE_TASK_FAIL", "b")
         .args(["build", "--native", "--no-resolve", "--continue-on-error"])

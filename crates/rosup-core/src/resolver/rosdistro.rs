@@ -202,7 +202,7 @@ impl DistroCache {
 
 /// Cache directory for an index: `cache_dir` itself for the default index,
 /// `cache_dir/index-<hash>/` for a custom one.
-fn index_cache_dir(cache_dir: &Path, index: Option<&str>) -> PathBuf {
+pub(crate) fn index_cache_dir(cache_dir: &Path, index: Option<&str>) -> PathBuf {
     match index {
         None => cache_dir.to_owned(),
         Some(index) => {
@@ -256,7 +256,7 @@ fn resolve_relative(base: &str, target: &str) -> String {
 }
 
 /// Read a URL (`http(s)://`), `file://` URL, or local path.
-fn read_location(location: &str) -> Result<Vec<u8>, RosdistroError> {
+pub(crate) fn read_location(location: &str) -> Result<Vec<u8>, RosdistroError> {
     if location.starts_with("http://") || location.starts_with("https://") {
         let response = reqwest::blocking::get(location)?;
         let status = response.status();
@@ -309,7 +309,7 @@ fn fetch_and_store(
     Ok(())
 }
 
-fn is_stale(ts_path: &Path) -> bool {
+pub(crate) fn is_stale(ts_path: &Path) -> bool {
     let Ok(content) = std::fs::read_to_string(ts_path) else {
         return true;
     };

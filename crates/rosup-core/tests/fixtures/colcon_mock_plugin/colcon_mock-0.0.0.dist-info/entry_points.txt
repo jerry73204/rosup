@@ -1,0 +1,2 @@
+[colcon_core.task.build]
+mock = colcon_mock:MockBuildTask

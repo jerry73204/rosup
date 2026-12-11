@@ -16,6 +16,12 @@ pub use shims::shim_dir;
 pub struct ShimInvocation {
     pub tool: String,
     pub args: Vec<String>,
+    /// Selected environment variables (see `shims/src/log.rs`).
+    #[serde(default)]
+    pub env: std::collections::HashMap<String, String>,
+    /// Working directory of the call, when the shim records it.
+    #[serde(default)]
+    pub cwd: Option<std::path::PathBuf>,
 }
 
 /// Read all shim invocations from `log_dir`, sorted by filename (time order).
@@ -157,11 +163,27 @@ impl TestEnv {
             .env("ROSUP_CACHE_DIR", self.cache_dir())
             .env("ROSUP_DISTRO_ROOT", self.distro_root())
             .env("SHIM_LOG_DIR", self.log.path())
+            .env("ROSUP_DATA_DIR", self.data_dir())
+            .env(
+                "ROSUP_ROSDEP_SYSTEM_SOURCES",
+                self.home.path().join("rosdep-sources.list.d"),
+            )
             .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_DATA_HOME")
             .env_remove("ROSDISTRO_INDEX_URL")
             .env_remove("AMENT_PREFIX_PATH")
             .env_remove("ROS_DISTRO");
         cmd
+    }
+
+    /// The rosup data directory of this test (`ROSUP_DATA_DIR`).
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        self.home.path().join("rosup-data")
+    }
+
+    /// Invocations of one shim.
+    pub fn calls(&self, tool: &str) -> Vec<ShimInvocation> {
+        self.log().into_iter().filter(|i| i.tool == tool).collect()
     }
 
     /// The shared rosup cache of this test (`ROSUP_CACHE_DIR`).

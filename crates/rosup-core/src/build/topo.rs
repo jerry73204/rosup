@@ -50,6 +50,9 @@ pub struct BuildGraph {
     in_degree: HashMap<String, usize>,
     /// reverse adjacency: package → set of packages that depend on it.
     dependents: HashMap<String, Vec<String>>,
+    /// Position in colcon's topological order (`colcon list
+    /// --topological-order`); ready packages are handed out in this order.
+    rank: HashMap<String, usize>,
 }
 
 impl BuildGraph {
@@ -82,20 +85,51 @@ impl BuildGraph {
             in_degree.insert(name.clone(), count);
         }
 
-        let graph = Self {
+        let mut graph = Self {
             nodes: node_map,
             in_degree,
             dependents,
+            rank: HashMap::new(),
         };
 
         // Validate: detect cycles by checking if a full drain is possible.
         graph.validate_no_cycles()?;
+        graph.rank = graph.colcon_rank();
 
         Ok(graph)
     }
 
-    /// Returns all packages with no unsatisfied dependencies,
-    /// sorted alphabetically for determinism.
+    /// colcon's topological order: in rounds, every package whose
+    /// dependencies are all ordered, alphabetically within a round.
+    fn colcon_rank(&self) -> HashMap<String, usize> {
+        let mut degree = self.in_degree.clone();
+        let mut rank = HashMap::new();
+        while !degree.is_empty() {
+            let mut round: Vec<String> = degree
+                .iter()
+                .filter(|(_, d)| **d == 0)
+                .map(|(n, _)| n.clone())
+                .collect();
+            if round.is_empty() {
+                break; // cycles are rejected before this runs
+            }
+            round.sort();
+            for name in round {
+                degree.remove(&name);
+                for dependent in self.dependents.get(&name).into_iter().flatten() {
+                    if let Some(d) = degree.get_mut(dependent) {
+                        *d = d.saturating_sub(1);
+                    }
+                }
+                let next = rank.len();
+                rank.insert(name, next);
+            }
+        }
+        rank
+    }
+
+    /// Returns all packages with no unsatisfied dependencies, in colcon's
+    /// topological order (so `-j 1` builds in the order colcon does).
     pub fn ready(&self) -> Vec<&PackageNode> {
         let mut ready: Vec<&PackageNode> = self
             .in_degree
@@ -103,7 +137,12 @@ impl BuildGraph {
             .filter(|(_, deg)| **deg == 0)
             .filter_map(|(name, _)| self.nodes.get(name))
             .collect();
-        ready.sort_by(|a, b| a.name.cmp(&b.name));
+        ready.sort_by_key(|n| {
+            (
+                self.rank.get(&n.name).copied().unwrap_or(usize::MAX),
+                &n.name,
+            )
+        });
         ready
     }
 

@@ -313,8 +313,23 @@ pub fn install_command_hint(installer: &str, packages: &[&str]) -> String {
     }
 }
 
+/// Extra environment every `rosdep` call runs with (private rosdep
+/// sources, see `rosdep_sources.rs`).
+static ROSDEP_ENV: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Run every later `rosdep` call with `vars` set.
+pub fn set_env(vars: Vec<(String, String)>) {
+    if let Ok(mut env) = ROSDEP_ENV.lock() {
+        *env = vars;
+    }
+}
+
 fn rosdep_cmd() -> Command {
-    Command::new("rosdep")
+    let mut cmd = Command::new("rosdep");
+    if let Ok(env) = ROSDEP_ENV.lock() {
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
+    }
+    cmd
 }
 
 /// Parse `rosdep resolve` stdout: `#installer\npkg1\npkg2\n...`

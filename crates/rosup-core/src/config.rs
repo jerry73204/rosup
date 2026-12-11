@@ -91,6 +91,11 @@ pub struct ResolveConfig {
     /// deps only available on other platforms.
     #[serde(default)]
     pub ignore_deps: Vec<String>,
+    /// Extra rosdep rule files (URLs or paths, relative to the project root)
+    /// for private rosdep keys. Applied through a rosup-managed sources
+    /// directory; `/etc/ros/rosdep` is left untouched.
+    #[serde(default)]
+    pub rosdep_sources: Vec<String>,
     /// Additional source registries (.repos files, git repos) to check during
     /// resolution. Checked right after `overrides`, before ament, rosdep, and
     /// rosdistro (see docs/design/dependency-model.md).

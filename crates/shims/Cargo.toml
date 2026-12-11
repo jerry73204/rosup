@@ -32,5 +32,21 @@ path = "src/bin/fake-dpkg-query.rs"
 name = "rosup-task-echo"
 path = "src/bin/rosup-task-echo.rs"
 
+[[bin]]
+name = "apt-cache"
+path = "src/bin/fake-apt-cache.rs"
+
+[[bin]]
+name = "bloom-release"
+path = "src/bin/fake-bloom-release.rs"
+
+[[bin]]
+name = "bloom-generate"
+path = "src/bin/fake-bloom-generate.rs"
+
+[[bin]]
+name = "dpkg-buildpackage"
+path = "src/bin/fake-dpkg-buildpackage.rs"
+
 [dependencies]
 serde_json.workspace = true

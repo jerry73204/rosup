@@ -1,0 +1,473 @@
+//! `rosup distro`, `rosup publish`, `rosup package`, and `[resolve]
+//! rosdep-sources` (Phase 6).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use predicates::prelude::*;
+use rosup_tests::{PackageProject, TestEnv, WorkspaceProject};
+
+fn core_fixture(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../rosup-core/tests/fixtures")
+        .join(rel)
+}
+
+/// A TestEnv whose rosdistro index is the trimmed fixture.
+fn index_env() -> (TestEnv, String) {
+    let env = TestEnv::new().with_cache();
+    let index = core_fixture("distro/index-v4.yaml").display().to_string();
+    (env, index)
+}
+
+#[test]
+fn distro_list_shows_status_install_state_and_default() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    env.cmd(dir.path())
+        .args(["distro", "default", "jazzy"])
+        .assert()
+        .success();
+    let out = env
+        .cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .args(["distro", "list"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    let line = |name: &str| {
+        out.lines()
+            .find(|l| l[2..].starts_with(name))
+            .unwrap_or_else(|| panic!("{name} missing in:\n{out}"))
+            .to_owned()
+    };
+    assert!(line("foxy").contains("end-of-life"), "{out}");
+    // The fake distro root holds humble, jazzy, rolling.
+    assert!(line("humble").contains("installed"), "{out}");
+    assert!(!line("foxy").contains("installed"), "{out}");
+    assert!(line("jazzy").starts_with('*'), "{out}");
+}
+
+#[test]
+fn distro_default_is_used_by_init() {
+    let env = TestEnv::new();
+    let dir = tempfile::TempDir::new().unwrap();
+    env.cmd(dir.path())
+        .args(["distro", "default", "jazzy"])
+        .assert()
+        .success();
+    env.cmd(dir.path())
+        .args(["distro", "default"])
+        .assert()
+        .success()
+        .stdout("jazzy\n");
+    fs::write(
+        dir.path().join("package.xml"),
+        fs::read_to_string(core_fixture("release/pkg/package.xml")).unwrap(),
+    )
+    .unwrap();
+    env.cmd(dir.path()).arg("init").assert().success();
+    let toml = fs::read_to_string(dir.path().join("rosup.toml")).unwrap();
+    assert!(toml.contains("ros-distro = \"jazzy\""), "{toml}");
+}
+
+#[test]
+fn distro_install_apt_requires_a_candidate() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--archive"));
+    assert!(env.sudo_calls().is_empty());
+
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .env("FAKE_APT_CANDIDATE", "0.10.0-1jammy")
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .success();
+    let sudo = env.sudo_calls();
+    assert_eq!(sudo.len(), 1);
+    assert_eq!(
+        sudo[0].args,
+        ["apt-get", "install", "-y", "ros-humble-ros-base"]
+    );
+}
+
+#[test]
+fn distro_install_rejects_unknown_distro() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .args(["distro", "install", "humbel", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not listed"));
+}
+
+/// A fake `ros2-linux` archive and a releases JSON pointing at it.
+fn fake_archive(dir: &Path) -> PathBuf {
+    let root = dir.join("ros2-linux");
+    rosup_tests::write_fake_distro(&root, "humble");
+    fs::write(root.join("setup.bash"), "# fake\n").unwrap();
+    let tarball = dir.join("ros2-humble-20250721-linux-jammy-amd64.tar.bz2");
+    let status = std::process::Command::new("tar")
+        .arg("-cjf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(dir)
+        .arg("ros2-linux")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let releases = serde_json::json!([{
+        "tag_name": "release-humble-20250721",
+        "assets": [{
+            "name": "ros2-humble-20250721-linux-jammy-amd64.tar.bz2",
+            "browser_download_url": tarball.display().to_string(),
+        }]
+    }]);
+    let json = dir.join("releases.json");
+    fs::write(&json, releases.to_string()).unwrap();
+    json
+}
+
+#[test]
+fn distro_install_archive_unpacks_and_is_found_by_the_environment() {
+    let (env, index) = index_env();
+    let work = tempfile::TempDir::new().unwrap();
+    let releases = fake_archive(work.path());
+    let empty_root = work.path().join("no-opt-ros");
+    let run = |args: &[&str]| {
+        let mut cmd = env.cmd(work.path());
+        cmd.env("ROSDISTRO_INDEX_URL", &index)
+            .env("ROSUP_DISTRO_ROOT", &empty_root)
+            .env("ROSUP_ARCHIVE_RELEASES_URL", &releases)
+            .env("ROSUP_HOST_PLATFORM", "ubuntu:jammy:amd64")
+            .args(args);
+        cmd
+    };
+    run(&["distro", "install", "humble", "--archive"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("rosdep install"));
+    let prefix = env.data_dir().join("distros/humble");
+    assert!(prefix.join("setup.bash").is_file());
+    // First install becomes the default.
+    run(&["distro", "default"]).assert().stdout("humble\n");
+
+    // A project on humble now finds the managed prefix.
+    let proj = PackageProject::with_toml(
+        "my_pkg",
+        "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n",
+    );
+    let mut cmd = env.cmd(proj.root());
+    cmd.env("ROSUP_DISTRO_ROOT", &empty_root)
+        .args(["env"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(prefix.display().to_string()));
+
+    run(&["distro", "remove", "humble"]).assert().success();
+    assert!(!prefix.exists());
+    run(&["distro", "default"])
+        .assert()
+        .stdout("No default distro set.\n");
+}
+
+#[test]
+fn distro_install_archive_reports_missing_platform() {
+    let (env, index) = index_env();
+    let work = tempfile::TempDir::new().unwrap();
+    let releases = fake_archive(work.path());
+    env.cmd(work.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", work.path().join("none"))
+        .env("ROSUP_ARCHIVE_RELEASES_URL", &releases)
+        .env("ROSUP_HOST_PLATFORM", "ubuntu:noble:arm64")
+        .args(["distro", "install", "humble", "--archive"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("jammy-amd64"));
+}
+
+#[test]
+fn distro_remove_refuses_system_installs() {
+    let env = TestEnv::new();
+    let dir = tempfile::TempDir::new().unwrap();
+    env.cmd(dir.path())
+        .args(["distro", "remove", "humble"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("apt remove"));
+    assert!(env.distro_root().join("humble").exists());
+}
+
+#[test]
+fn eol_distro_warns() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    // Populate the index cache.
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .args(["distro", "list"])
+        .assert()
+        .success();
+    rosup_tests::write_fake_distro(&env.distro_root().join("foxy"), "foxy");
+    let proj = PackageProject::with_toml(
+        "my_pkg",
+        "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"foxy\"\n",
+    );
+    env.cmd(proj.root())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .args(["env"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("end-of-life"));
+}
+
+// ── rosdep-sources ──────────────────────────────────────────────────────────
+
+#[test]
+fn rosdep_sources_run_rosdep_with_private_source_path() {
+    let env = TestEnv::new().with_cache();
+    let proj = PackageProject::with_deps("my_pkg", &["private_dep"]);
+    fs::write(
+        proj.root().join("private.yaml"),
+        "private_dep:\n  ubuntu: [libprivate-dev]\n",
+    )
+    .unwrap();
+    let toml = "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n\
+                rosdep-sources = [\"private.yaml\"]\n";
+    fs::write(proj.root().join("rosup.toml"), toml).unwrap();
+    env.cmd(proj.root())
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success();
+
+    let calls = env.rosdep_calls();
+    let update = calls
+        .iter()
+        .find(|c| c.args.first().map(String::as_str) == Some("update"))
+        .expect("rosdep update with the private sources");
+    let source_path = PathBuf::from(&update.env["ROSDEP_SOURCE_PATH"]);
+    let list = fs::read_to_string(source_path.join("10-rosup.list")).unwrap();
+    assert!(
+        list.contains(&format!(
+            "yaml file://{}",
+            proj.root().join("private.yaml").display()
+        )),
+        "{list}"
+    );
+    assert!(update.env["ROS_HOME"].starts_with(&env.cache_dir().display().to_string()));
+    let resolve = calls
+        .iter()
+        .find(|c| c.args.first().map(String::as_str) == Some("resolve"))
+        .expect("rosdep resolve");
+    assert_eq!(
+        resolve.env.get("ROSDEP_SOURCE_PATH"),
+        update.env.get("ROSDEP_SOURCE_PATH")
+    );
+
+    // A second run with the same sources does not update again.
+    env.cmd(proj.root())
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success();
+    let updates = env
+        .rosdep_calls()
+        .into_iter()
+        .filter(|c| c.args.first().map(String::as_str) == Some("update"))
+        .count();
+    assert_eq!(updates, 1);
+}
+
+#[test]
+fn without_rosdep_sources_rosdep_env_is_untouched() {
+    let env = TestEnv::new().with_cache();
+    let proj = PackageProject::with_deps("my_pkg", &["rclcpp"]);
+    fs::write(
+        proj.root().join("rosup.toml"),
+        "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n",
+    )
+    .unwrap();
+    env.cmd(proj.root())
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success();
+    assert!(
+        env.rosdep_calls()
+            .iter()
+            .all(|c| !c.env.contains_key("ROSDEP_SOURCE_PATH"))
+    );
+}
+
+// ── publish ─────────────────────────────────────────────────────────────────
+
+fn release_project(version: &str, changelog: bool) -> PackageProject {
+    let proj = PackageProject::with_toml(
+        "solo_pkg",
+        "[package]\nname = \"solo_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n",
+    );
+    let xml = fs::read_to_string(proj.root().join("package.xml"))
+        .unwrap()
+        .replace(
+            "<version>0.0.0</version>",
+            &format!("<version>{version}</version>"),
+        );
+    fs::write(proj.root().join("package.xml"), xml).unwrap();
+    if changelog {
+        fs::write(
+            proj.root().join("CHANGELOG.rst"),
+            format!("Changelog\n=========\n\n{version} (2026-12-01)\n------------------\n* x\n"),
+        )
+        .unwrap();
+    }
+    proj
+}
+
+#[test]
+fn publish_preflight_rejects_unbumped_version() {
+    let env = TestEnv::new().with_cache();
+    // solo_pkg is released as 1.0.0-1 in the fixture cache.
+    let proj = release_project("1.0.0", true);
+    env.cmd(proj.root())
+        .args(["publish", "--dry-run"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("not newer than released 1.0.0-1"));
+    assert!(env.calls("bloom-release").is_empty());
+}
+
+#[test]
+fn publish_preflight_requires_changelog_section() {
+    let env = TestEnv::new().with_cache();
+    let proj = release_project("1.1.0", false);
+    env.cmd(proj.root())
+        .args(["publish", "--dry-run"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("no CHANGELOG.rst"));
+}
+
+#[test]
+fn publish_runs_bloom_release_for_the_released_repo() {
+    let env = TestEnv::new().with_cache();
+    let proj = release_project("1.1.0", true);
+    env.cmd(proj.root())
+        .args(["publish", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "bloom-release --rosdistro humble --track humble solo_pkg",
+        ));
+    assert!(env.calls("bloom-release").is_empty());
+
+    env.cmd(proj.root()).args(["publish"]).assert().success();
+    let calls = env.calls("bloom-release");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].args,
+        ["--rosdistro", "humble", "--track", "humble", "solo_pkg"]
+    );
+}
+
+#[test]
+fn publish_of_unreleased_package_needs_repo() {
+    let env = TestEnv::new().with_cache();
+    let proj = PackageProject::with_toml(
+        "brand_new",
+        "[package]\nname = \"brand_new\"\n\n[resolve]\nros-distro = \"humble\"\n",
+    );
+    fs::write(
+        proj.root().join("CHANGELOG.rst"),
+        "0.0.0 (2026-12-01)\n------------------\n",
+    )
+    .unwrap();
+    env.cmd(proj.root())
+        .args(["publish", "--dry-run"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--repo"));
+    env.cmd(proj.root())
+        .args(["publish", "--repo", "brand_new", "--new-track"])
+        .assert()
+        .success();
+    assert_eq!(
+        env.calls("bloom-release")[0].args,
+        [
+            "--rosdistro",
+            "humble",
+            "--track",
+            "humble",
+            "--new-track",
+            "brand_new"
+        ]
+    );
+}
+
+// ── package ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn package_builds_debs_in_dependency_order() {
+    let env = TestEnv::new();
+    let ws = WorkspaceProject::new(&["pkg_a", "pkg_b"]);
+    // pkg_a depends on pkg_b, so pkg_b is packaged first.
+    let a = ws.root().join("src/pkg_a/package.xml");
+    let xml = fs::read_to_string(&a)
+        .unwrap()
+        .replace("</description>", "</description>\n  <depend>pkg_b</depend>");
+    fs::write(&a, xml).unwrap();
+    let toml = fs::read_to_string(ws.root().join("rosup.toml")).unwrap()
+        + "\n[resolve]\nros-distro = \"humble\"\n";
+    fs::write(ws.root().join("rosup.toml"), toml).unwrap();
+
+    env.cmd(ws.root())
+        .args(["package"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Built 2 package(s)"));
+
+    let out = ws.root().join("target/deb");
+    assert!(out.join("ros-humble-pkg-a_0.0.0-0_amd64.deb").is_file());
+    assert!(out.join("ros-humble-pkg-b_0.0.0-0_amd64.deb").is_file());
+    assert!(!out.join("work").exists());
+    // Sources are not touched: bloom runs on a copy.
+    assert!(!ws.root().join("src/pkg_a/debian").exists());
+
+    let generate = env.calls("bloom-generate");
+    assert_eq!(generate.len(), 2);
+    assert!(generate[0].cwd.as_ref().unwrap().ends_with("pkg_b"));
+    assert_eq!(generate[0].args, ["rosdebian", "--ros-distro", "humble"]);
+    assert_eq!(env.calls("dpkg-buildpackage")[0].args, ["-b", "-us", "-uc"]);
+}
+
+#[test]
+fn package_selects_members() {
+    let env = TestEnv::new();
+    let ws = WorkspaceProject::new(&["pkg_a", "pkg_b"]);
+    env.cmd(ws.root())
+        .args(["package", "-p", "pkg_b", "--distro", "jazzy"])
+        .assert()
+        .success();
+    assert!(
+        ws.root()
+            .join("target/deb/ros-jazzy-pkg-b_0.0.0-0_amd64.deb")
+            .is_file()
+    );
+    assert_eq!(env.calls("bloom-generate").len(), 1);
+    env.cmd(ws.root())
+        .args(["package", "-p", "nope", "--distro", "jazzy"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a workspace member"));
+}

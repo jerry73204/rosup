@@ -337,7 +337,7 @@ mod tests {
             std::fs::read_to_string(install.join("share/test_py_pkg/hook/pythonpath.dsv")).unwrap();
         assert_eq!(
             dsv,
-            "prepend-non-duplicate;PYTHONPATH;lib/python3.10/site-packages"
+            "prepend-non-duplicate;PYTHONPATH;lib/python3.10/site-packages\n"
         );
     }
 }

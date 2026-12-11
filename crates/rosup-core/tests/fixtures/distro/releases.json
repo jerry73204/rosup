@@ -1,0 +1,22 @@
+[
+  {
+    "tag_name": "release-humble-20250721",
+    "assets": [
+      {"name": "ros2-humble-20250721-linux-jammy-amd64.tar.bz2", "browser_download_url": "https://example.invalid/h-20250721-amd64.tar.bz2"},
+      {"name": "ros2-humble-20250721-windows-release-amd64.zip", "browser_download_url": "https://example.invalid/h-20250721-win.zip"}
+    ]
+  },
+  {
+    "tag_name": "release-jazzy-20250820",
+    "assets": [
+      {"name": "ros2-jazzy-20250820-linux-noble-amd64.tar.bz2", "browser_download_url": "https://example.invalid/j-amd64.tar.bz2"}
+    ]
+  },
+  {
+    "tag_name": "release-humble-20240523",
+    "assets": [
+      {"name": "ros2-humble-20240523-linux-jammy-amd64.tar.bz2", "browser_download_url": "https://example.invalid/h-20240523-amd64.tar.bz2"},
+      {"name": "ros2-humble-20240523-linux-jammy-arm64.tar.bz2", "browser_download_url": "https://example.invalid/h-20240523-arm64.tar.bz2"}
+    ]
+  }
+]

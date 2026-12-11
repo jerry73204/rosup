@@ -16,7 +16,7 @@ just check             # nightly fmt check + clippy -D warnings
 just test              # unit + integration tests (no ROS env needed)
 just test-unit         # unit tests only (rosup-core)
 just test-integration  # integration tests only (rosup-tests, spawns rosup binary)
-just test-ros          # native build tests (requires sourced ROS env)
+just test-ros          # every #[ignore]d ROS-tier test (needs /opt/ros/humble, colcon)
 just test-all          # ci + test-ros
 just ci                # check + test (for CI)
 just run ...           # run the rosup CLI, e.g. just run --help
@@ -173,6 +173,20 @@ single source of truth). Resolution priority:
 3. **Build workspace** — `colcon build` (or the native engine with
    `--native` / `[build] engine = "native"`) with the profile
    (`profile.rs`) applied.
+
+### Toolchain and registry (Phase 6)
+
+- `rosup distro` (`distro.rs`): distro list from the rosdistro index,
+  install via apt or the `ros2/ros2` binary archive into
+  `$ROSUP_DATA_DIR/distros/<d>` (default `~/.local/share/rosup`), default
+  distro in `<data>/settings.toml`. See `docs/design/toolchain.md`.
+- `[resolve] rosdep-sources` (`resolver/rosdep_sources.rs`): every rosdep
+  call gets `ROSDEP_SOURCE_PATH` / `ROS_HOME` of a rosup-managed sources dir.
+- `rosup publish` / `rosup package` (`release.rs`) drive bloom. See
+  `docs/design/registry.md`.
+- Tests: TestEnv sets `ROSUP_DATA_DIR`; shims for `apt-cache`,
+  `bloom-release`, `bloom-generate`, `dpkg-buildpackage` record calls (with
+  env and cwd) through `shims/src/log.rs`.
 
 ### Conditional deps (REP-149)
 

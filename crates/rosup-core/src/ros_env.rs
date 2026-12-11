@@ -58,7 +58,8 @@ const SOURCED_VARS: &[&str] = &[
 pub enum EnvError {
     #[error(
         "ROS 2 {distro} not found (looked in {searched})\n\
-         hint: install it with `sudo apt install ros-{distro}-ros-base`, or set \
+         hint: install it with `rosup distro install {distro}` (apt) or \
+         `rosup distro install {distro} --archive` (no root), or set \
          `[resolve] distro-prefix` in rosup.toml"
     )]
     DistroNotFound { distro: String, searched: String },
@@ -172,24 +173,34 @@ pub fn build(req: &EnvRequest, inherited: &Env) -> Result<RosEnv, EnvError> {
     Ok(out)
 }
 
-/// The base prefix of `distro`: `configured`, else `$ROSUP_DISTRO_ROOT/<d>`
-/// (default `/opt/ros/<d>`).
+/// The system distro root: `$ROSUP_DISTRO_ROOT`, else `/opt/ros`.
+pub fn system_distro_root() -> PathBuf {
+    std::env::var_os(DISTRO_ROOT_ENV)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_DISTRO_ROOT), PathBuf::from)
+}
+
+/// The base prefix of `distro`: `configured`, else
+/// `$ROSUP_DISTRO_ROOT/<d>` (default `/opt/ros/<d>`), else the copy
+/// `rosup distro install --archive` unpacked into the rosup data dir.
 pub fn find_distro_prefix(distro: &str, configured: Option<&Path>) -> Result<PathBuf, EnvError> {
-    let candidate = match configured {
-        Some(path) => path.to_path_buf(),
-        None => std::env::var_os(DISTRO_ROOT_ENV)
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| PathBuf::from(DEFAULT_DISTRO_ROOT), PathBuf::from)
-            .join(distro),
+    let candidates: Vec<PathBuf> = match configured {
+        Some(path) => vec![path.to_path_buf()],
+        None => std::iter::once(system_distro_root().join(distro))
+            .chain(crate::distro::managed_prefix(distro).ok())
+            .collect(),
     };
-    if candidate.is_dir() {
-        Ok(candidate)
-    } else {
-        Err(EnvError::DistroNotFound {
-            distro: distro.to_owned(),
-            searched: candidate.display().to_string(),
-        })
+    if let Some(found) = candidates.iter().find(|c| c.is_dir()) {
+        return Ok(found.clone());
     }
+    Err(EnvError::DistroNotFound {
+        distro: distro.to_owned(),
+        searched: candidates
+            .iter()
+            .map(|c| c.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    })
 }
 
 // ── Clean base ──────────────────────────────────────────────────────────────

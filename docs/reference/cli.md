@@ -645,6 +645,71 @@ rosup completions <shell> [--install | --print]
 
 ---
 
+### `rosup distro`
+
+Find, install, and select ROS distros (`docs/design/toolchain.md`).
+
+```
+rosup distro list [--refresh] [--offline]
+rosup distro install <distro> [--archive] [-y]
+rosup distro default [<distro>]
+rosup distro remove <distro>
+```
+
+- `list` — ROS 2 distros of the rosdistro index (public, or `[resolve] index`
+  / `ROSDISTRO_INDEX_URL`) with status (`active`, `end-of-life`, `rolling`)
+  and install state; `*` marks the default.
+- `install` — `sudo apt-get install ros-<d>-ros-base` (needs a TTY or `-y`;
+  fails with a hint when apt has no candidate). `--archive` downloads the
+  official binary archive from the `ros2/ros2` GitHub release for this host
+  and unpacks it into `~/.local/share/rosup/distros/<d>` (no root). The
+  first install becomes the default.
+- `default` — set the distro `rosup init` / `rosup new` use when neither
+  `--ros-distro` nor `ROS_DISTRO` is given; prints it without an argument.
+- `remove` — delete a distro installed with `--archive`. Refuses apt
+  installs.
+
+Commands that build the ROS environment warn when the project's distro is
+end-of-life.
+
+---
+
+### `rosup publish`
+
+Check a release and publish it with bloom (`docs/design/registry.md`).
+
+```
+rosup publish [--dry-run] [--distro <d>] [--repo <name>] [--new-track] [-p <pkg>]...
+```
+
+Preflight per package: `package.xml` valid, one version across packages,
+version newer than the released one in the index, `CHANGELOG.rst` section
+for the version, clean git tree, tag named after the version. Then runs
+`bloom-release --rosdistro <d> --track <d> [--new-track] <repo>` against
+the configured index. `<repo>` defaults to the repository the packages are
+released from; a first release needs `--repo` (and usually `--new-track`).
+`--dry-run` prints the checks and the bloom command only.
+
+---
+
+### `rosup package`
+
+Build Debian packages of members with bloom.
+
+```
+rosup package [-p <pkg>]... [--distro <d>] [--out <dir>]
+```
+
+For each member in dependency order: copies the package to
+`<out>/work/<pkg>`, runs `bloom-generate rosdebian` and
+`dpkg-buildpackage -b -us -uc`, and moves the `.deb` files to `<out>`
+(default `target/deb`). Sources are not modified. Needs `python3-bloom`,
+`fakeroot`, `dpkg-dev`, `debhelper`. A member depending on another member
+needs that member's `.deb` installed and a rosdep key for it
+(`[resolve] rosdep-sources`).
+
+---
+
 ### `rosup cache`
 
 Manage the shared artifact cache of built source dependencies

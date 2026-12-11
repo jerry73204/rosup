@@ -1,6 +1,7 @@
 pub mod ament;
 pub mod repos_file;
 pub mod rosdep;
+pub mod rosdep_sources;
 pub mod rosdistro;
 pub mod store;
 
@@ -196,6 +197,7 @@ pub struct Resolver {
     project: ProjectStore,
     project_root: std::path::PathBuf,
     offline: bool,
+    rosdep_ready: std::cell::OnceCell<()>,
 }
 
 impl Resolver {
@@ -220,6 +222,7 @@ impl Resolver {
             project,
             project_root: project_root.to_owned(),
             offline: false,
+            rosdep_ready: std::cell::OnceCell::new(),
         })
     }
 
@@ -241,13 +244,43 @@ impl Resolver {
 
     fn load_cache(&self, force_refresh: bool) -> Result<DistroCache, ResolverError> {
         let index = rosdistro::configured_index(self.config.index.as_deref());
-        Ok(DistroCache::load_with(
+        let dir = rosdistro::index_cache_dir(&self.global.cache, index.as_deref());
+        let fetching = !self.offline
+            && (force_refresh
+                || !dir.join(format!("{}-cache.yaml", self.distro)).exists()
+                || rosdistro::is_stale(&dir.join(format!("{}-cache.timestamp", self.distro))));
+        let cache = DistroCache::load_with(
             &self.global.cache,
             &self.distro,
             index.as_deref(),
             force_refresh,
             self.offline,
-        )?)
+        )?;
+        self.prepare_rosdep(force_refresh)?;
+        if fetching {
+            // Refresh the index (distro status) along with the distribution
+            // cache, so end-of-life warnings need no network call of their own.
+            let _ = crate::distro::load_index(&self.global.cache, index.as_deref(), true, false);
+        }
+        Ok(cache)
+    }
+
+    /// Point every rosdep call at the private sources of `[resolve]
+    /// rosdep-sources`, once per resolver.
+    fn prepare_rosdep(&self, force_refresh: bool) -> Result<(), ResolverError> {
+        if self.rosdep_ready.get().is_some() {
+            return Ok(());
+        }
+        let env = rosdep_sources::prepare(
+            &self.global.root,
+            &self.config.rosdep_sources,
+            &self.project_root,
+            force_refresh,
+            self.offline,
+        )?;
+        rosdep::set_env(env.map(|e| e.vars()).unwrap_or_default());
+        let _ = self.rosdep_ready.set(());
+        Ok(())
     }
 
     /// Load sources from [[resolve.sources]] and build a package → entry index.

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+mod toolchain;
+
 use clap::{CommandFactory, Parser, Subcommand};
 use color_eyre::eyre::{Result, WrapErr};
 use rosup_core::{
@@ -270,6 +272,15 @@ enum Command {
         #[command(flatten)]
         profile: ProfileArgs,
     },
+    /// List, install, and select ROS distros
+    Distro {
+        #[command(subcommand)]
+        action: toolchain::DistroAction,
+    },
+    /// Check a release and publish it with bloom-release
+    Publish(toolchain::PublishArgs),
+    /// Build Debian packages of workspace members with bloom
+    Package(toolchain::PackageArgs),
     /// Inspect and prune the shared cache of built dependencies
     Cache {
         #[command(subcommand)]
@@ -666,6 +677,9 @@ fn main() -> Result<()> {
         Command::Env { shell, profile } => cmd_env(shell, profile),
         Command::Shell { profile } => cmd_shell(profile),
         Command::Cache { action } => cmd_cache(action),
+        Command::Distro { action } => toolchain::cmd_distro(action),
+        Command::Publish(args) => toolchain::cmd_publish(args),
+        Command::Package(args) => toolchain::cmd_package(args),
     }
 }
 
@@ -829,6 +843,7 @@ fn project_env(project: &Project, layers: EnvLayers) -> Result<ros_env::RosEnv> 
             .ok()
             .map(|root| root.join("env")),
     };
+    toolchain::warn_if_eol(project);
     let env = ros_env::build(&req, &ros_env::process_env())
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if let Some(base) = &env.base {
@@ -1042,7 +1057,10 @@ fn cmd_new(
 ) -> Result<()> {
     let ros_distro = match ros_distro {
         Some(d) => d,
-        None => prompt_ros_distro()?,
+        None => match rosup_core::distro::default_distro() {
+            Some(d) => d,
+            None => prompt_ros_distro()?,
+        },
     };
     let build_type = match build_type {
         Some(bt) => bt,
@@ -1092,7 +1110,10 @@ fn cmd_init(
         Some(d) => Some(d),
         None => match std::env::var("ROS_DISTRO") {
             Ok(d) if !d.is_empty() => Some(d),
-            _ => Some(prompt_ros_distro()?),
+            _ => match rosup_core::distro::default_distro() {
+                Some(d) => Some(d),
+                None => Some(prompt_ros_distro()?),
+            },
         },
     };
     let result = init::init(&cwd, force_workspace, lock, ros_distro.as_deref(), force)?;

@@ -233,4 +233,55 @@ mod tests {
         assert!(ColconPluginTask::find("ament_cmake").unwrap().is_some());
         assert!(ColconPluginTask::find("no_such_type").unwrap().is_none());
     }
+
+    fn mock_context(tmp: &std::path::Path, name: &str) -> BuildContext {
+        let dep = tmp.join("install/dep_a");
+        std::fs::create_dir_all(&dep).unwrap();
+        BuildContext {
+            pkg_name: name.to_owned(),
+            source_path: tmp.join("src").join(name),
+            build_base: tmp.join("build").join(name),
+            install_base: tmp.join("install").join(name),
+            symlink_install: false,
+            cmake_args: Vec::new(),
+            parallel_jobs: None,
+            dep_install_paths: vec![dep],
+            env: std::env::vars().collect(),
+            python_version: None,
+            runtime_deps: Vec::new(),
+        }
+    }
+
+    /// A mock colcon plugin (fixture `colcon_mock_plugin`) is found through
+    /// its entry point and run with rosup's context.
+    #[test]
+    #[ignore = "requires colcon-core; run with `just test-pyo3`"]
+    fn runs_a_mock_colcon_plugin() {
+        let plugin = crate::test_helpers::fixture_path("colcon_mock_plugin");
+        Python::attach(|py| {
+            py.import("sys")
+                .unwrap()
+                .getattr("path")
+                .unwrap()
+                .call_method1("insert", (0, plugin.display().to_string()))
+                .unwrap();
+        });
+        let task = ColconPluginTask::find("mock")
+            .unwrap()
+            .expect("mock plugin found");
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ctx = mock_context(tmp.path(), "mock_pkg");
+        std::fs::create_dir_all(&ctx.source_path).unwrap();
+        task.build(&ctx).unwrap();
+        let marker = ctx.install_base.join("share/mock_pkg/mock_built");
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "dep_a");
+
+        let ctx = mock_context(tmp.path(), "mock_fail");
+        std::fs::create_dir_all(&ctx.source_path).unwrap();
+        assert!(matches!(
+            task.build(&ctx),
+            Err(TaskError::CommandFailed { code: 3, .. })
+        ));
+    }
 }

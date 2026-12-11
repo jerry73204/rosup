@@ -41,7 +41,8 @@ test: test-unit test-integration
 # Run native build tests that require a sourced ROS 2 environment.
 # These are #[ignore]d in normal runs. Requires: source /opt/ros/<distro>/setup.bash
 test-ros:
-    cargo nextest run --no-fail-fast --run-ignored ignored-only -E 'test(build::task::) | test(ros_env::)'
+    cargo build -p rosup -p shims
+    cargo nextest run --no-fail-fast --run-ignored ignored-only
 
 # Run check then test (for CI — no ROS env needed)
 ci: check

@@ -92,9 +92,7 @@ fn missing_distro_is_an_error_with_install_hint() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("ROS 2 kilted not found"))
-        .stderr(predicate::str::contains(
-            "sudo apt install ros-kilted-ros-base",
-        ));
+        .stderr(predicate::str::contains("rosup distro install kilted"));
     assert!(te.colcon_calls().is_empty());
 }
 

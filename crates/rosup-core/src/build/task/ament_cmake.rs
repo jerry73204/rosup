@@ -138,43 +138,17 @@ mod tests {
     use tempfile::TempDir;
 
     fn make_minimal_cmake_package(dir: &Path) {
-        std::fs::write(
-            dir.join("CMakeLists.txt"),
-            "cmake_minimum_required(VERSION 3.8)\n\
-             project(test_pkg)\n\
-             find_package(ament_cmake REQUIRED)\n\
-             ament_package()\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("package.xml"),
-            "<?xml version=\"1.0\"?>\n\
-             <package format=\"3\">\n\
-               <name>test_pkg</name>\n\
-               <version>0.0.0</version>\n\
-               <description>test</description>\n\
-               <maintainer email=\"a@b.c\">a</maintainer>\n\
-               <license>MIT</license>\n\
-               <buildtool_depend>ament_cmake</buildtool_depend>\n\
-             </package>\n",
-        )
-        .unwrap();
+        crate::test_helpers::copy_fixture_dir("task/test_pkg", dir);
     }
 
     fn make_context(source: &Path, build: &Path, install: &Path) -> BuildContext {
-        let mut env = HashMap::new();
-        // Need ament_cmake on the prefix path
-        if Path::new("/opt/ros/humble").exists() {
-            env.insert("CMAKE_PREFIX_PATH".into(), "/opt/ros/humble".into());
-            env.insert("AMENT_PREFIX_PATH".into(), "/opt/ros/humble".into());
-            env.insert(
-                "PATH".into(),
-                format!(
-                    "/opt/ros/humble/bin:{}",
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            );
+        // The environment of the installed distro, as rosup builds it.
+        let mut base: crate::ros_env::Env = crate::ros_env::process_env();
+        let distro = Path::new("/opt/ros/humble");
+        if distro.exists() {
+            crate::ros_env::apply_prefix(&mut base, distro, &mut Vec::new()).unwrap();
         }
+        let env: HashMap<String, String> = base.into_iter().collect();
         BuildContext {
             pkg_name: "test_pkg".into(),
             source_path: source.to_owned(),
