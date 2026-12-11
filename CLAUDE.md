@@ -110,7 +110,7 @@ use crate::test_helpers::{fixture, fixture_path, copy_fixture, copy_fixture_dir}
   scripts have bugs with `AMENT_PREFIX_PATH` propagation).
 - The ROS environment (`ros_env.rs`, `docs/design/build-environment.md`)
   is built in `cmd_resolve`, `cmd_build`, `cmd_test`, `cmd_run`,
-  `cmd_launch`, `cmd_env`, and `cmd_shell` only: previously sourced ROS
+  `cmd_launch`, `cmd_env`, `cmd_shell`, and `cmd_tree` only: previously sourced ROS
   prefixes scrubbed (unless `--inherit-env`) → base distro
   (`distro-prefix`, else `$ROSUP_DISTRO_ROOT`/`/opt/ros` + distro, applied
   from DSV files without a shell) → overlays (bash, cached) →
