@@ -99,8 +99,9 @@ impl AmentCmakeBuildTask {
             args.push("-DAMENT_CMAKE_SYMLINK_INSTALL=1".into());
         }
 
-        // Disable tests during build (colcon convention)
-        args.push("-DBUILD_TESTING=OFF".into());
+        // BUILD_TESTING is left to the package default (ON for ament), as
+        // colcon does; `rosup test` needs the test targets. Pass
+        // `-DBUILD_TESTING=OFF` in the profile's cmake-args to skip them.
 
         // User cmake args
         args.extend(ctx.cmake_args.iter().cloned());

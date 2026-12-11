@@ -142,7 +142,6 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
             let mut deps: Vec<String> = names(&m.deps.depend)
                 .chain(names(&m.deps.exec_depend))
                 .chain(names(&m.deps.build_export_depend))
-                .filter(|d| by_name.contains_key(d.as_str()))
                 .collect();
             deps.sort();
             deps.dedup();

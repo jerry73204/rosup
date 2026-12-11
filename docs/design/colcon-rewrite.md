@@ -232,7 +232,6 @@ fn build_ament_cmake(ctx: &BuildContext) -> Result<()> {
     let mut cmake_args = vec![
         ctx.pkg.path.display().to_string(),
         format!("-DCMAKE_INSTALL_PREFIX={}", install_dir.display()),
-        "-DBUILD_TESTING=OFF".to_string(),  // unless testing
     ];
     cmake_args.extend(ctx.cmake_args.iter().cloned());
     if ctx.symlink_install {
