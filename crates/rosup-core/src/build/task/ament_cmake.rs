@@ -6,6 +6,9 @@
 //! 3. Install: `cmake --install <build>`
 //! 4. Write ament index + environment scripts
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use tracing::info;
 
 use super::{BuildContext, BuildTask, TaskError, run_command};
@@ -72,6 +75,42 @@ impl BuildTask for AmentCmakeBuildTask {
     }
 }
 
+/// The environment for cmake: `env` with every `AMENT_PREFIX_PATH` entry
+/// added to `CMAKE_PREFIX_PATH`, as colcon-ros's `add_app_to_cpp` does.
+/// An underlay that only sets `AMENT_PREFIX_PATH` (a merged install whose
+/// packages export no colcon `cmake_prefix_path` hook) is then visible to
+/// `find_package`. Each missing entry goes before the first prefix with a
+/// `.catkin` marker, else at the end.
+fn cmake_env(env: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut env = env.clone();
+    let Some(app) = env
+        .get("AMENT_PREFIX_PATH")
+        .filter(|v| !v.is_empty())
+        .cloned()
+    else {
+        return env;
+    };
+    let mut cpp: Vec<String> = env
+        .get("CMAKE_PREFIX_PATH")
+        .filter(|v| !v.is_empty())
+        .map(|v| v.split(':').map(str::to_owned).collect())
+        .unwrap_or_default();
+    for p in app.split(':') {
+        if cpp.iter().any(|c| c == p) {
+            continue;
+        }
+        let catkin = cpp
+            .iter()
+            .position(|c| Path::new(c).join(".catkin").exists());
+        match catkin {
+            Some(i) => cpp.insert(i, p.to_owned()),
+            None => cpp.push(p.to_owned()),
+        }
+    }
+    env.insert("CMAKE_PREFIX_PATH".to_owned(), cpp.join(":"));
+    env
+}
+
 impl AmentCmakeBuildTask {
     fn configure(&self, ctx: &BuildContext) -> Result<(), TaskError> {
         let source = ctx.source_path.display().to_string();
@@ -107,7 +146,7 @@ impl AmentCmakeBuildTask {
         args.extend(ctx.cmake_args.iter().cloned());
 
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_command("cmake", &arg_refs, &ctx.source_path, &ctx.env)
+        run_command("cmake", &arg_refs, &ctx.source_path, &cmake_env(&ctx.env))
     }
 
     fn cmake_build(&self, ctx: &BuildContext) -> Result<(), TaskError> {
@@ -118,7 +157,7 @@ impl AmentCmakeBuildTask {
             args.push("--parallel");
             args.push(&jobs_str);
         }
-        run_command("cmake", &args, &ctx.source_path, &ctx.env)
+        run_command("cmake", &args, &ctx.source_path, &cmake_env(&ctx.env))
     }
 
     fn cmake_install(&self, ctx: &BuildContext) -> Result<(), TaskError> {
@@ -126,7 +165,7 @@ impl AmentCmakeBuildTask {
             "cmake",
             &["--install", ctx.build_base.to_str().unwrap_or(".")],
             &ctx.source_path,
-            &ctx.env,
+            &cmake_env(&ctx.env),
         )
     }
 }
@@ -137,6 +176,28 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
     use tempfile::TempDir;
+
+    #[test]
+    fn cmake_env_adds_ament_prefixes_before_catkin_ones() {
+        let tmp = TempDir::new().unwrap();
+        let catkin = tmp.path().join("catkin");
+        std::fs::create_dir_all(&catkin).unwrap();
+        std::fs::write(catkin.join(".catkin"), "").unwrap();
+        let catkin = catkin.display().to_string();
+        let env = HashMap::from([
+            (
+                "AMENT_PREFIX_PATH".to_owned(),
+                "/ws/a:/overlay:/opt/ros".to_owned(),
+            ),
+            ("CMAKE_PREFIX_PATH".to_owned(), format!("/ws/a:{catkin}")),
+        ]);
+        assert_eq!(
+            cmake_env(&env)["CMAKE_PREFIX_PATH"],
+            format!("/ws/a:/overlay:/opt/ros:{catkin}")
+        );
+        let env = HashMap::from([("AMENT_PREFIX_PATH".to_owned(), "/overlay".to_owned())]);
+        assert_eq!(cmake_env(&env)["CMAKE_PREFIX_PATH"], "/overlay");
+    }
 
     fn make_minimal_cmake_package(dir: &Path) {
         crate::test_helpers::copy_fixture_dir("task/test_pkg", dir);
