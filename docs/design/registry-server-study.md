@@ -105,5 +105,7 @@ Cost: accounts, abuse handling, build capacity, storage, and a second
 namespace next to the public one (the shadowing policy in `registry.md`
 applies).
 
+**Decision (2026-12-12): B.** Design in `registry-overlay.md`.
+
 A → B → C is incremental: each step keeps the formats of the previous one,
 so B can ship without committing to C.

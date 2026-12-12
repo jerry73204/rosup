@@ -11,19 +11,21 @@ orders the open items across phases.
 | [3](3-build.md) | Build and test: colcon pipeline, native engine, plugins, profiles, artifact cache | Done |
 | [4](4-environment-and-run.md) | Environment, run, launch: overlays, base distro, `env`/`shell` | Done |
 | [5](5-cli-ux.md) | CLI discovery and ergonomics: search, clone, tree, list, completions | Done |
-| [6](6-toolchain-and-registry.md) | Toolchain and registry: `rosup distro`, private rosdep keys, publish, private debs | Done |
+| [6](6-toolchain-and-registry.md) | Toolchain and registry: `rosup distro`, private rosdep keys, publish, private debs, metadata overlay | In progress |
 | [7](7-testing.md) | Testing: harness, edge cases, native compatibility suite | Done |
 
 ## Roadmap
 
 Open items in suggested order. Items on the same line are independent.
 
-All phases are complete. Open decisions for the user:
+Open work: **6.7** metadata overlay (registry direction B,
+`docs/design/registry-overlay.md`).
 
-1. The registry-server direction (`docs/design/registry-server-study.md`).
-2. Making `--native` the default: needs a colcon fallback for plugin
+Open decisions for the user:
+
+1. Making `--native` the default: needs a colcon fallback for plugin
    build types, or the `pyo3` feature on by default (7.4).
-3. Support beyond Ubuntu.
+2. Support beyond Ubuntu.
 
 ## Former phase numbers
 

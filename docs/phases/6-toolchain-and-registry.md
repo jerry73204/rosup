@@ -78,9 +78,10 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
 - **Non-Ubuntu hosts:** decided 2026-12-11 — only Ubuntu is supported for
   now; other Linux distributions, macOS and Windows (RoboStack/conda among
   the options) are future work. Such hosts can set `[resolve] distro-prefix`.
-- **Registry server:** features ranked against existing ROS services in
-  `docs/design/registry-server-study.md`; direction (existing services only,
-  a metadata overlay, or a self-service registry) to be chosen.
+- **Registry server:** decided 2026-12-12 — direction B, a metadata
+  overlay next to the existing ROS services (6.7,
+  `docs/design/registry-overlay.md`). Self-service publishing (direction C)
+  is not planned.
 - **pip deps:** decided in Phase 2.10 (`--user` install, PEP 668 hint).
 - **`rosup cache gc` and source checkouts:** gc removes cached builds only;
   whether it should also prune `src/` checkouts no project links to is
@@ -88,6 +89,24 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
 - **Packaging members that depend on each other:** today each needs the
   other's `.deb` installed first. Building them in one pass (installing
   each deb into a scratch prefix) would need root or a chroot.
+
+## 6.7 Metadata overlay
+
+Design: `docs/design/registry-overlay.md` (redirect vs provide, SSOT).
+
+- [ ] Overlay repository layout and schema (`config.toml`, `derived/`,
+  `curated/`); a fixture copy for tests.
+- [ ] Generator for `derived/`: snapshot map from snapshots.ros.org
+  `Packages` indexes; keyword index from `package.xml` `<export><rosup>`
+  at release tags. Runs as scheduled CI.
+- [ ] `[resolve] overlay` config, fetch and cache (24 h, offline), warning
+  when unreachable.
+- [ ] Lockfile replay of binary deps from a snapshot.
+- [ ] Yanks in resolution (`--allow-yanked`), warning for locked entries.
+- [ ] `rosup audit` and the build-time advisory notice.
+- [ ] `rosup search` matches keywords and prints index.ros.org /
+  docs.ros.org links.
+- [ ] Contribution guide for yank and advisory pull requests.
 
 ---
 

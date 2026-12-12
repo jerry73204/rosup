@@ -1,7 +1,10 @@
 # Registry: rosdistro, bloom, rosdep, apt
 
 rosup has no registry server of its own. The ROS 2 ecosystem already has
-every part of one, and rosup drives them (Phase 6.3–6.5):
+every part of one, and rosup drives them (Phase 6.3–6.5). What ROS lacks
+(yanks, advisories, old-binary lookup, keywords) comes from a static
+metadata overlay; `registry-overlay.md` lists what is redirected, what is
+provided, and the single source of truth of each piece of data.
 
 | crates.io | ROS 2 | rosup |
 |---|---|---|
