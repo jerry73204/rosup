@@ -91,8 +91,10 @@ the fork. Unlike crates.io it stores no source itself: the code stays on
 GitHub or other git hosts, so source availability depends on the upstream
 host. Binaries come from apt repositories (public ROS ones, or private ones
 filled by `rosup package`), found through rosdep keys. A static metadata
-overlay adds yanks, advisories and the snapshot of old binaries without
-copying any of this data (`registry-overlay.md`).
+overlay adds yanks, advisories, a keyword index and a record of release
+tag commits without copying any of this data (`registry-overlay.md`).
+Old versions are built from their release tags, since packages.ros.org
+keeps only the current binary.
 
 Source packages are tracked at the **repository level**, not the package level.
 A single repository often contains multiple ROS packages (e.g.,

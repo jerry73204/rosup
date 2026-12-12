@@ -105,6 +105,10 @@ Cost: accounts, abuse handling, build capacity, storage, and a second
 namespace next to the public one (the shadowing policy in `registry.md`
 applies).
 
+**Update (2026-12-12):** snapshots.ros.org covers only long-term-support
+distros, months apart, binaries only; #8 is met by building from release
+tags instead of a snapshot map (`registry-overlay.md`).
+
 **Decision (2026-12-12): B.** Design in `registry-overlay.md`.
 
 A → B → C is incremental: each step keeps the formats of the previous one,

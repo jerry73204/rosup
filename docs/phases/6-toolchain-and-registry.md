@@ -95,13 +95,17 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
 Design: `docs/design/registry-overlay.md` (redirect vs provide, SSOT).
 
 - [ ] Overlay repository layout and schema (`config.toml`, `derived/`,
-  `curated/`); a fixture copy for tests.
-- [ ] Generator for `derived/`: snapshot map from snapshots.ros.org
-  `Packages` indexes; keyword index from `package.xml` `<export><rosup>`
-  at release tags. Runs as scheduled CI.
+  `recorded/`, `curated/`); a fixture copy for tests.
+- [ ] Generator: keyword index from `package.xml` `<export><rosup>` at
+  release tags (`derived/`); release tag → first-seen commit
+  (`recorded/tags/`, append-only). Runs daily as scheduled CI.
 - [ ] `[resolve] overlay` config, fetch and cache (24 h, offline), warning
   when unreachable.
-- [ ] Lockfile replay of binary deps from a snapshot.
+- [ ] Old versions: a locked binary dep whose version apt no longer
+  offers is built from its release tag into the artifact cache
+  (snapshots.ros.org is not used; see the design doc).
+- [ ] Tag check against `rosup.lock` and `recorded/tags/`
+  (`--allow-moved-tag`); report deleted tags with the recorded commit.
 - [ ] Yanks in resolution (`--allow-yanked`), warning for locked entries.
 - [ ] `rosup audit` and the build-time advisory notice.
 - [ ] `rosup search` matches keywords and prints index.ros.org /

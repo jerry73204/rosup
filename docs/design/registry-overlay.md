@@ -22,9 +22,11 @@ the ranking in `registry-server-study.md`.
    one scheduled job and pull-request review.
 4. **Optional.** Without the overlay, rosup behaves as today
    (direction A). An unreachable overlay is a warning, never an error.
-5. **Derived data is regenerable.** Every file the scheduled job writes
-   can be deleted and rebuilt from its SSOT. Curated data (written by
-   people) is kept apart from derived data.
+5. **Derived data is regenerable.** Every derived file the scheduled
+   job writes can be deleted and rebuilt from its SSOT. The tag record is
+   the one exception: it is append-only history the job collects, kept
+   in its own directory. Curated data (written by people) is kept apart
+   from both.
 6. **Overlay never widens the registry.** It annotates
    `(distro, package, version)` triples that a ROS service knows about. It
    does not add packages, sources or versions.
@@ -37,7 +39,7 @@ the ranking in `registry-server-study.md`.
 | Dependencies of a version | `package.xml` at the release tag | Reads it from the checkout |
 | Key → system package | rosdep YAML (`rosdistro/rosdep/*.yaml`) | Runs rosdep |
 | Current binaries (#2) | packages.ros.org | apt, via rosdep |
-| Old binaries (#8) | snapshots.ros.org | apt source for one snapshot (located through the overlay, below) |
+| Old versions (#8) | release repo tag `release/<distro>/<pkg>/<version>` | built from source into the artifact cache (see "Old versions" below) |
 | Exact source of a version (#3) | release repo tag `release/<distro>/<pkg>/<version>` | git; `rosup.lock` pins the commit SHA |
 | Publishing (#6) | bloom → rosdistro pull request → buildfarm | `rosup publish` runs bloom |
 | Publish checks (#13) | rosdistro CI, buildfarm pre-release | `rosup publish` preflight runs earlier, locally |
@@ -48,6 +50,15 @@ the ranking in `registry-server-study.md`.
 | Distro list and end-of-life (`rosup distro`) | rosdistro `index-v4.yaml` | already used |
 | Announcements | ROS Discourse | none |
 
+snapshots.ros.org is **not** on this list. Checked on 2026-12-12, it
+takes dated snapshots only of long-term-support distros (humble, jazzy,
+lyrical), with gaps of up to five months; kilted and rolling have none and
+ended short-term distros (iron, galactic) have only a `final/` copy. Each
+snapshot holds one binary version per package and no source packages, so
+a version released between two syncs is in no snapshot. rosup does not
+depend on it. A user can still add a snapshot as an ordinary apt source;
+rosup treats it like any other apt repository.
+
 rosup adds no copy of any of these. Where a service is slow (publish
 latency) or missing a feature, the overlay does not replace it; it is
 direction C's job.
@@ -56,7 +67,7 @@ direction C's job.
 
 | Need | Data | SSOT | Kind | Written by |
 |---|---|---|---|---|
-| Replay old binaries from a lockfile (#8) | `(distro, package, deb version)` → snapshot dates holding that deb | snapshots.ros.org `Packages` indexes | **Derived** | scheduled job |
+| Detect moved or deleted release tags (#8, #3) | `(distro, repository, release tag)` → commit SHA first seen | the release repo (the record is a witness, not the source) | **Recorded** (append-only) | scheduled job |
 | Yank (#11) | `(distro, package, version)` → reason, date | **overlay** (`curated/yanks/`) | Curated | pull request by a package maintainer, reviewed |
 | Security advisories (#16) | advisory: id, packages, affected and fixed versions, description | **overlay** (`curated/advisories/`) | Curated | pull request, reviewed |
 | Keywords and categories (#18) | `package → keywords, categories` | `package.xml` `<export><rosup><keyword>…` at the release tag | **Derived** | scheduled job |
@@ -81,9 +92,9 @@ Every piece of registry data has exactly one home:
 |---|---|---|
 | Package identity, source and release repos, released version | rosdistro `distribution.yaml` | rosdistro cache, rosup's local cache |
 | Dependencies, maintainers, license, build type, keywords | `package.xml` at the release tag | overlay keyword index |
-| Released source | release repo tag | rosup source cache (`<cache>/src`), pinned by SHA in `rosup.lock` |
-| Binaries | packages.ros.org (current), snapshots.ros.org (history) | apt cache |
-| Deb version → snapshot | snapshots.ros.org `Packages` indexes | overlay `derived/snapshots/` |
+| Released source, every version | release repo tag | rosup source cache (`<cache>/src`), pinned by SHA in `rosup.lock`; overlay `recorded/tags/` keeps the SHA each tag first pointed to |
+| Binaries, current version only | packages.ros.org (`testing` repository for pre-sync builds) | apt cache |
+| Binaries of older versions | none: built from the release tag | rosup artifact cache (`<cache>/install`) |
 | Key → system package | rosdep YAML | rosdep cache |
 | Yanks | overlay `curated/yanks/` | rosup's local overlay cache |
 | Advisories | overlay `curated/advisories/` | rosup's local overlay cache |
@@ -95,19 +106,21 @@ Every piece of registry data has exactly one home:
 ```
 rosup-index/
   config.toml                        # schema version, generation time
-  derived/                           # written only by the job; never edited by hand
-    snapshots/<distro>/<pkg>.toml    # deb version → snapshot dates
+  derived/                           # written only by the job; regenerable
     keywords/<distro>.toml           # package → keywords, categories
+  recorded/                          # written only by the job; append-only
+    tags/<distro>/<repository>.toml  # release tag → first-seen commit
   curated/                           # written by people through pull requests
     yanks/<distro>/<pkg>.toml
     advisories/ROSSEC-YYYY-NNNN.toml
 ```
 
 ```toml
-# derived/snapshots/humble/rclcpp.toml
-[[version]]
-deb = "16.0.19-1jammy.20261102.071512"
-snapshots = ["2026-11-16"]
+# recorded/tags/jazzy/rclcpp.toml
+url = "https://github.com/ros2-gbp/rclcpp-release.git"
+[tags]
+"release/jazzy/rclcpp/28.1.23-1" = { commit = "<sha>", seen = "2026-11-03" }
+"release/jazzy/rclcpp/28.1.24-1" = { commit = "<sha>", seen = "2026-12-04" }
 
 # curated/yanks/humble/foo_driver.toml
 [[yank]]
@@ -130,13 +143,14 @@ offline).
 
 | Task | Frequency | Effort |
 |---|---|---|
-| Regenerate `derived/` after each snapshots.ros.org sync | monthly, scheduled CI | none unless the job fails |
+| Regenerate `derived/`; append new release tags to `recorded/` | daily, scheduled CI (rosdistro changes daily; `git ls-remote` per release repo) | none unless the job fails |
 | Review yank pull requests | on demand | check the author is a maintainer in `package.xml` or has push access to the release repo |
 | Review advisory pull requests | on demand | as in RustSec: confirm the issue, versions, fix |
 | Hosting | — | static files; no database, no accounts, no artifacts |
 
-If the overlay is abandoned, deleting it loses only yanks and advisories;
-everything else is rebuilt from ROS services or not needed.
+If the overlay is abandoned, deleting it loses yanks, advisories and the
+tag history; keywords are rebuilt from `package.xml`, and builds keep
+working because `rosup.lock` pins commits.
 
 ## rosup behaviour
 
@@ -144,11 +158,17 @@ everything else is rebuilt from ROS services or not needed.
   or `overlay = false`. An organisation can host its own overlay with the
   same layout for private packages; it replaces the default, it does not
   stack.
-- **Lockfile replay** (`--locked`): a binary dependency whose locked deb
-  version is no longer on packages.ros.org is installed from the newest
-  snapshot listed for it (a temporary apt source for that snapshot,
-  `apt-get install <name>=<version>`). Without an entry rosup reports the
-  version as no longer available.
+- **Old versions** (`--locked`): packages.ros.org keeps only the current
+  version of each package. When a locked binary dependency's version is
+  no longer the one apt offers, rosup builds that version from its
+  release tag into the artifact cache (resolution step 6 with the locked
+  tag), exactly as the buildfarm would: the release tag holds the
+  upstream source plus bloom's patches. The binary stays the default
+  whenever its version matches.
+- **Tag check:** when rosup fetches a release tag, it compares the commit
+  with `rosup.lock` and with `recorded/tags/`. A different commit is an
+  error naming both (`--allow-moved-tag` to accept); a deleted tag is
+  reported with the recorded commit so a mirror can supply it.
 - **Yanks:** a new resolution that would pick a yanked version fails with
   the reason (`--allow-yanked` to accept); an existing lock entry for a
   yanked version keeps working with a warning.
@@ -157,6 +177,39 @@ everything else is rebuilt from ROS services or not needed.
   matches.
 - **Search:** `rosup search` also matches keywords and prints the
   index.ros.org and docs.ros.org links.
+
+## How the ROS buildfarm makes binaries
+
+Checked against `ros_buildfarm` (2026-12-11):
+
+1. bloom pushes `release/<distro>/<pkg>/<version>` and
+   `debian/ros-<distro>-<pkg>_<version>_<ubuntu>` tags to the release
+   repository and opens a rosdistro pull request with the new version.
+2. The source job reads the version from rosdistro, shallow-clones the
+   release repository at the `debian/…` tag, reuses an existing
+   `.orig.tar.gz` from the apt repository if there is one, else runs
+   `gbp buildpackage -S` (Cargo crates are vendored into
+   `debian/vendor`).
+3. Binary jobs build each architecture from that source package into the
+   `building` repository; a sync moves it to `testing`
+   (ros-shadow-fixed), and a manual sync, every few weeks, to `main`
+   (packages.ros.org).
+4. All three repositories keep the binary and source package of the
+   current version only.
+
+So the release repository tags are the only place every released version
+survives, which is why rosup treats them as the source of truth for old
+versions.
+
+## Transport
+
+packages.ros.org and snapshots.ros.org serve HTTPS with their hosts'
+certificates (OSUOSL, CloudFront), so only plain HTTP works there; apt's
+signature check on `InRelease` with the ROS key is what protects them.
+rosup does not download from them itself: apt does. If rosup ever reads
+their indexes directly, it must verify the signed `InRelease` file
+first. The rosdistro cache (`repo.ros2.org`), GitHub and the overlay are
+fetched over HTTPS.
 
 ## Path to direction C
 
