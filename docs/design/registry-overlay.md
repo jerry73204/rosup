@@ -189,15 +189,32 @@ Every piece of registry data has exactly one home:
 
 ```
 rosup-index/
-  config.toml                        # schema version, generation time
+  config.toml                        # schema version, mirror URL pattern
   derived/                           # written only by the job; regenerable
     keywords/<distro>.toml           # package → keywords, categories
+    advisories/GHSA-*.json           # imported GitHub advisories (OSV)
   recorded/                          # written only by the job; append-only
     tags/<distro>/<repository>.toml  # release tag → first-seen commit
   curated/                           # written by people through pull requests
     yanks/<distro>/<pkg>.toml
-    advisories/<id>.json             # OSV format
+    advisories/ROS-YYYY-NNNN.json    # OSV format
 ```
+
+The skeleton, with its README, contribution guide
+(`index-template/CONTRIBUTING.md`: yanks, advisories, takedowns), security
+contact and GitHub Actions workflows, is `index-template/` in the rosup
+repository;
+the jobs are the `rosup-index` tool (`crates/rosup-index`):
+
+| Command | Job |
+|---|---|
+| `rosup-index keywords` | `derived/keywords/` from the released `package.xml`s in the rosdistro cache |
+| `rosup-index tags` | `git ls-remote` of every release repository; appends new tags to `recorded/tags/` |
+| `rosup-index advisories` | GitHub repository advisories (fetched by the workflow with `gh api`) → OSV in `derived/advisories/` |
+| `rosup-index check-yank` | the yank authority rule, from the author's verified emails and push permission |
+| `rosup-index mirror` | fetch and `push --mirror` of third-party release repositories; moved tags kept as `refs/rosup/moved/<tag>/<date>` |
+| `rosup-index archive` | Software Heritage "Save Code Now" for repositories with new tags |
+| `rosup-index repos`, `release-url` | listings the workflows use |
 
 ```toml
 # recorded/tags/jazzy/rclcpp.toml
@@ -253,35 +270,46 @@ working because `rosup.lock` pins commits.
 
 ## rosup behaviour
 
-- **Config.** `[resolve] overlay = "<url>"` (default: the rosup overlay,
-  on by default) or `overlay = false`. The overlay is static files with no
-  tracking; a fetch reveals only the client's address to the host. An organisation can host its own overlay with the
+- **Config.** `[resolve] registry-overlay = "<git URL or path>"` or
+  `registry-overlay = false` (named apart from the ament `overlays`), then
+  `ROSUP_REGISTRY_OVERLAY`, then the public overlay. The public overlay
+  is on by default once its owner is decided (`registry::fetch::
+  DEFAULT_LOCATION` is empty until then). A git overlay is shallow-cloned
+  into `<cache>/registry-overlay/<hash>` and refreshed after 24 hours; a
+  local directory is read in place; failures are one warning. The overlay
+  is static files with no tracking; a fetch reveals only the client's
+  address to the host. An organisation can host its own overlay with the
   same layout for private packages; it replaces the default, it does not
   stack.
 - **Old versions** (`--locked`): packages.ros.org keeps only the current
-  version of each package. When a locked binary dependency's version is
-  no longer the one apt offers, rosup builds that version from its
+  version of each package. `rosup.lock` records the rosdistro release
+  version of every ROS binary dep (what packages.ros.org shipped at
+  resolve time). When a locked binary dependency's version is no longer
+  the one rosdistro ships, rosup builds that version from its
   release tag into the artifact cache (resolution step 6 with the locked
   tag), exactly as the buildfarm would: the release tag holds the
   upstream source plus bloom's patches. The binary stays the default
   whenever its version matches.
 - **Mixed versions:** apt's binaries are built against apt's current
   versions, so an old version built from source can break their ABI.
-  When rosup builds a package from an old release tag, every locked
-  package that depends on it is built from source as well, never taken
-  from apt. If that cannot reproduce the lock (a dependant's release tag
-  is gone everywhere), rosup fails and lists the packages instead of
-  mixing silently.
+  When rosup builds a package from an old release tag, every ROS package
+  between a planned binary dep and it (found through the released
+  `package.xml`s in the rosdistro cache) is built from its release tag as
+  well, never taken from apt. If one has no release, rosup fails and
+  lists the packages instead of mixing silently.
 - **Tag check:** when rosup fetches a release tag, it compares the commit
   with `rosup.lock` and with `recorded/tags/`. A different commit is an
-  error by default, naming both (`--allow-moved-tag` to accept); a deleted tag is
-  reported with the recorded commit so a mirror can supply it.
-- **Source fetch order:** release repo, then rosup's source store
-  (`<cache>/git` keeps every clone it used), then a source the project
-  registers (`[[resolve.sources]]`, e.g. an organisation's own mirror),
-  then `rosup-mirror` (address pattern in the overlay's `config.toml`),
-  then Software Heritage (by commit, as `swh:1:rev:<sha>`; slow, only as
-  a last resort). Git commit hashes verify the content, so no fallback
+  error by default, naming both (`--allow-moved-tag` to accept). The
+  check sees what the bare clone holds: a tag already fetched is not
+  re-fetched for a locked commit, so a move is caught on the next clone
+  (for example on CI or a new machine).
+- **Source fetch order:** rosup's source store (`<cache>/git` keeps every
+  clone it used, so nothing is fetched when the commit is there), then
+  the release repo, then the mirror (address pattern in the overlay's
+  `config.toml`), then Software Heritage (by commit, through the vault's
+  `git-bare` bundle of `swh:1:rev:<sha>`; pinned commits only; slow, a
+  last resort). After a fallback clone, `origin` points at the upstream
+  again. An organisation's own mirror is a `[resolve.overrides]` entry. Git commit hashes verify the content, so no fallback
   can substitute different code for a locked commit.
 - **Yanks:** a new resolution that would pick a yanked version fails with
   the reason (`--allow-yanked` to accept); an existing lock entry for a
@@ -415,13 +443,21 @@ Decided 2026-12-14:
 | Own advisory database or existing ones | OSV format for our ROS feed (`ROS-YYYY-NNNN`); import GHSA for repository advisories; no own scheme |
 | Keyword tag | `<export><rosup><keyword>` now; propose a neutral tag in a REP if authors adopt it |
 | Who may yank | A `package.xml` maintainer with push access to the release repository, checked by CI |
-| Overlay default | On by default; `overlay = false` turns it off |
+| Overlay default | On by default; `registry-overlay = false` turns it off |
 | Moved release tag | Error by default; `--allow-moved-tag` accepts |
 | Mirror scope | Third-party release repositories only; `ros2-gbp` relies on Software Heritage as its second copy |
 
 Open: which GitHub owner hosts `rosup-index` and `rosup-mirror`, who
-administers them and the takedown contact. Until decided: the rosup
-project's own GitHub owner, its maintainers, its security contact.
+administers them and the takedown contact. Until decided there is no
+built-in default overlay; `index-template/` is ready to be pushed to the
+chosen owner, after which `DEFAULT_LOCATION` is set.
+
+## Implementation
+
+Phase 6.7 (`docs/phases/6-toolchain-and-registry.md`): the client in
+`crates/rosup-core/src/registry/` (overlay, OSV, checks, fetch) and
+`resolver/fallback.rs`; the jobs in `crates/rosup-index`; the overlay
+skeleton in `index-template/`.
 
 ## Path to direction C
 

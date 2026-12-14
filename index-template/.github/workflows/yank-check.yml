@@ -1,0 +1,53 @@
+# Yank pull requests: the author must be a maintainer in the package's
+# released package.xml and have push access to its release repository.
+name: yank-check
+
+on:
+  pull_request:
+    paths:
+      - "curated/yanks/**"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install rosup-index
+        run: cargo install --locked --git https://github.com/jerry73204/rosup rosup-index
+
+      - name: Check every changed yank file
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Verified emails: the author's public email and the emails of
+          # their verified commits in this pull request.
+          emails=$( { gh api "users/$AUTHOR" --jq '.email // empty';
+                      gh api "repos/${{ github.repository }}/pulls/$PR/commits" \
+                        --jq '.[] | select(.commit.verification.verified) | .commit.author.email'; } | sort -u)
+          status=0
+          for file in $(gh pr diff "$PR" --name-only | grep '^curated/yanks/'); do
+            distro=$(echo "$file" | cut -d/ -f3)
+            pkg=$(basename "$file" .toml)
+            curl -fsSL "https://repo.ros2.org/rosdistro_cache/$distro-cache.yaml.gz" | gunzip > cache.yaml
+            url=$(rosup-index release-url --cache cache.yaml --package "$pkg" || true)
+            push=""
+            if [ -n "$url" ]; then
+              repo=${url#https://github.com/}; repo=${repo%.git}
+              perm=$(gh api "repos/$repo/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
+              case "$perm" in admin|maintain|write) push="--push-access" ;; esac
+            fi
+            args=()
+            for e in $emails; do args+=(--author-email "$e"); done
+            rosup-index check-yank --overlay . --cache cache.yaml --distro "$distro" \
+              --file "$file" "${args[@]}" $push || status=1
+          done
+          exit $status

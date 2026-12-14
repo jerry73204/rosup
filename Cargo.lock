@@ -1440,6 +1440,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rosup-index"
+version = "0.1.0"
+dependencies = [
+ "assert_cmd",
+ "clap",
+ "eyre",
+ "predicates",
+ "reqwest",
+ "rosup-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "rosup-tests"
 version = "0.1.0"
 dependencies = [

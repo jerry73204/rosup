@@ -214,6 +214,8 @@ rosup build [options]
 | `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
 | `--locked`      | Fail if `rosup.lock` is missing or out of date; never write it |
 | `--frozen`      | `--locked` and `--offline` together |
+| `--allow-yanked` | Accept versions the registry overlay yanks |
+| `--allow-moved-tag` | Accept a release tag whose commit differs from `rosup.lock` or the overlay's record |
 
 See `[profile.<name>]` in `rosup-toml.md` for how profiles merge. With
 `profile-dirs = true`, output goes to `build/<profile>/` and
@@ -279,6 +281,8 @@ rosup test [options]
 | `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
 | `--locked`      | Fail if `rosup.lock` is missing or out of date; never write it |
 | `--frozen`      | `--locked` and `--offline` together |
+| `--allow-yanked` | Accept versions the registry overlay yanks |
+| `--allow-moved-tag` | Accept a release tag whose commit differs from `rosup.lock` or the overlay's record |
 
 **Examples:**
 
@@ -457,12 +461,34 @@ rosup search <query> [options]
 | `--distro` | Filter to a specific ROS distribution       |
 | `--limit`  | Max results to display (default: 20)        |
 
+Package names match by substring; with a registry overlay
+(`[resolve] registry-overlay`), keywords and categories from
+`<export><rosup>` match too. Each result is followed by its index.ros.org
+and docs.ros.org links.
+
 **Examples:**
 
 ```bash
 rosup search navigation
 rosup search "costmap" --distro jazzy
 ```
+
+---
+
+### `rosup audit`
+
+Check `rosup.lock` against the security advisories of the registry
+overlay (`[resolve] registry-overlay` or `ROSUP_REGISTRY_OVERLAY`):
+curated ROS advisories and imported GitHub advisories, both OSV.
+
+```
+rosup audit [--offline]
+```
+
+Prints `<id>  <package> <version>  <summary>  (fixed in <version>)` per
+match and exits 1; exits 0 when nothing matches. Needs `rosup.lock` and
+an overlay. `rosup build` and `rosup resolve` print a one-line notice per
+match.
 
 ---
 
@@ -675,6 +701,8 @@ rosup resolve [options]
 | `--ignore-version-constraints` | Report REP-140 version constraint violations as warnings, not errors |
 | `--locked`      | Fail if `rosup.lock` is missing or out of date; never write it |
 | `--frozen`      | `--locked` and `--offline` together |
+| `--allow-yanked` | Accept versions the registry overlay yanks |
+| `--allow-moved-tag` | Accept a release tag whose commit differs from `rosup.lock` or the overlay's record |
 | `--source-only` | Force source pull for all deps (skip rosdep)      |
 | `--refresh`     | Re-download the rosdistro cache and re-fetch existing source checkouts |
 | `--shallow`     | Shallow (`--depth=1`) bare clones                 |

@@ -1,0 +1,5 @@
+# rosup registry metadata overlay (docs/design/registry-overlay.md in rosup).
+schema = 1
+# Where the daily job pushes the mirrors of release repositories outside
+# ros2-gbp, and where rosup fetches them from when the upstream is gone.
+mirror = "https://github.com/rosup-mirror/{host}--{org}--{repo}.git"

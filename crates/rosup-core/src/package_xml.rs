@@ -304,6 +304,59 @@ pub fn parse_str(xml: &str, path: &Path) -> Result<PackageManifest, PackageXmlEr
     })
 }
 
+/// What the registry overlay reads from a released `package.xml`:
+/// keywords and categories (`<export><rosup><keyword>` / `<category>`) and
+/// the maintainers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegistryMetadata {
+    pub keywords: Vec<String>,
+    pub categories: Vec<String>,
+    /// `(name, email)` of every `<maintainer>`.
+    pub maintainers: Vec<(String, String)>,
+}
+
+/// Parse [`RegistryMetadata`] from `package.xml` text.
+pub fn registry_metadata(xml: &str) -> Result<RegistryMetadata, quick_xml::Error> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut out = RegistryMetadata::default();
+    let mut stack: Vec<String> = Vec::new();
+    let mut email = String::new();
+    loop {
+        match reader.read_event()? {
+            Event::Start(e) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                if tag == "maintainer" {
+                    email = e
+                        .attributes()
+                        .flatten()
+                        .find(|a| a.key.as_ref() == b"email")
+                        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                        .unwrap_or_default();
+                }
+                stack.push(tag);
+            }
+            Event::End(_) => {
+                stack.pop();
+            }
+            Event::Text(t) => {
+                let text = t.unescape()?.trim().to_owned();
+                let path: Vec<&str> = stack.iter().map(String::as_str).collect();
+                match path.as_slice() {
+                    [.., "export", "rosup", "keyword"] => out.keywords.push(text),
+                    [.., "export", "rosup", "category"] => out.categories.push(text),
+                    ["package", "maintainer"] => out.maintainers.push((text, email.clone())),
+                    _ => {}
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +365,24 @@ mod tests {
 
     fn dummy_path() -> PathBuf {
         PathBuf::from("package.xml")
+    }
+
+    #[test]
+    fn registry_metadata_reads_keywords_and_maintainers() {
+        let m = registry_metadata(
+            r#"<package format="3"><name>p</name>
+            <maintainer email="a@example.com">Ann</maintainer>
+            <export><build_type>ament_cmake</build_type>
+              <rosup><keyword>lidar</keyword><keyword>driver</keyword>
+              <category>sensors</category></rosup></export></package>"#,
+        )
+        .unwrap();
+        assert_eq!(m.keywords, vec!["lidar", "driver"]);
+        assert_eq!(m.categories, vec!["sensors"]);
+        assert_eq!(
+            m.maintainers,
+            vec![("Ann".to_owned(), "a@example.com".to_owned())]
+        );
     }
 
     #[test]

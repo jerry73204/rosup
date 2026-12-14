@@ -47,11 +47,13 @@ crates/
   rosup-cli/            # binary: clap CLI (bin name: rosup)
   shims/                # fake colcon/git/rosdep binaries for integration tests
   rosup-tests/          # integration test crate (spawns rosup binary)
+  rosup-index/          # jobs of the registry metadata overlay (rosup-index)
 docs/
   design/               # architecture, dependency model, resolution SSoT
   reference/            # rosup.toml and package.xml specs, CLI reference
   phases/               # work items by topic; README.md has the roadmap
   testing/              # edge case scenarios from real-world testing
+index-template/         # skeleton of the registry metadata overlay repository
 external/               # cloned third-party repos for study (git-ignored)
 tmp/                    # temporary scripts and scratch files (git-ignored)
 ```
@@ -190,6 +192,24 @@ single source of truth). Resolution priority:
 - Tests: TestEnv sets `ROSUP_DATA_DIR`; shims for `apt-cache`,
   `bloom-release`, `bloom-generate`, `dpkg-buildpackage` record calls (with
   env and cwd) through `shims/src/log.rs`.
+
+### Registry overlay (Phase 6.7)
+
+- `registry/` (`docs/design/registry-overlay.md`): reads an overlay
+  (`config.toml`, `derived/`, `recorded/`, `curated/`); `[resolve]
+  registry-overlay` (git URL, path, `false`) → `ROSUP_REGISTRY_OVERLAY`
+  → `fetch::DEFAULT_LOCATION` (none yet). Yanks refused unless
+  `--allow-yanked` (locked: warn); OSV advisories → `rosup audit` and a
+  build notice; keyword search; release tag check (`--allow-moved-tag`).
+- `resolver/fallback.rs`: mirror then Software Heritage when a release
+  repository cannot be cloned or fetched (`ROSUP_SWH_API` in tests).
+- `rosup.lock` records the rosdistro version of ROS binary deps; with
+  `--locked`, `Resolver::pin_locked_binaries` turns drifted ones and the
+  ROS packages between them and planned binaries into release-tag builds.
+- `crates/rosup-index`: the overlay's jobs (keywords, tags, advisories,
+  check-yank, mirror, archive); `index-template/` is the overlay skeleton.
+- Tests: the fixture overlay is `tests/fixtures/registry_overlay/`;
+  `FAKE_GIT_FAIL_URLS` makes the git shim fail for given URLs.
 
 ### Conditional deps (REP-149)
 

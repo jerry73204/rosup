@@ -1,0 +1,85 @@
+# Daily maintenance of the overlay (docs/design/registry-overlay.md):
+# keywords, release tag records, GitHub advisories, the mirror of
+# third-party release repositories, Software Heritage save requests.
+name: daily
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  DISTROS: "humble jazzy kilted lyrical rolling"
+  MIRROR_OWNER: rosup-mirror
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install rosup-index
+        run: cargo install --locked --git https://github.com/jerry73204/rosup rosup-index
+
+      - name: Fetch rosdistro caches
+        run: |
+          mkdir -p caches
+          for d in $DISTROS; do
+            curl -fsSL "https://repo.ros2.org/rosdistro_cache/$d-cache.yaml.gz" | gunzip > "caches/$d-cache.yaml"
+          done
+
+      - name: Keywords and release tags
+        run: |
+          : > new-urls.txt
+          for d in $DISTROS; do
+            rosup-index keywords --overlay . --cache "caches/$d-cache.yaml" --distro "$d"
+            rosup-index tags --overlay . --cache "caches/$d-cache.yaml" --distro "$d" --new-urls "new-$d.txt"
+            cat "new-$d.txt" >> new-urls.txt; echo >> new-urls.txt
+          done
+
+      - name: GitHub advisories
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p ghsa
+          caches=$(for d in $DISTROS; do printf -- '--cache caches/%s-cache.yaml ' "$d"; done)
+          rosup-index repos $caches | while read -r name url; do
+            case "$name" in github.com--*) ;; *) continue ;; esac
+            repo=${url#https://github.com/}; repo=${repo%.git}
+            gh api "repos/$repo/security-advisories?state=published" > "ghsa/$name.json" 2>/dev/null \
+              && [ "$(jq length "ghsa/$name.json")" -gt 0 ] || rm -f "ghsa/$name.json"
+          done
+          for d in $DISTROS; do
+            rosup-index advisories --overlay . --cache "caches/$d-cache.yaml" --distro "$d" --input ghsa
+          done
+
+      - name: Mirror third-party release repositories
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+        run: |
+          caches=$(for d in $DISTROS; do printf -- '--cache caches/%s-cache.yaml ' "$d"; done)
+          rosup-index mirror $caches --work "$RUNNER_TEMP/mirrors" --list | while read -r name url; do
+            gh repo view "$MIRROR_OWNER/$name" >/dev/null 2>&1 \
+              || gh repo create "$MIRROR_OWNER/$name" --public --description "Mirror of $url (rosup)"
+          done
+          rosup-index mirror $caches --work "$RUNNER_TEMP/mirrors" \
+            --push "https://x-access-token:${GH_TOKEN}@github.com/$MIRROR_OWNER/{host}--{org}--{repo}.git"
+
+      - name: Software Heritage save requests
+        env:
+          SWH_TOKEN: ${{ secrets.SWH_TOKEN }}
+        run: rosup-index archive --urls new-urls.txt
+
+      - name: Commit
+        run: |
+          rm -rf caches ghsa new-*.txt new-urls.txt
+          git config user.name "rosup-index"
+          git config user.email "rosup-index@users.noreply.github.com"
+          git add -A derived recorded
+          git diff --cached --quiet || git commit -m "Daily update $(date -u +%F)"
+          git push

@@ -196,6 +196,45 @@ impl DistroCache {
         })
     }
 
+    /// Parse a distribution cache file (`<distro>-cache.yaml`).
+    pub fn from_file(path: &Path) -> Result<Self, RosdistroError> {
+        let content = std::fs::read_to_string(path)?;
+        let mut raw: RawDistroCache = serde_yaml::from_str(&content)?;
+        let package_xmls = std::mem::take(&mut raw.release_package_xmls);
+        Ok(Self {
+            index: build_index(raw),
+            package_xmls,
+        })
+    }
+
+    /// The released `package.xml` of `pkg`, if the cache has it.
+    pub fn package_xml(&self, pkg: &str) -> Option<&str> {
+        self.package_xmls.get(pkg).map(String::as_str)
+    }
+
+    /// Every released repository: name, release, and its packages (sorted
+    /// by repository name).
+    pub fn release_repos(&self) -> Vec<(String, ReleaseSource, Vec<String>)> {
+        let mut repos: std::collections::BTreeMap<String, (ReleaseSource, Vec<String>)> =
+            std::collections::BTreeMap::new();
+        for (pkg, src) in &self.index {
+            if let Some(rel) = &src.release {
+                repos
+                    .entry(src.repo.clone())
+                    .or_insert_with(|| (rel.clone(), Vec::new()))
+                    .1
+                    .push(pkg.clone());
+            }
+        }
+        repos
+            .into_iter()
+            .map(|(name, (rel, mut pkgs))| {
+                pkgs.sort();
+                (name, rel, pkgs)
+            })
+            .collect()
+    }
+
     /// Look up the source information for a package name.
     pub fn lookup(&self, pkg_name: &str) -> Option<&PackageSource> {
         self.index.get(pkg_name)
