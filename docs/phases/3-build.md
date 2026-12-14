@@ -114,7 +114,7 @@ Design: `docs/design/native-builder.md` (engine architecture),
 (`just compare-native`)
 
 - [x] `--native` / `--colcon` on `build` and `test`, `[build] engine`;
-  default stays colcon.
+  default stayed colcon until 3.8.
 - [x] Native: packages → topo → selection (`-p`, `--deps`) → fingerprint →
   executor → task (built-in → subprocess → PyO3 → error) → colcon layer →
   `setup.*`; profiles and profile directories honoured.
@@ -186,20 +186,45 @@ Design: `docs/design/native-builder.md` (engine architecture),
   (override) is built once and shared by two projects; `rosup run` of the
   dependent executable works.
 
-### 3.8 Native engine as the default; source checkout gc
+### 3.8 Native engine as the default; source checkout gc — DONE
 
 Decided 2026-12-14 (7.4 results).
 
-- [ ] Per-package colcon fallback: a package whose build type has no
-  native task (no `pyo3` plugin, no `rosup-task-<type>`) is built by
-  `colcon build --packages-select` inside the native run, with the same
-  environment and install layout.
-- [ ] Switch the default engine to native; `[build] engine = "colcon"` /
-  `--colcon` keep the old behaviour. Re-run the 7.4 workspace comparison
-  first.
-- [ ] `rosup cache gc --sources` also removes `src/` checkouts and bare
-  clones that no project's `.rosup/refs` links to (re-fetchable from the
-  release repo, the mirror or Software Heritage).
+- [x] Per-package colcon fallback (`build/task/colcon_fallback.rs`): a
+  build type with no built-in task, no `rosup-task-<type>` and no colcon
+  plugin through `pyo3` is built by `colcon build --packages-select <pkg>`
+  with the package's environment, build base and install layout.
+  Acceptance:
+  - [x] Unit tests: isolated and merged layouts produce the right
+    `--build-base` / `--install-base` / `--merge-install`; test verb takes
+    no CMake arguments; found only when `colcon` is on `PATH`.
+  - [x] Integration (`native_build.rs`): in a native build only the
+    unknown-type package goes to colcon; the others stay native.
+  - [x] colcon exiting 0 without installing the package is a build error
+    naming the build type.
+  - [x] Real check (2026-12-14): an `ament_cargo` package with
+    colcon-cargo-ros2 0.5.3, rosup built without `pyo3`: built through the
+    fallback, `ros2 run` prints its output.
+- [x] Native is the default engine. `--colcon`, `[build] engine = "colcon"`
+  and `ROSUP_BUILD_ENGINE=colcon` (in that order, like `ROS_DISTRO`) choose
+  colcon. Acceptance:
+  - [x] `native_is_the_default_engine` (no setting: native, no colcon call;
+    `ROSUP_BUILD_ENGINE=colcon`: colcon).
+  - [x] `just ci`, `just test-ros` (includes `native_compat`) and
+    `just test-pyo3` pass.
+  - [x] CLI, `rosup.toml`, design docs and CLAUDE.md describe the new
+    default.
+  - Not re-run: the Autoware comparison of 7.4; the engine itself did not
+    change, only which packages reach it.
+- [x] `rosup cache gc --sources`: removes `src/` checkouts no registered
+  project links to and that are older than `--older-than`, then bare
+  clones left without a checkout. Projects register in
+  `$ROSUP_CACHE_DIR/projects/` whenever they resolve. Acceptance:
+  - [x] Unit test: a linked checkout survives, an unlinked one goes, a
+    vanished project's registration is dropped, a clone without
+    checkouts is removed, nothing younger than the age goes.
+  - [x] Integration (`shared_cache.rs`): with two projects sharing a
+    checkout, deleting one keeps it; unlinking the other removes it.
 
 ---
 

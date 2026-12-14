@@ -18,14 +18,13 @@ orders the open items across phases.
 
 Open items in suggested order. Items on the same line are independent.
 
-Open work: **3.8** native engine as the default, `cache gc --sources`;
-**6.7** metadata overlay (registry direction B,
+Open work: **6.7** metadata overlay (registry direction B,
 `docs/design/registry-overlay.md`).
 
 Decided 2026-12-14:
 
-1. `--native` becomes the default once a package whose build type has no
-   native task falls back to colcon (3.8).
+1. Native engine is the default, with a per-package colcon fallback
+   (3.8, done).
 2. Support beyond Ubuntu stays future work.
 
 Open: who owns the overlay and mirror organisations (6.6).

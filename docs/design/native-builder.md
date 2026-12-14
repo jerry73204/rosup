@@ -20,8 +20,10 @@ including colcon's `_local_setup_util_sh.py` (`install_scripts.rs`), the DSV
 parser and environment builder (`dsv.rs`), fingerprinting
 (`fingerprint.rs`), and the parallel executor (`executor.rs`).
 
-They are wired into `rosup build` / `rosup test` behind `--native` (or
-`[build] engine = "native"`); colcon stays the default. Colcon plugins run
+They run `rosup build` / `rosup test` by default since Phase 3.8
+(`--colcon`, `[build] engine = "colcon"` or `ROSUP_BUILD_ENGINE=colcon`
+choose colcon). A build type with no native task falls back to colcon
+for that package (`task/colcon_fallback.rs`). Colcon plugins run
 through the PyO3 bridge (`task/pyo3_bridge.rs`, cargo feature `pyo3`) or a
 `rosup-task-<type>` executable. The compatibility suite
 (`docs/phases/7-testing.md` 7.3) passes, and the workspace smoke tests
@@ -516,5 +518,5 @@ rosup build --native
 | G    | Subprocess plugin protocol           | E       | Done (`task/subprocess.rs`) |
 | H    | Wire into `rosup build` (`--native`) | A–E     | Done (`engine.rs`)          |
 
-Whether `--native` becomes the default is decided from the 7.4 smoke
-results (`docs/phases/7-testing.md`).
+The native engine became the default in Phase 3.8, after the 7.4 smoke
+results (`docs/phases/7-testing.md`) and the per-package colcon fallback.

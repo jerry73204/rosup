@@ -2,7 +2,8 @@
 //!
 //! Records the invocation as JSON to `$SHIM_LOG_DIR/colcon-<pid>.json`.
 //! Exits with `$FAKE_COLCON_EXIT` (default 0).
-//! When `FAKE_COLCON_CREATE_ARTIFACTS=1`, creates stub install-base content.
+//! When `FAKE_COLCON_CREATE_ARTIFACTS=1`, creates stub install-base content
+//! (and `share/<pkg>` of a `--packages-select <pkg>`).
 //! When `FAKE_COLCON_FAIL_FIRST_N=<n>`, fails on the first n calls then succeeds.
 
 use std::env;
@@ -40,6 +41,18 @@ fn main() {
             && let Some(base) = args_ref.get(pos + 1)
         {
             let _ = fs::create_dir_all(PathBuf::from(base).join("share").join("ament_index"));
+            // `--packages-select <pkg>` (the native engine's colcon
+            // fallback): install that package's share directory.
+            if let Some(sel) = args_ref.iter().position(|a| *a == "--packages-select")
+                && let Some(pkg) = args_ref.get(sel + 1)
+            {
+                let prefix = if args_ref.contains(&"--merge-install") {
+                    PathBuf::from(base)
+                } else {
+                    PathBuf::from(base).join(pkg)
+                };
+                let _ = fs::create_dir_all(prefix.join("share").join(pkg));
+            }
         }
     }
 

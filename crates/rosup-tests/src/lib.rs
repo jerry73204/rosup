@@ -172,7 +172,11 @@ impl TestEnv {
             .env_remove("XDG_DATA_HOME")
             .env_remove("ROSDISTRO_INDEX_URL")
             .env_remove("AMENT_PREFIX_PATH")
-            .env_remove("ROS_DISTRO");
+            .env_remove("ROS_DISTRO")
+            // Most fixtures are ament_cmake packages checked through the
+            // colcon shim; native-engine tests pass `--native` (or remove
+            // this to get the real default).
+            .env("ROSUP_BUILD_ENGINE", "colcon");
         cmd
     }
 

@@ -109,3 +109,34 @@ fn legacy_rosdistro_cache_is_migrated() {
     assert!(te.cache_dir().join("index/humble-cache.yaml").exists());
     assert!(!te.home.path().join(".rosup").exists());
 }
+
+#[test]
+fn cache_gc_sources_removes_only_unlinked_checkouts() {
+    let te = TestEnv::new().with_cache();
+    let a = project(&["solo_pkg"]);
+    let b = project(&["solo_pkg"]);
+    for proj in [&a, &b] {
+        te.cmd(proj.path())
+            .env(NO_BINARY.0, NO_BINARY.1)
+            .args(["resolve"])
+            .assert()
+            .success();
+    }
+    let src = te.cache_dir().join("src/solo_pkg");
+    let gc = |te: &TestEnv| {
+        te.cmd(a.path())
+            .args(["cache", "gc", "--sources", "--older-than", "0"])
+            .assert()
+            .success()
+    };
+
+    // Project b is deleted; a still links the checkout.
+    drop(b);
+    gc(&te).stdout(predicates::str::contains("Removed 0 checkout(s)"));
+    assert_eq!(std::fs::read_dir(&src).unwrap().count(), 1);
+
+    // Once a no longer links it, the checkout goes.
+    std::fs::remove_dir_all(a.path().join(".rosup")).unwrap();
+    gc(&te).stdout(predicates::str::contains("Removed 1 checkout(s)"));
+    assert!(!src.exists());
+}

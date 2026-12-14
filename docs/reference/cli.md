@@ -184,7 +184,8 @@ rosup clone nav2_core --distro humble --destination src/
 
 Build packages. Installs missing binary deps and fetches missing source deps,
 builds source deps into the shared artifact cache if needed, then builds the
-workspace with colcon (or `--native`).
+workspace with rosup's native engine (or `--colcon`). Packages whose build
+type has no native task are built by colcon, one package at a time.
 
 ```
 rosup build [options]
@@ -201,8 +202,8 @@ rosup build [options]
 | `--debug`         | Same as `--profile dev`                              |
 | `-j, --jobs <N>`  | Packages built concurrently (overrides `parallel-jobs`) |
 | `--compile-jobs <N>` | Compiler jobs within one package (overrides `compile-jobs`) |
-| `--native`        | Build with rosup's own engine instead of colcon (`docs/design/task-plugins.md` for non-built-in build types) |
-| `--colcon`        | Build with colcon (default unless `[build] engine = "native"`) |
+| `--native`        | Build with rosup's own engine (the default unless `[build] engine = "colcon"` or `ROSUP_BUILD_ENGINE=colcon`; `docs/design/task-plugins.md` for non-built-in build types) |
+| `--colcon`        | Build the whole workspace with colcon |
 | `--continue-on-error` | Keep building packages that do not depend on a failed one |
 | `--merge-install` | Install every package into `install/` instead of `install/<pkg>` |
 | `--no-resolve`    | Skip dependency resolution (no install, no fetch); already-fetched source deps are still built |
@@ -809,13 +810,18 @@ Manage the shared artifact cache of built source dependencies
 
 ```
 rosup cache list
-rosup cache gc [--older-than <days>]   # default 30
+rosup cache gc [--older-than <days>] [--sources]   # default 30
 rosup cache clean
 ```
 
 - `list` — every cached build: distro, package, build hash, size, last use.
 - `gc` — remove builds not used (built or reused by a `rosup build`) for the
-  given number of days, and incomplete builds.
+  given number of days, and incomplete builds. With `--sources`, also
+  remove source checkouts (`$ROSUP_CACHE_DIR/src`) that no project links to
+  and that are older than that, then bare clones (`git/`) left without a
+  checkout. Projects are known from `$ROSUP_CACHE_DIR/projects/`, written
+  whenever a project resolves; removed sources are fetched again on the
+  next build.
 - `clean` — remove every cached build. Projects rebuild what they need on
   their next `rosup build`.
 

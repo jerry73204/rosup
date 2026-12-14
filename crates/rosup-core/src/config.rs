@@ -186,7 +186,7 @@ pub struct BuildConfig {
     pub compile_jobs: Option<usize>,
     /// Per-profile output directories `build/<profile>`, `install/<profile>`.
     pub profile_dirs: Option<bool>,
-    /// Build engine: `colcon` (default) or `native`.
+    /// Build engine: `native` (default) or `colcon`.
     pub engine: Option<BuildEngine>,
     /// Per-package build overrides. Deprecated: use
     /// `[profile.<name>.package.<pkg>]`.
@@ -216,9 +216,10 @@ impl Default for BuildConfig {
 #[serde(rename_all = "kebab-case")]
 pub enum BuildEngine {
     /// Delegate to `colcon`.
-    #[default]
     Colcon,
-    /// rosup's own build engine (`build/`).
+    /// rosup's own build engine (`build/`); build types it has no task
+    /// for fall back to colcon per package.
+    #[default]
     Native,
 }
 

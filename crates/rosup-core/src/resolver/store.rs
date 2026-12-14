@@ -23,6 +23,9 @@ pub enum StoreError {
 /// - `src/`   — detached checkouts, `<name>/<commit-sha>/`; a checkout is
 ///   never moved to another commit, so projects can share it
 /// - `locks/` — lock files serialising work on one bare clone
+/// - `projects/` — one file per project that resolved through this cache,
+///   holding its root path; `cache gc --sources` reads the projects'
+///   `.rosup/src` links to find checkouts still in use
 #[derive(Debug, Clone)]
 pub struct GlobalStore {
     pub root: PathBuf,
@@ -33,6 +36,19 @@ pub struct GlobalStore {
     /// Shared checkouts (`src/`).
     pub src: PathBuf,
     pub locks: PathBuf,
+    /// Registered project roots (`projects/`).
+    pub projects: PathBuf,
+}
+
+/// What `GlobalStore::gc_sources` removed.
+#[derive(Debug, Default)]
+pub struct SourceGc {
+    /// `<name>/<sha>` of every removed checkout.
+    pub checkouts: Vec<String>,
+    /// Removed bare clones (directory names under `git/`).
+    pub clones: Vec<String>,
+    /// Bytes freed.
+    pub freed: u64,
 }
 
 impl GlobalStore {
@@ -64,6 +80,7 @@ impl GlobalStore {
             git: root.join("git"),
             src: root.join("src"),
             locks: root.join("locks"),
+            projects: root.join("projects"),
             root: root.to_owned(),
         }
     }
@@ -79,6 +96,98 @@ impl GlobalStore {
     /// readable; the URL hash keeps forks with the same name apart.
     pub fn bare_clone(&self, url: &str, name: &str) -> PathBuf {
         bare_clone_path(&self.git, url, name)
+    }
+
+    /// Record `project_root` as a user of this cache (best effort).
+    pub fn register_project(&self, project_root: &Path) {
+        let root = project_root
+            .canonicalize()
+            .unwrap_or_else(|_| project_root.to_owned());
+        let text = root.display().to_string();
+        if std::fs::create_dir_all(&self.projects).is_ok() {
+            let _ = std::fs::write(self.projects.join(url_hash(&text)), text);
+        }
+    }
+
+    /// Checkouts some registered project links to from `.rosup/src`.
+    /// Registrations of projects that no longer exist are dropped.
+    fn referenced_checkouts(&self) -> std::collections::HashSet<PathBuf> {
+        let mut used = std::collections::HashSet::new();
+        for entry in std::fs::read_dir(&self.projects)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Ok(root) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let links = Path::new(root.trim()).join(".rosup").join("src");
+            if !links.is_dir() {
+                let _ = std::fs::remove_file(entry.path());
+                continue;
+            }
+            for link in std::fs::read_dir(&links).into_iter().flatten().flatten() {
+                if let Ok(target) = link.path().canonicalize() {
+                    used.insert(target);
+                }
+            }
+        }
+        used
+    }
+
+    /// Remove checkouts under `src/` that no registered project links to and
+    /// that were created more than `older_than` ago, then bare clones left
+    /// with no checkout. Both can be fetched again (release repository,
+    /// mirror, Software Heritage).
+    pub fn gc_sources(&self, older_than: std::time::Duration) -> Result<SourceGc, StoreError> {
+        let used = self.referenced_checkouts();
+        let now = std::time::SystemTime::now();
+        let mut out = SourceGc::default();
+        for name in std::fs::read_dir(&self.src).into_iter().flatten().flatten() {
+            let name_dir = name.path();
+            if !name_dir.is_dir() {
+                continue;
+            }
+            for sha in std::fs::read_dir(&name_dir).into_iter().flatten().flatten() {
+                let checkout = sha.path();
+                let canonical = checkout.canonicalize().unwrap_or_else(|_| checkout.clone());
+                if used.contains(&canonical) {
+                    continue;
+                }
+                let old = std::fs::metadata(&checkout)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| now.duration_since(t).unwrap_or_default() > older_than);
+                if !old {
+                    continue;
+                }
+                out.freed += crate::cache::dir_size(&checkout);
+                remove_path(&checkout)?;
+                out.checkouts.push(format!(
+                    "{}/{}",
+                    name.file_name().to_string_lossy(),
+                    sha.file_name().to_string_lossy()
+                ));
+            }
+            // Drop the name directory once empty.
+            let _ = std::fs::remove_dir(&name_dir);
+        }
+        for bare in std::fs::read_dir(&self.git).into_iter().flatten().flatten() {
+            let path = bare.path();
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "prune"])
+                .current_dir(&path)
+                .output();
+            let has_worktrees =
+                std::fs::read_dir(path.join("worktrees")).is_ok_and(|mut d| d.next().is_some());
+            if has_worktrees {
+                continue;
+            }
+            out.freed += crate::cache::dir_size(&path);
+            remove_path(&path)?;
+            out.clones
+                .push(bare.file_name().to_string_lossy().into_owned());
+        }
+        Ok(out)
     }
 
     /// Path to the shared checkout of `name` at `sha`.
@@ -481,5 +590,94 @@ mod tests {
         assert!(store.src.is_dir());
         assert!(store.build.is_dir());
         assert!(store.install.is_dir());
+    }
+}
+
+#[cfg(test)]
+mod gc_tests {
+    use super::*;
+    use std::process::Command;
+    use tempfile::TempDir;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn gc_sources_keeps_linked_checkouts_and_drops_the_rest() {
+        let tmp = TempDir::new().unwrap();
+        let store = GlobalStore::at(&tmp.path().join("cache"));
+        store.ensure().unwrap();
+
+        // One upstream repo, bare-cloned into the store, two checkouts.
+        let up = tmp.path().join("up");
+        std::fs::create_dir_all(&up).unwrap();
+        git(&up, &["init", "-q"]);
+        std::fs::write(up.join("f"), "1").unwrap();
+        git(&up, &["add", "."]);
+        git(&up, &["commit", "-qm", "one"]);
+        let bare = store.bare_clone("file:///up", "demo");
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                up.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        for sha in ["keep", "drop"] {
+            let co = store.checkout("demo", sha);
+            std::fs::create_dir_all(co.parent().unwrap()).unwrap();
+            git(
+                &bare,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    co.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+        }
+
+        // A registered project links to "keep"; a vanished one is dropped.
+        let proj = tmp.path().join("proj");
+        let ps = ProjectStore::open(&proj);
+        ps.link("demo", &store.checkout("demo", "keep")).unwrap();
+        store.register_project(&proj);
+        store.register_project(&tmp.path().join("gone"));
+
+        // Nothing is old enough yet.
+        let none = store
+            .gc_sources(std::time::Duration::from_secs(3600))
+            .unwrap();
+        assert!(none.checkouts.is_empty() && none.clones.is_empty());
+
+        let gc = store.gc_sources(std::time::Duration::ZERO).unwrap();
+        assert_eq!(gc.checkouts, vec!["demo/drop".to_owned()]);
+        assert!(gc.clones.is_empty(), "clone still has the kept worktree");
+        assert!(store.checkout("demo", "keep").exists());
+        assert_eq!(std::fs::read_dir(&store.projects).unwrap().count(), 1);
+
+        // Once the project is gone, everything goes.
+        std::fs::remove_dir_all(&proj).unwrap();
+        let gc = store.gc_sources(std::time::Duration::ZERO).unwrap();
+        assert_eq!(gc.checkouts, vec!["demo/keep".to_owned()]);
+        assert_eq!(gc.clones.len(), 1);
+        assert!(!bare.exists());
+        assert!(gc.freed > 0);
     }
 }

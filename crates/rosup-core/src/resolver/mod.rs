@@ -211,6 +211,7 @@ impl Resolver {
 
         let global = GlobalStore::open()?;
         global.ensure()?;
+        global.register_project(project_root);
 
         let project = ProjectStore::open(project_root);
         // Project dirs are created on demand in execute(), not here.

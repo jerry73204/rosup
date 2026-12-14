@@ -178,15 +178,15 @@ Package discovery stays in `init::colcon_scan()` and `package.xml` parsing in
 
 ```
 rosup build [options]
-  --native          Use rosup's native build engine
-  --colcon          Delegate entirely to colcon (current behavior, default)
+  --native          Use rosup's native build engine (default)
+  --colcon          Delegate entirely to colcon
   --continue-on-error
   --merge-install
 ```
 
-Neither flag exists yet (phase 3.5). `--colcon` stays the default until the
-compatibility suite in `docs/phases/7-testing.md` 7.3 passes; after that
-`--native` becomes the default and `--colcon` remains as an escape hatch.
+Both flags exist since phase 3.5; `--native` became the default in phase
+3.8, after the compatibility suite (7.3) and the workspace smoke tests
+(7.4), and `--colcon` remains as an escape hatch.
 
 ---
 

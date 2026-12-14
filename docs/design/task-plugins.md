@@ -1,7 +1,7 @@
 # Build task plugins
 
-How the native build engine (`rosup build --native`, Phase 3.5) builds a
-package whose build type is not built in.
+How the native build engine (the default for `rosup build`, Phase 3.5)
+builds a package whose build type is not built in.
 
 Lookup order for a package's build type (`build/task/mod.rs`,
 `for_build_type`):
@@ -11,7 +11,15 @@ Lookup order for a package's build type (`build/task/mod.rs`,
 3. With the `pyo3` cargo feature: the colcon build plugin registered for the
    type as `ros.<type>` or `<type>` (`pyo3-plugin-bridge.md`); for example
    `ament_cargo` from colcon-cargo-ros2.
-4. Otherwise the build fails with an error naming what was looked for.
+4. colcon fallback (Phase 3.8): if `colcon` is on `PATH`, that package
+   alone is built by `colcon --log-base <build>/colcon-log build
+   --base-paths <parent of source> --packages-select <pkg> --build-base
+   <build> --install-base <install> [--merge-install]
+   [--symlink-install] [--cmake-args ...]` with the package's build
+   environment, so colcon's own extensions build it into the same layout.
+   colcon exits 0 when no extension identifies the package, so a missing
+   `share/<pkg>` afterwards is an error.
+5. Otherwise the build fails with an error naming what was looked for.
 
 ## Subprocess protocol (version 1)
 

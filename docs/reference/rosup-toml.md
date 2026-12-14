@@ -216,7 +216,7 @@ env = { CCACHE_DIR = "/tmp/ccache" }
 | `parallel-jobs`    | integer  | auto    | Packages built concurrently (`colcon --parallel-workers`) |
 | `compile-jobs`     | integer  | tool default | Compiler jobs within one package (`CMAKE_BUILD_PARALLEL_LEVEL`) |
 | `symlink-install`  | bool     | `true`  | Use symlink install                      |
-| `engine`           | string   | `"colcon"` | `"native"` builds and tests with rosup's own engine (as `--native`) |
+| `engine`           | string   | `"native"` | `"colcon"` builds and tests the whole workspace with colcon (as `--colcon`). Without it, `ROSUP_BUILD_ENGINE` (`native` / `colcon`) applies, then `native` |
 | `profile-dirs`     | bool     | `false` | Per-profile output: `build/<profile>/`, `install/<profile>/`, with `install/setup.*` forwarding to the last profile built. `rosup init` and `rosup new` write `true` unless `install/` exists. |
 
 ### `[profile.<name>]`

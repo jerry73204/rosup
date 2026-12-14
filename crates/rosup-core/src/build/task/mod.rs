@@ -6,6 +6,7 @@
 
 pub mod ament_cmake;
 pub mod ament_python;
+pub mod colcon_fallback;
 #[cfg(feature = "pyo3")]
 pub mod pyo3_bridge;
 pub mod subprocess;
@@ -16,9 +17,9 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 #[cfg(feature = "pyo3")]
-const PLUGIN_HINT: &str = ", and no colcon plugin for it";
+const PLUGIN_HINT: &str = ", no colcon plugin for it, and no `colcon` on PATH to fall back to";
 #[cfg(not(feature = "pyo3"))]
-const PLUGIN_HINT: &str = " (colcon plugins need rosup built with the `pyo3` feature)";
+const PLUGIN_HINT: &str = " and no `colcon` on PATH to fall back to";
 
 #[derive(Debug, Error)]
 pub enum TaskError {
@@ -68,7 +69,9 @@ pub struct BuildContext {
 
 /// The task for a build type: built-in (`ament_cmake`, `cmake`,
 /// `ament_python`), else a `rosup-task-<type>` executable on `path_var`,
-/// else (with the `pyo3` feature) the colcon plugin of that type.
+/// else (with the `pyo3` feature) the colcon plugin of that type, else
+/// `colcon build --packages-select` of the package when colcon is on
+/// `path_var` (`colcon_fallback`).
 pub fn for_build_type(
     build_type: &str,
     path_var: Option<&str>,
@@ -83,6 +86,9 @@ pub fn for_build_type(
     }
     #[cfg(feature = "pyo3")]
     if let Some(task) = pyo3_bridge::ColconPluginTask::find(build_type)? {
+        return Ok(Box::new(task));
+    }
+    if let Some(task) = colcon_fallback::ColconFallbackTask::find(build_type, path_var) {
         return Ok(Box::new(task));
     }
     Err(TaskError::Unsupported(build_type.to_owned()))

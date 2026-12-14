@@ -187,7 +187,7 @@ This is the design-level copy of the pipeline; `docs/reference/cli.md`
       is rebuilt with them
 
 3. Workspace
-   └─ colcon build, or the native engine (--native / [build] engine),
+   └─ the native engine (default), or colcon build (--colcon / [build] engine),
       with the profile's settings (build-profiles.md)
 ```
 

@@ -204,22 +204,79 @@ fn engine_from_rosup_toml_and_colcon_override() {
     assert_eq!(te.colcon_calls().len(), 1);
 }
 
-#[test]
-fn unknown_build_type_is_a_clear_error() {
-    let ws = workspace();
-    let xml = std::fs::read_to_string(ws.path().join("src/d/package.xml")).unwrap();
+fn with_build_type(ws: &Path, pkg: &str, build_type: &str) {
+    let path = ws.join("src").join(pkg).join("package.xml");
+    let xml = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
-        ws.path().join("src/d/package.xml"),
+        &path,
         xml.replace(
             "<build_type>echo</build_type>",
-            "<build_type>zig</build_type>",
+            &format!("<build_type>{build_type}</build_type>"),
         ),
     )
     .unwrap();
+}
+
+#[test]
+fn unknown_build_type_falls_back_to_colcon() {
+    let ws = workspace();
+    with_build_type(ws.path(), "d", "zig");
+    let te = TestEnv::new();
+    te.cmd(ws.path())
+        .env("FAKE_COLCON_CREATE_ARTIFACTS", "1")
+        .args(["build", "--native", "--no-resolve"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("4 package(s) built"));
+
+    let calls = te.colcon_calls();
+    assert_eq!(calls.len(), 1, "only the zig package goes to colcon");
+    let root = ws.path().display().to_string();
+    rosup_tests::assert_args_contain(
+        &calls[0],
+        &[
+            "build",
+            "--packages-select",
+            "d",
+            "--install-base",
+            &format!("{root}/install"),
+        ],
+    );
+    assert!(!calls[0].args.contains(&"--merge-install".to_owned()));
+    assert!(ws.path().join("install/d/share/d").is_dir());
+    assert_eq!(built(&te).len(), 3, "the echo packages stay native");
+}
+
+#[test]
+fn colcon_fallback_that_installs_nothing_is_an_error() {
+    let ws = workspace();
+    with_build_type(ws.path(), "d", "zig");
     let te = TestEnv::new();
     te.cmd(ws.path())
         .args(["build", "--native", "--no-resolve", "-p", "d"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no `rosup-task-zig` on PATH"));
+        .stderr(predicate::str::contains(
+            "colcon fallback for build type `zig` did not install `d`",
+        ));
+}
+
+#[test]
+fn native_is_the_default_engine() {
+    let ws = workspace();
+    let te = TestEnv::new();
+    te.cmd(ws.path())
+        .env_remove("ROSUP_BUILD_ENGINE")
+        .args(["build", "--no-resolve"])
+        .assert()
+        .success();
+    assert_eq!(built(&te).len(), 4);
+    assert!(te.colcon_calls().is_empty());
+
+    te.cmd(ws.path())
+        .env("ROSUP_BUILD_ENGINE", "colcon")
+        .args(["build", "--no-resolve"])
+        .assert()
+        .success();
+    assert_eq!(te.colcon_calls().len(), 1, "ROSUP_BUILD_ENGINE=colcon");
 }

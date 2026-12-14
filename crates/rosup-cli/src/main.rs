@@ -54,6 +54,11 @@ enum CacheAction {
         /// Remove builds not used for this many days
         #[arg(long, default_value = "30")]
         older_than: u64,
+        /// Also remove source checkouts no project links to (and bare
+        /// clones left without checkouts) created more than
+        /// `--older-than` days ago
+        #[arg(long)]
+        sources: bool,
     },
     /// Remove every cached dependency build
     Clean,
@@ -370,13 +375,28 @@ enum Command {
     },
 }
 
+/// `ROSUP_BUILD_ENGINE` (`native` or `colcon`): the engine when neither a
+/// flag nor `[build] engine` chooses one, like `ROS_DISTRO` for the distro.
+fn engine_from_env() -> Option<rosup_core::config::BuildEngine> {
+    use rosup_core::config::BuildEngine;
+    match std::env::var("ROSUP_BUILD_ENGINE").ok()?.as_str() {
+        "native" => Some(BuildEngine::Native),
+        "colcon" => Some(BuildEngine::Colcon),
+        other => {
+            eprintln!("warning: ignoring ROSUP_BUILD_ENGINE={other:?} (expected native or colcon)");
+            None
+        }
+    }
+}
+
 /// Which build engine runs `build` / `test`, and its options.
 #[derive(clap::Args, Debug, Clone, Default)]
 struct EngineArgs {
-    /// Use rosup's native build engine instead of colcon
+    /// Use rosup's native build engine (the default unless
+    /// `[build] engine = "colcon"`)
     #[arg(long, conflicts_with = "colcon")]
     native: bool,
-    /// Use colcon (the default unless `[build] engine = "native"`)
+    /// Use colcon for the whole workspace instead of the native engine
     #[arg(long)]
     colcon: bool,
     /// Keep going with packages that do not depend on a failed one
@@ -395,7 +415,12 @@ impl EngineArgs {
         } else if self.colcon {
             BuildEngine::Colcon
         } else {
-            project.config.build.engine.unwrap_or_default()
+            project
+                .config
+                .build
+                .engine
+                .or_else(engine_from_env)
+                .unwrap_or_default()
         }
     }
 
@@ -1019,12 +1044,28 @@ fn cmd_cache(action: CacheAction) -> Result<()> {
                 println!("{} build(s), {}", entries.len(), human(total));
             }
         }
-        CacheAction::Gc { older_than } => {
-            let removed = cache
-                .gc(std::time::Duration::from_secs(older_than * 86_400))
-                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        CacheAction::Gc {
+            older_than,
+            sources,
+        } => {
+            let age = std::time::Duration::from_secs(older_than * 86_400);
+            let removed = cache.gc(age).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
             let freed: u64 = removed.iter().map(|e| e.size).sum();
             println!("Removed {} build(s), freed {}", removed.len(), human(freed));
+            if sources {
+                let gc = GlobalStore::at(&root)
+                    .gc_sources(age)
+                    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+                for c in &gc.checkouts {
+                    println!("  removed checkout {c}");
+                }
+                println!(
+                    "Removed {} checkout(s) and {} clone(s), freed {}",
+                    gc.checkouts.len(),
+                    gc.clones.len(),
+                    human(gc.freed)
+                );
+            }
         }
         CacheAction::Clean => {
             cache.clean().map_err(|e| color_eyre::eyre::eyre!("{e}"))?;

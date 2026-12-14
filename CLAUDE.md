@@ -170,9 +170,12 @@ single source of truth). Resolution priority:
    environment layers in dependency order. The old `.rosup/build|install`
    are removed. In integration tests the fake git writes `echo` packages
    into checkouts, built by the `rosup-task-echo` shim.
-3. **Build workspace** — `colcon build` (or the native engine with
-   `--native` / `[build] engine = "native"`) with the profile
-   (`profile.rs`) applied.
+3. **Build workspace** — the native engine (default; build types with no
+   native task fall back to `colcon build --packages-select` per package),
+   or `colcon build` with `--colcon` / `[build] engine = "colcon"` /
+   `ROSUP_BUILD_ENGINE=colcon`, with the profile (`profile.rs`) applied.
+   `TestEnv` sets `ROSUP_BUILD_ENGINE=colcon`; native tests pass
+   `--native`.
 
 ### Toolchain and registry (Phase 6)
 
