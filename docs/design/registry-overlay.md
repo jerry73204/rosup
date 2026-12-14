@@ -31,6 +31,83 @@ the ranking in `registry-server-study.md`.
    `(distro, package, version)` triples that a ROS service knows about. It
    does not add packages, sources or versions.
 
+## Architecture
+
+Three parties, no server of ours:
+
+```
+ ROS services (upstream, SSOT)                rosup overlay (ours, static)
+ ─────────────────────────────                ────────────────────────────
+ ros/rosdistro (GitHub)                       rosup-index (git repository)
+   distribution.yaml, rosdep/*.yaml             derived/keywords/
+   └─ cache: repo.ros2.org/rosdistro_cache      recorded/tags/
+ release repos (ros2-gbp/*, third party)        curated/yanks/
+   release/... and debian/... tags              curated/advisories/
+ packages.ros.org  (main; testing opt-in)     overlay CI (scheduled, daily)
+ index.ros.org, docs.ros.org (links only)     maintainer pull requests
+ bloom ─► rosdistro PR ─► ros_buildfarm
+          │                       ▲
+          │  read only            │ read only (HTTPS, cached 24 h)
+          ▼                       │
+ ┌────────────────────────── rosup (client) ──────────────────────────┐
+ │ resolver: plan / missing / execute     lockfile (rosup.lock)       │
+ │ source store  <cache>/git, <cache>/src  (pinned by commit)         │
+ │ artifact cache <cache>/install/<distro>/<pkg>/<hash>               │
+ │ index cache   <cache>/index          overlay cache <cache>/overlay │
+ │ commands: build, resolve, search, audit, publish, package, distro  │
+ └────────────────────────────────────────────────────────────────────┘
+          │ apt (signature-checked)        │ git (HTTPS)
+          ▼                                ▼
+   /opt/ros/<distro> + system packages   release repo checkouts
+```
+
+`<cache>` is `$ROSUP_CACHE_DIR`, else `~/.cache/rosup`. rosup writes to no
+ROS service; only `rosup publish` (through bloom) does, under the
+maintainer's own credentials. The overlay is written only by its CI job
+and by reviewed pull requests.
+
+## Data flow
+
+**1. Publishing (upstream, unchanged).**
+
+```
+author ─ rosup publish ─► preflight ─► bloom ─┬─► release repo: release/… and debian/… tags
+                                              └─► rosdistro PR ─(merge)─► distribution.yaml
+distribution.yaml ─► ros_buildfarm: source job (debian/… tag ─► .dsc)
+                   ─► binary jobs ─► building ─► testing ─(manual sync, weeks)─► main
+```
+
+**2. Overlay generation (daily CI, ours).**
+
+```
+rosdistro cache ──► list of (distro, repository, release tag)
+release repos ──git ls-remote──► tag ─► commit ──append new──► recorded/tags/
+package.xml at release tags ──<export><rosup><keyword>──► derived/keywords/
+maintainer PR ──review──► curated/yanks/, curated/advisories/
+```
+
+**3. Resolve and build (client).**
+
+```
+rosup.toml + package.xml ─► resolver.plan()
+   reads: rosdistro cache, rosdep, overlay (yanks), rosup.lock
+   ├─ binary dep, version == apt's ─► apt install (rosdep)
+   ├─ binary dep, locked version ≠ apt's ─┐
+   └─ source dep ─────────────────────────┴─► git fetch release tag
+         ─► tag check (rosup.lock, recorded/tags/) ─► <cache>/src/<pkg>/<sha>
+         ─► build into <cache>/install/<distro>/<pkg>/<hash>
+         ─► .rosup/dep-prefixes
+   ─► build workspace (colcon or native) ─► install/
+   ─► write rosup.lock (tags, commits, binary versions)
+```
+
+**4. Query (client).**
+
+```
+rosup search ─► rosdistro cache + derived/keywords ─► results + index.ros.org / docs.ros.org links
+rosup audit  ─► rosup.lock × curated/advisories   ─► findings (also a one-line notice in build)
+```
+
 ## Redirect: what existing ROS services do
 
 | Need | Service (SSOT) | How rosup uses it |
@@ -88,11 +165,11 @@ REP-149, so no tool breaks on the new tag.
 
 Every piece of registry data has exactly one home:
 
-| Data | SSOT | Copies (all regenerable) |
+| Data | SSOT | Copies (regenerable unless noted) |
 |---|---|---|
 | Package identity, source and release repos, released version | rosdistro `distribution.yaml` | rosdistro cache, rosup's local cache |
 | Dependencies, maintainers, license, build type, keywords | `package.xml` at the release tag | overlay keyword index |
-| Released source, every version | release repo tag | rosup source cache (`<cache>/src`), pinned by SHA in `rosup.lock`; overlay `recorded/tags/` keeps the SHA each tag first pointed to |
+| Released source, every version | release repo tag | rosup source cache (`<cache>/src`), pinned by SHA in `rosup.lock`; overlay `recorded/tags/` keeps the SHA each tag first pointed to (append-only, not regenerable) |
 | Binaries, current version only | packages.ros.org (`testing` repository for pre-sync builds) | apt cache |
 | Binaries of older versions | none: built from the release tag | rosup artifact cache (`<cache>/install`) |
 | Key → system package | rosdep YAML | rosdep cache |
@@ -177,6 +254,31 @@ working because `rosup.lock` pins commits.
   matches.
 - **Search:** `rosup search` also matches keywords and prints the
   index.ros.org and docs.ros.org links.
+
+## Service status
+
+Only services that are maintained and get recent updates are on the
+redirect list. Checked 2026-12-12:
+
+| Service | Latest activity | Used |
+|---|---|---|
+| rosdistro (`distribution.yaml`, rosdep YAML) | commit 2026-12-11 | yes |
+| rosdistro cache (`repo.ros2.org/rosdistro_cache`) | regenerated daily, all five distros | yes |
+| packages.ros.org main | sync 2026-12-04 (humble, jazzy, kilted, lyrical, rolling) | yes |
+| `testing` (ros-shadow-fixed) | 2026-12-10 | opt-in |
+| release repo tags (`ros2-gbp`, 1006 repositories, plus third party) | old version tags kept (29 jazzy tags of `rclcpp-release`) | yes, SSOT of old versions |
+| bloom | commit 2026-12-10, 0.14.4 | yes |
+| rosdep (tool) | commit 2026-09-11; its data lives in rosdistro | yes |
+| index.ros.org | current (`rclcpp` 28.1.24) | links |
+| docs.ros.org | current (`rclcpp` 28.1.24) | links |
+| `ros2/ros2` binary archives | release-humble-20260914, release-lyrical-20260807 | yes (`rosup distro`) |
+| ros_buildfarm / build.ros2.org | commit 2026-12-11 | reference |
+| snapshots.ros.org | long-term-support distros only, months apart, binaries only | **no** |
+| RoboStack (conda) | active (Oct–Nov 2026) | no; candidate beyond Ubuntu |
+
+Release repositories outside `ros2-gbp` can disappear; `recorded/tags/`
+keeps the commit so a mirror can supply it, and rosup's source store
+keeps every checkout it used.
 
 ## How the ROS buildfarm makes binaries
 
