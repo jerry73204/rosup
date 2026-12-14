@@ -101,6 +101,11 @@ pub struct ResolveConfig {
     /// rosdistro (see docs/design/dependency-model.md).
     #[serde(default)]
     pub sources: Vec<SourceRepo>,
+    /// Registry metadata overlay (yanks, advisories, keywords, release tag
+    /// records, source mirror): a git URL or a local path, or `false`.
+    /// Falls back to `ROSUP_REGISTRY_OVERLAY`, then the public overlay
+    /// (`registry::fetch::DEFAULT_LOCATION`).
+    pub registry_overlay: Option<crate::registry::fetch::OverlaySetting>,
 }
 
 /// A named source registry — either a `.repos` file or a direct git repo.

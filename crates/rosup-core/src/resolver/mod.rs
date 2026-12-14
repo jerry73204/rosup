@@ -198,6 +198,11 @@ pub struct Resolver {
     project_root: std::path::PathBuf,
     offline: bool,
     rosdep_ready: std::cell::OnceCell<()>,
+    /// Registry metadata overlay (tag records, source mirror).
+    registry: Option<crate::registry::Registry>,
+    /// Accept a release tag whose commit differs from the lock or the
+    /// overlay's record.
+    allow_moved_tag: bool,
 }
 
 impl Resolver {
@@ -224,7 +229,26 @@ impl Resolver {
             project_root: project_root.to_owned(),
             offline: false,
             rosdep_ready: std::cell::OnceCell::new(),
+            registry: None,
+            allow_moved_tag: false,
         })
+    }
+
+    /// Use a registry metadata overlay.
+    pub fn with_registry(mut self, registry: Option<crate::registry::Registry>) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    /// The registry metadata overlay, if any.
+    pub fn registry(&self) -> Option<&crate::registry::Registry> {
+        self.registry.as_ref()
+    }
+
+    /// Accept moved release tags (`--allow-moved-tag`).
+    pub fn allow_moved_tag(mut self, allow: bool) -> Self {
+        self.allow_moved_tag = allow;
+        self
     }
 
     /// The ROS distro this resolver resolves against.

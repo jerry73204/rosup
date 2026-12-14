@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.6.0",
+  "id": "ROS-2026-0001",
+  "summary": "Unauthenticated parameter writes",
+  "affected": [{
+    "package": { "ecosystem": "ROS:humble", "name": "foo_bridge" },
+    "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.3.1" }] }]
+  }],
+  "references": [{ "type": "ADVISORY", "url": "https://github.com/acme/foo_bridge/security/advisories/GHSA-aaaa-bbbb-cccc" }]
+}

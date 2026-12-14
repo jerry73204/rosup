@@ -45,7 +45,7 @@ fn search_limit_flag() {
     let lines: Vec<_> = String::from_utf8(output)
         .unwrap()
         .lines()
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !l.starts_with(' '))
         .collect::<Vec<_>>()
         .into_iter()
         .map(str::to_owned)
@@ -97,4 +97,71 @@ fn search_falls_back_to_ros_distro_env() {
         .assert()
         .success()
         .stdout(predicates::str::contains("rclcpp"));
+}
+
+fn overlay_fixture() -> std::path::PathBuf {
+    rosup_tests::project::core_fixture("registry_overlay")
+}
+
+/// A package found only through its registry-overlay keyword, with links.
+#[test]
+fn search_matches_overlay_keywords_and_prints_links() {
+    let (te, dir) = env_with_cache();
+    // The humble fixture cache knows `rclcpp`; give it a keyword.
+    let ov = TempDir::new().unwrap();
+    rosup_tests::copy_dir(&overlay_fixture(), ov.path());
+    std::fs::write(
+        ov.path().join("derived/keywords/humble.toml"),
+        "[rclcpp]\nkeywords = [\"client-library\"]\n",
+    )
+    .unwrap();
+    te.cmd(dir.path())
+        .env("ROSUP_REGISTRY_OVERLAY", ov.path())
+        .args(["search", "client-library", "--distro", "humble"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("rclcpp"))
+        .stdout(predicates::str::contains(
+            "https://index.ros.org/p/rclcpp/#humble",
+        ))
+        .stdout(predicates::str::contains(
+            "https://docs.ros.org/en/humble/p/rclcpp/",
+        ));
+}
+
+/// An unreachable overlay is one warning; the command still works.
+#[test]
+fn unreachable_overlay_warns_and_search_succeeds() {
+    let (te, dir) = env_with_cache();
+    te.cmd(dir.path())
+        .env(
+            "ROSUP_REGISTRY_OVERLAY",
+            "https://example.invalid/overlay.git",
+        )
+        .env("FAKE_GIT_EXIT", "128")
+        .args(["search", "rclcpp", "--distro", "humble"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("rclcpp"))
+        .stderr(predicates::str::contains("registry overlay unavailable").count(1));
+}
+
+/// `registry-overlay = false` fetches nothing.
+#[test]
+fn disabled_overlay_is_not_fetched() {
+    use rosup_tests::project::write_rosup_toml;
+    let (te, dir) = env_with_cache();
+    write_rosup_toml(
+        dir.path(),
+        "[workspace]\n\n[resolve]\nros-distro = \"humble\"\nregistry-overlay = false\n",
+    );
+    te.cmd(dir.path())
+        .env(
+            "ROSUP_REGISTRY_OVERLAY",
+            "https://example.invalid/overlay.git",
+        )
+        .args(["search", "rclcpp"])
+        .assert()
+        .success();
+    assert!(te.git_calls().is_empty(), "no git call");
 }

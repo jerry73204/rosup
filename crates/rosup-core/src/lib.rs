@@ -14,6 +14,7 @@ pub mod overlay;
 pub mod package_xml;
 pub mod profile;
 pub mod project;
+pub mod registry;
 pub mod release;
 pub mod resolver;
 pub mod ros_env;

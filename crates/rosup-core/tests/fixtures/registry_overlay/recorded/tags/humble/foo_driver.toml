@@ -1,0 +1,4 @@
+url = "https://github.com/acme/foo_driver-release.git"
+
+[tags]
+"release/humble/foo_driver/1.4.1-1" = { commit = "1111111111111111111111111111111111111111", seen = "2026-12-01" }

@@ -183,11 +183,22 @@ impl DistroCache {
     ///
     /// Returns up to `limit` results sorted alphabetically by package name.
     pub fn search(&self, query: &str, limit: usize) -> Vec<(&str, &PackageSource)> {
+        self.search_with(query, &std::collections::HashSet::new(), limit)
+    }
+
+    /// `search`, also returning the packages in `also` (for example those
+    /// whose registry-overlay keywords match).
+    pub fn search_with(
+        &self,
+        query: &str,
+        also: &std::collections::HashSet<String>,
+        limit: usize,
+    ) -> Vec<(&str, &PackageSource)> {
         let query_lower = query.to_lowercase();
         let mut results: Vec<(&str, &PackageSource)> = self
             .index
             .iter()
-            .filter(|(name, _)| name.to_lowercase().contains(&query_lower))
+            .filter(|(name, _)| name.to_lowercase().contains(&query_lower) || also.contains(*name))
             .map(|(name, src)| (name.as_str(), src))
             .collect();
         results.sort_by_key(|(name, _)| *name);

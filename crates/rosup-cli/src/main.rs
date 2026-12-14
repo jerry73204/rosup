@@ -251,6 +251,12 @@ enum Command {
         #[command(subcommand)]
         action: SourceAction,
     },
+    /// Check rosup.lock against the registry overlay's security advisories
+    Audit {
+        /// Use the cached overlay only
+        #[arg(long)]
+        offline: bool,
+    },
     /// Search the ROS package index
     Search {
         query: String,
@@ -482,6 +488,13 @@ struct ResolveArgs {
     /// --locked and --offline together
     #[arg(long)]
     frozen: bool,
+    /// Accept versions the registry overlay yanks
+    #[arg(long)]
+    allow_yanked: bool,
+    /// Accept a release tag whose commit differs from rosup.lock or the
+    /// registry overlay's record
+    #[arg(long)]
+    allow_moved_tag: bool,
 }
 
 impl ResolveArgs {
@@ -714,6 +727,7 @@ fn main() -> Result<()> {
             distro,
             limit,
         } => cmd_search(query, distro, limit),
+        Command::Audit { offline } => cmd_audit(offline),
         Command::Completions {
             shell,
             install,
@@ -2313,7 +2327,23 @@ fn cmd_search(query: String, distro: Option<String>, limit: usize) -> Result<()>
     )
     .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
-    let results = cache.search(&query, limit);
+    // Packages whose registry-overlay keywords or categories match.
+    let q = query.to_lowercase();
+    let keyword_hits: std::collections::HashSet<String> = current_registry(false)
+        .map(|r| {
+            r.keywords(&distro)
+                .into_iter()
+                .filter(|(_, k)| {
+                    k.keywords
+                        .iter()
+                        .chain(&k.categories)
+                        .any(|w| w.to_lowercase().contains(&q))
+                })
+                .map(|(name, _)| name)
+                .collect()
+        })
+        .unwrap_or_default();
+    let results = cache.search_with(&query, &keyword_hits, limit);
     if results.is_empty() {
         println!("No packages found matching `{query}`.");
         return Ok(());
@@ -2333,8 +2363,89 @@ fn cmd_search(query: String, distro: Option<String>, limit: usize) -> Result<()>
             name_w = name_w,
             repo_w = repo_w,
         );
+        println!(
+            "    https://index.ros.org/p/{name}/#{distro}  https://docs.ros.org/en/{distro}/p/{name}/"
+        );
     }
     Ok(())
+}
+
+/// `rosup audit`: advisories matching `rosup.lock`; exit 1 on any match.
+fn cmd_audit(offline: bool) -> Result<()> {
+    let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
+    let project = Project::load_from(&cwd)?;
+    let Some(lock) = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?
+    else {
+        color_eyre::eyre::bail!(
+            "{} does not exist\nhint: run `rosup resolve` to create it",
+            lockfile::FILE_NAME
+        );
+    };
+    if rosup_core::registry::fetch::location(project.config.resolve.registry_overlay.as_ref())
+        .is_none()
+    {
+        color_eyre::eyre::bail!(
+            "no registry overlay configured\nhint: set [resolve] registry-overlay in rosup.toml or ROSUP_REGISTRY_OVERLAY"
+        );
+    }
+    let Some(registry) = registry_at(
+        project.config.resolve.registry_overlay.as_ref(),
+        &project.root,
+        offline,
+    ) else {
+        color_eyre::eyre::bail!("the registry overlay could not be loaded");
+    };
+    let findings = rosup_core::registry::checks::audit(&registry, &lock);
+    if findings.is_empty() {
+        println!(
+            "No advisories match the {} locked dependencies.",
+            lock.dependencies.len()
+        );
+        return Ok(());
+    }
+    for f in &findings {
+        let fix = f.fixed.as_deref().map_or_else(
+            || "no fixed version".to_owned(),
+            |v| format!("fixed in {v}"),
+        );
+        println!(
+            "{}  {} {}  {}  ({fix})",
+            f.id, f.package, f.version, f.summary
+        );
+    }
+    eprintln!("{} advisory match(es)", findings.len());
+    std::process::exit(1);
+}
+
+/// The registry overlay of the project in the current directory (or of
+/// `ROSUP_REGISTRY_OVERLAY` outside a project). Problems are a warning:
+/// the overlay is optional.
+fn current_registry(offline: bool) -> Option<rosup_core::registry::Registry> {
+    let cwd = std::env::current_dir().ok()?;
+    let project = Project::load_from(&cwd).ok();
+    let (setting, base) = match &project {
+        Some(p) => (p.config.resolve.registry_overlay.clone(), p.root.clone()),
+        None => (None, cwd),
+    };
+    registry_at(setting.as_ref(), &base, offline)
+}
+
+/// The registry overlay for `setting` (see `registry::fetch::location`).
+fn registry_at(
+    setting: Option<&rosup_core::registry::fetch::OverlaySetting>,
+    base: &std::path::Path,
+    offline: bool,
+) -> Option<rosup_core::registry::Registry> {
+    let location = rosup_core::registry::fetch::location(setting)?;
+    let root = GlobalStore::root_dir().ok()?;
+    let _ = std::fs::create_dir_all(&root);
+    match rosup_core::registry::fetch::load(&location, base, &root, offline) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            eprintln!("warning: registry overlay unavailable: {e}");
+            None
+        }
+    }
 }
 
 // ── clone ─────────────────────────────────────────────────────────────────────
@@ -2423,16 +2534,71 @@ fn plan_project(
     if dep_names.is_empty() {
         return Ok(None);
     }
+    let registry = registry_at(
+        project.config.resolve.registry_overlay.as_ref(),
+        &project.root,
+        install.offline(),
+    );
     let resolver = Resolver::new(project.config.resolve.clone(), &project.root)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
-        .offline(install.offline());
+        .offline(install.offline())
+        .with_registry(registry)
+        .allow_moved_tag(install.allow_moved_tag);
     let mut plan = resolver
         .plan(&dep_names, opts.source_only, opts.refresh)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    if let Some(lock) = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))? {
+    let lock = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    if let Some(lock) = &lock {
         lock.apply(&mut plan, &opts.update);
     }
+    check_yanks(&resolver, &plan, lock.as_ref(), install)?;
     Ok(Some((resolver, plan)))
+}
+
+/// Refuse yanked versions (unless `--allow-yanked`); a version pinned by
+/// `rosup.lock` is only a warning.
+fn check_yanks(
+    resolver: &Resolver,
+    plan: &ResolutionPlan,
+    lock: Option<&Lockfile>,
+    install: &ResolveArgs,
+) -> Result<()> {
+    let Some(registry) = resolver.registry() else {
+        return Ok(());
+    };
+    let hits = rosup_core::registry::checks::yanked(registry, resolver.distro(), plan, lock);
+    let mut refused = Vec::new();
+    for h in &hits {
+        let line = format!("{} {} is yanked: {}", h.name, h.version, h.yank.reason);
+        if h.locked || install.allow_yanked {
+            eprintln!("warning: {line}");
+        } else {
+            refused.push(line);
+        }
+    }
+    if !refused.is_empty() {
+        color_eyre::eyre::bail!(
+            "{}\nhint: pass --allow-yanked to use it anyway",
+            refused.join("\n")
+        );
+    }
+    Ok(())
+}
+
+/// One line per advisory that matches `rosup.lock`.
+fn advisory_notice(project: &Project, registry: Option<&rosup_core::registry::Registry>) {
+    let Some(registry) = registry else {
+        return;
+    };
+    let Ok(Some(lock)) = Lockfile::load(&project.root) else {
+        return;
+    };
+    for f in rosup_core::registry::checks::audit(registry, &lock) {
+        eprintln!(
+            "warning: advisory {} affects {} {} ({}); run `rosup audit`",
+            f.id, f.package, f.version, f.summary
+        );
+    }
 }
 
 /// The project's own packages as (name, version) pairs.
@@ -2631,6 +2797,7 @@ fn execute_plan(
         |d| resolver.provided_version(d),
     );
     write_lock(project, &lock, install)?;
+    advisory_notice(project, resolver.registry());
     Ok(plan)
 }
 

@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.6.0",
+  "id": "GHSA-xxxx-yyyy-zzzz",
+  "summary": "Buffer overflow in the scan parser",
+  "affected": [{
+    "package": { "ecosystem": "ROS:humble", "name": "foo_driver" },
+    "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "1.0.0" }, { "fixed": "1.4.1" }] }]
+  }]
+}

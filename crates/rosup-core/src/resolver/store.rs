@@ -266,7 +266,7 @@ pub fn bare_clone_path(git_dir: &Path, url: &str, name: &str) -> PathBuf {
 
 /// First 12 hex digits of the SHA-256 of a normalised URL (trailing `/` and
 /// `.git` ignored, so both spellings share one clone).
-fn url_hash(url: &str) -> String {
+pub(crate) fn url_hash(url: &str) -> String {
     use sha2::{Digest, Sha256};
     let normalized = url.trim_end_matches('/').trim_end_matches(".git");
     Sha256::digest(normalized.as_bytes())
