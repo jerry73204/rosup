@@ -153,7 +153,7 @@ direction C's job.
 | Detect moved or deleted release tags (#8, #3) | `(distro, repository, release tag)` → commit SHA first seen | the release repo (the record is a witness, not the source) | **Recorded** (append-only) | scheduled job |
 | Source availability when a third-party release repo disappears (#3) | git mirror of each release repo outside `ros2-gbp`; Software Heritage archive requests | the release repo (the mirror is a copy) | **Mirror** (never pruned) | scheduled job |
 | Yank (#11) | `(distro, package, version)` → reason, date | **overlay** (`curated/yanks/`) | Curated | pull request by a package maintainer, reviewed |
-| Security advisories (#16) | advisory: id, packages, affected and fixed versions, description | **overlay** (`curated/advisories/`) | Curated | pull request, reviewed |
+| Security advisories (#16) | OSV records: id, affected packages and versions, fix, description | **overlay** (`curated/advisories/`) for ROS-specific ones; GitHub Advisory Database (GHSA) for advisories already filed on a release or source repository | Curated (OSV format) + imported | pull request, reviewed; GHSA import by the job |
 | Keywords and categories (#18) | `package → keywords, categories` | `package.xml` `<export><rosup><keyword>…` at the release tag | **Derived** | scheduled job |
 | Reverse dependencies (#19) | not stored | rosdistro + `package.xml` | computed by rosup on demand | — |
 | Download statistics (#15) | **not provided** | — | — | — |
@@ -181,7 +181,7 @@ Every piece of registry data has exactly one home:
 | Binaries of older versions | none: built from the release tag | rosup artifact cache (`<cache>/install`) |
 | Key → system package | rosdep YAML | rosdep cache |
 | Yanks | overlay `curated/yanks/` | rosup's local overlay cache |
-| Advisories | overlay `curated/advisories/` | rosup's local overlay cache |
+| Advisories | overlay `curated/advisories/` (OSV), GHSA for repository advisories | rosup's local overlay cache |
 | A project's dependency choices | `rosup.toml` + `package.xml` | — |
 | A project's resolved versions | `rosup.lock` (derived from the above at resolve time) | — |
 
@@ -196,7 +196,7 @@ rosup-index/
     tags/<distro>/<repository>.toml  # release tag → first-seen commit
   curated/                           # written by people through pull requests
     yanks/<distro>/<pkg>.toml
-    advisories/ROSSEC-YYYY-NNNN.toml
+    advisories/<id>.json             # OSV format
 ```
 
 ```toml
@@ -212,12 +212,24 @@ version = "1.4.0"
 reason = "Writes an invalid calibration file; fixed in 1.4.1"
 date = "2026-12-01"
 
-# curated/advisories/ROSSEC-2026-0001.toml
-id = "ROSSEC-2026-0001"
-packages = [{ distro = "humble", name = "foo_bridge", affected = "<2.3.1", fixed = "2.3.1" }]
-summary = "Unauthenticated parameter writes"
-url = "https://github.com/acme/foo_bridge/security/advisories/..."
 ```
+
+```json
+// curated/advisories/ROS-2026-0001.json (OSV schema; ecosystem "ROS")
+{
+  "schema_version": "1.6.0",
+  "id": "ROS-2026-0001",
+  "summary": "Unauthenticated parameter writes",
+  "affected": [{
+    "package": { "ecosystem": "ROS:humble", "name": "foo_bridge" },
+    "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "2.3.1" }] }]
+  }],
+  "references": [{ "type": "ADVISORY", "url": "https://github.com/acme/foo_bridge/security/advisories/..." }]
+}
+```
+
+OSV is the format OSV.dev and the GitHub Advisory Database use, so the
+feed can later be submitted to OSV.dev and read by existing scanners.
 
 Served as plain files (any static host or raw git); rosup fetches only the
 files it needs and caches them like the rosdistro cache (24 h, usable
@@ -230,8 +242,9 @@ offline).
 | Regenerate `derived/`; append new release tags to `recorded/` | daily, scheduled CI (rosdistro changes daily; `git ls-remote` per release repo) | none unless the job fails |
 | Mirror third-party release repos; request Software Heritage archiving of new release tags | daily, same job (minutes; the repository list comes from `distribution.yaml`) | none unless the job fails |
 | Takedown requests for mirrored code | rare | remove the mirror repository; rosup falls back to Software Heritage |
-| Review yank pull requests | on demand | check the author is a maintainer in `package.xml` or has push access to the release repo |
+| Review yank pull requests | on demand | CI checks the author is a maintainer in `package.xml` **and** has push access to the release repo; a person merges |
 | Review advisory pull requests | on demand | as in RustSec: confirm the issue, versions, fix |
+| Import GHSA advisories for release and source repositories | daily, same job | none unless the job fails |
 | Hosting | — | static files and git repositories; no database, no accounts |
 
 If the overlay is abandoned, deleting it loses yanks, advisories, the
@@ -240,8 +253,9 @@ working because `rosup.lock` pins commits.
 
 ## rosup behaviour
 
-- **Config.** `[resolve] overlay = "<url>"` (default: the rosup overlay)
-  or `overlay = false`. An organisation can host its own overlay with the
+- **Config.** `[resolve] overlay = "<url>"` (default: the rosup overlay,
+  on by default) or `overlay = false`. The overlay is static files with no
+  tracking; a fetch reveals only the client's address to the host. An organisation can host its own overlay with the
   same layout for private packages; it replaces the default, it does not
   stack.
 - **Old versions** (`--locked`): packages.ros.org keeps only the current
@@ -251,9 +265,16 @@ working because `rosup.lock` pins commits.
   tag), exactly as the buildfarm would: the release tag holds the
   upstream source plus bloom's patches. The binary stays the default
   whenever its version matches.
+- **Mixed versions:** apt's binaries are built against apt's current
+  versions, so an old version built from source can break their ABI.
+  When rosup builds a package from an old release tag, every locked
+  package that depends on it is built from source as well, never taken
+  from apt. If that cannot reproduce the lock (a dependant's release tag
+  is gone everywhere), rosup fails and lists the packages instead of
+  mixing silently.
 - **Tag check:** when rosup fetches a release tag, it compares the commit
   with `rosup.lock` and with `recorded/tags/`. A different commit is an
-  error naming both (`--allow-moved-tag` to accept); a deleted tag is
+  error by default, naming both (`--allow-moved-tag` to accept); a deleted tag is
   reported with the recorded commit so a mirror can supply it.
 - **Source fetch order:** release repo, then rosup's source store
   (`<cache>/git` keeps every clone it used), then a source the project
@@ -265,8 +286,8 @@ working because `rosup.lock` pins commits.
 - **Yanks:** a new resolution that would pick a yanked version fails with
   the reason (`--allow-yanked` to accept); an existing lock entry for a
   yanked version keeps working with a warning.
-- **Advisories:** `rosup audit` checks `rosup.lock` against the
-  advisories; `rosup build` prints a one-line notice when an advisory
+- **Advisories:** `rosup audit` checks `rosup.lock` against the overlay's
+  OSV records and the imported GHSA ones; `rosup build` prints a one-line notice when an advisory
   matches.
 - **Search:** `rosup search` also matches keywords and prints the
   index.ros.org and docs.ros.org links.
@@ -383,6 +404,24 @@ rosup does not download from them itself: apt does. If rosup ever reads
 their indexes directly, it must verify the signed `InRelease` file
 first. The rosdistro cache (`repo.ros2.org`), GitHub and the overlay are
 fetched over HTTPS.
+
+## Decisions
+
+Decided 2026-12-14:
+
+| Question | Decision |
+|---|---|
+| Old version built from source next to newer apt binaries | Rebuild every locked dependant from source; fail with a list rather than mix |
+| Own advisory database or existing ones | OSV format for our ROS feed (`ROS-YYYY-NNNN`); import GHSA for repository advisories; no own scheme |
+| Keyword tag | `<export><rosup><keyword>` now; propose a neutral tag in a REP if authors adopt it |
+| Who may yank | A `package.xml` maintainer with push access to the release repository, checked by CI |
+| Overlay default | On by default; `overlay = false` turns it off |
+| Moved release tag | Error by default; `--allow-moved-tag` accepts |
+| Mirror scope | Third-party release repositories only; `ros2-gbp` relies on Software Heritage as its second copy |
+
+Open: which GitHub owner hosts `rosup-index` and `rosup-mirror`, who
+administers them and the takedown contact. Until decided: the rosup
+project's own GitHub owner, its maintainers, its security contact.
 
 ## Path to direction C
 

@@ -18,14 +18,17 @@ orders the open items across phases.
 
 Open items in suggested order. Items on the same line are independent.
 
-Open work: **6.7** metadata overlay (registry direction B,
+Open work: **3.8** native engine as the default, `cache gc --sources`;
+**6.7** metadata overlay (registry direction B,
 `docs/design/registry-overlay.md`).
 
-Open decisions for the user:
+Decided 2026-12-14:
 
-1. Making `--native` the default: needs a colcon fallback for plugin
-   build types, or the `pyo3` feature on by default (7.4).
-2. Support beyond Ubuntu.
+1. `--native` becomes the default once a package whose build type has no
+   native task falls back to colcon (3.8).
+2. Support beyond Ubuntu stays future work.
+
+Open: who owns the overlay and mirror organisations (6.6).
 
 ## Former phase numbers
 

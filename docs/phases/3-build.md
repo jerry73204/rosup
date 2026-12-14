@@ -186,6 +186,21 @@ Design: `docs/design/native-builder.md` (engine architecture),
   (override) is built once and shared by two projects; `rosup run` of the
   dependent executable works.
 
+### 3.8 Native engine as the default; source checkout gc
+
+Decided 2026-12-14 (7.4 results).
+
+- [ ] Per-package colcon fallback: a package whose build type has no
+  native task (no `pyo3` plugin, no `rosup-task-<type>`) is built by
+  `colcon build --packages-select` inside the native run, with the same
+  environment and install layout.
+- [ ] Switch the default engine to native; `[build] engine = "colcon"` /
+  `--colcon` keep the old behaviour. Re-run the 7.4 workspace comparison
+  first.
+- [ ] `rosup cache gc --sources` also removes `src/` checkouts and bare
+  clones that no project's `.rosup/refs` links to (re-fetchable from the
+  release repo, the mirror or Software Heritage).
+
 ---
 
 Run `just ci` before marking any item complete.

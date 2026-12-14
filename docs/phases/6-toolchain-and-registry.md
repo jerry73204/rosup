@@ -83,12 +83,19 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
   `docs/design/registry-overlay.md`). Self-service publishing (direction C)
   is not planned.
 - **pip deps:** decided in Phase 2.10 (`--user` install, PEP 668 hint).
-- **`rosup cache gc` and source checkouts:** gc removes cached builds only;
-  whether it should also prune `src/` checkouts no project links to is
-  undecided.
-- **Packaging members that depend on each other:** today each needs the
-  other's `.deb` installed first. Building them in one pass (installing
-  each deb into a scratch prefix) would need root or a chroot.
+- **`rosup cache gc` and source checkouts:** decided 2026-12-14 —
+  `--sources` also prunes unreferenced checkouts (3.8).
+- **Packaging members that depend on each other:** decided 2026-12-14 —
+  kept as is (each needs the other's `.deb` installed first); one-pass
+  packaging would need root or a chroot and waits for a user asking.
+- **Overlay design questions:** decided 2026-12-14; see "Decisions" in
+  `docs/design/registry-overlay.md` (mixed versions, OSV advisories,
+  keyword tag, yank authority, overlay on by default, moved tags,
+  mirror scope).
+- **Ownership:** open — which GitHub owner hosts `rosup-index` and
+  `rosup-mirror`, who administers them, and the takedown contact.
+  Default until decided: the rosup project's own GitHub owner, its
+  maintainers as admins, its security contact for takedowns.
 
 ## 6.7 Metadata overlay
 
@@ -104,10 +111,18 @@ Design: `docs/design/registry-overlay.md` (redirect vs provide, SSOT).
 - [ ] Old versions: a locked binary dep whose version apt no longer
   offers is built from its release tag into the artifact cache
   (snapshots.ros.org is not used; see the design doc).
+- [ ] Mixed versions: when a package is built from an old release tag,
+  every locked dependant is built from source too, not taken from apt;
+  if that cannot reproduce the lock, fail with the list instead of
+  mixing.
 - [ ] Tag check against `rosup.lock` and `recorded/tags/`
   (`--allow-moved-tag`); report deleted tags with the recorded commit.
 - [ ] Yanks in resolution (`--allow-yanked`), warning for locked entries.
-- [ ] `rosup audit` and the build-time advisory notice.
+- [ ] Advisories in OSV format (`curated/advisories/*.json`), plus GHSA
+  entries for release or source repositories imported by the job;
+  `rosup audit` and the build-time advisory notice.
+- [ ] Yank pull request check in CI: author is a `package.xml` maintainer
+  and has push access to the release repository.
 - [ ] `rosup search` matches keywords and prints index.ros.org /
   docs.ros.org links.
 - [ ] Source mirror job: git-mirror every release repository outside

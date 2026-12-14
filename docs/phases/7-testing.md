@@ -156,7 +156,8 @@ colcon on these workspaces, but build types other than `ament_cmake`,
 `rosup-task-<type>` executable), which a default `cargo install` does not
 build; with colcon as the default those workspaces keep working. Switching
 the default is reasonable once plugin build types fall back to colcon when
-no task is found, or the `pyo3` feature is on by default.
+no task is found, or the `pyo3` feature is on by default. Decided 2026-12-14:
+the colcon fallback comes first, then the switch (3.8).
 
 ---
 

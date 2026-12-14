@@ -379,8 +379,9 @@ already fetched, as today.
   `brew list --versions` (Homebrew). Other installers count as missing and
   are delegated to `rosdep install` (now with the correct `--rosdistro`).
 
-## Open questions
+## Shared cache on CI
 
-- **Shared cache on CI.** The cache root is position-independent except for
-  absolute paths baked into install prefixes by CMake. Moving the cache
-  invalidates it; `ROSUP_CACHE_DIR` must be stable across CI jobs.
+Decided 2026-12-14: documented, not changed. The cache root is
+position-independent except for absolute paths baked into install
+prefixes by CMake, so moving the cache invalidates it. CI jobs that share
+a cache must set `ROSUP_CACHE_DIR` to the same path in every job.
