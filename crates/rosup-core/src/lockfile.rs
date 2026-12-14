@@ -6,9 +6,10 @@
 //! - every workspace package (name, version);
 //! - every source dependency with the URL, the ref as resolved (release tag
 //!   or branch), and the exact commit that was checked out;
-//! - system dependencies (ament-installed or rosdep binary) by name only —
-//!   which of the two they are, and their installed version, legitimately
-//!   differ between machines.
+//! - system dependencies (ament-installed or rosdep binary) by name, plus
+//!   the rosdistro release version of ROS binary packages (the version
+//!   packages.ros.org shipped at resolve time). Whether a dep comes from
+//!   ament or apt legitimately differs between machines.
 //!
 //! Because each source dep carries its own URL, ref, and commit, later
 //! rosdistro updates (a new release, a moved branch) do not change a locked
@@ -226,7 +227,16 @@ impl Lockfile {
                     url,
                     git_ref,
                     commit: if pinned { commit(dep) } else { None },
-                    version: if pinned { version(dep) } else { None },
+                    // ROS binary packages record the rosdistro release
+                    // version apt ships, so `--locked` can rebuild it from
+                    // its release tag once apt has moved on (Phase 6.7.7).
+                    version: if pinned {
+                        version(dep)
+                    } else if matches!(dep.method, ResolutionMethod::Binary { .. }) {
+                        dep.version.clone()
+                    } else {
+                        None
+                    },
                 }
             })
             .collect();

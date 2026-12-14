@@ -72,10 +72,16 @@ impl ReleaseSource {
     /// The release tag for `package`, or `None` when the template has
     /// placeholders other than `{package}` and `{version}`.
     pub fn tag_for(&self, package: &str) -> Option<String> {
+        self.tag_for_version(package, &self.version)
+    }
+
+    /// The release tag for `package` at `version` (with its Debian
+    /// increment, e.g. `16.0.18-1`).
+    pub fn tag_for_version(&self, package: &str, version: &str) -> Option<String> {
         let tag = self
             .tag_template
             .replace("{package}", package)
-            .replace("{version}", &self.version);
+            .replace("{version}", version);
         (!tag.contains('{')).then_some(tag)
     }
 }
@@ -98,12 +104,39 @@ pub fn configured_index(config_index: Option<&str>) -> Option<String> {
 pub struct DistroCache {
     /// package_name → PackageSource
     index: HashMap<String, PackageSource>,
+    /// package_name → released `package.xml` (`release_package_xmls`).
+    package_xmls: HashMap<String, String>,
 }
 
 impl DistroCache {
     /// Load from a pre-parsed index (used in tests).
     pub fn from_index(index: HashMap<String, PackageSource>) -> Self {
-        Self { index }
+        Self {
+            index,
+            package_xmls: HashMap::new(),
+        }
+    }
+
+    /// Build, run and export dependencies of the released version of `pkg`
+    /// (its `package.xml` in the cache; test and doc dependencies left
+    /// out), or `None` when the cache has no `package.xml` for it.
+    pub fn release_deps(&self, pkg: &str) -> Option<Vec<String>> {
+        let xml = self.package_xmls.get(pkg)?;
+        let m = crate::package_xml::parse_str(xml, Path::new("package.xml")).ok()?;
+        let d = &m.deps;
+        let mut out: Vec<String> = d
+            .depend
+            .iter()
+            .chain(&d.build_depend)
+            .chain(&d.build_export_depend)
+            .chain(&d.buildtool_depend)
+            .chain(&d.buildtool_export_depend)
+            .chain(&d.exec_depend)
+            .map(|x| x.name.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        Some(out)
     }
 
     /// Load the cache from disk (or download it if missing/stale), using the
@@ -155,9 +188,11 @@ impl DistroCache {
         }
 
         let content = std::fs::read_to_string(&cache_path)?;
-        let raw: RawDistroCache = serde_yaml::from_str(&content)?;
+        let mut raw: RawDistroCache = serde_yaml::from_str(&content)?;
+        let package_xmls = std::mem::take(&mut raw.release_package_xmls);
         Ok(Self {
             index: build_index(raw),
+            package_xmls,
         })
     }
 
@@ -350,6 +385,8 @@ struct RawIndexDistribution {
 #[derive(Debug, Deserialize)]
 struct RawDistroCache {
     distribution_file: Vec<RawDistroFile>,
+    #[serde(default)]
+    release_package_xmls: HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -438,9 +475,11 @@ mod tests {
     fn load_fixture() -> DistroCache {
         let content =
             std::fs::read_to_string(fixture_path("rosdistro/humble-cache-sample.yaml")).unwrap();
-        let raw: RawDistroCache = serde_yaml::from_str(&content).unwrap();
+        let mut raw: RawDistroCache = serde_yaml::from_str(&content).unwrap();
+        let package_xmls = std::mem::take(&mut raw.release_package_xmls);
         DistroCache {
             index: build_index(raw),
+            package_xmls,
         }
     }
 
@@ -458,6 +497,19 @@ mod tests {
         assert_eq!(
             rel.tag_for("rclcpp_action").as_deref(),
             Some("release/humble/rclcpp_action/16.0.18-1")
+        );
+    }
+
+    #[test]
+    fn release_deps_from_package_xmls() {
+        let cache = load_fixture();
+        assert_eq!(cache.release_deps("rclcpp_action").unwrap(), vec!["rclcpp"]);
+        assert!(cache.release_deps("std_msgs").unwrap().is_empty());
+        assert!(cache.release_deps("solo_pkg").is_none());
+        let rel = cache.lookup("std_msgs").unwrap().release.as_ref().unwrap();
+        assert_eq!(
+            rel.tag_for_version("std_msgs", "4.2.3-1").unwrap(),
+            "release/humble/std_msgs/4.2.3-1"
         );
     }
 

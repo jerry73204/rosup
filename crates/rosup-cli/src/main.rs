@@ -2745,9 +2745,20 @@ fn resolve_deps(
         ));
     }
 
+    let mut plan = plan;
     if install.locked() {
         let expected = expected_lock(project, Some((&resolver, &plan)))?;
         verify_lock(project, expected.as_ref())?;
+        if let Some(lock) =
+            Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?
+        {
+            let switched = resolver
+                .pin_locked_binaries(&mut plan, &lock)
+                .map_err(|e| resolver_error(e, install))?;
+            for (name, version, reason) in switched {
+                eprintln!("building {name} {version} from its release tag: {reason}");
+            }
+        }
     }
     execute_plan(project, resolver, plan, install, opts)
 }

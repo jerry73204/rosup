@@ -10,6 +10,7 @@ predicates.workspace = true
 tempfile.workspace = true
 once_cell.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

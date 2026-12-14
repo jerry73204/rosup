@@ -65,3 +65,7 @@ distribution_file:
       status: maintained
   type: distribution
   version: 2
+release_package_xmls:
+  rclcpp: '<?xml version="1.0"?><package format="3"><name>rclcpp</name><version>16.0.18</version><description>d</description><maintainer email="m@example.com">m</maintainer><license>Apache-2.0</license><depend>std_msgs</depend></package>'
+  rclcpp_action: '<?xml version="1.0"?><package format="3"><name>rclcpp_action</name><version>16.0.18</version><description>d</description><maintainer email="m@example.com">m</maintainer><license>Apache-2.0</license><depend>rclcpp</depend></package>'
+  std_msgs: '<?xml version="1.0"?><package format="3"><name>std_msgs</name><version>4.2.4</version><description>d</description><maintainer email="m@example.com">m</maintainer><license>Apache-2.0</license></package>'

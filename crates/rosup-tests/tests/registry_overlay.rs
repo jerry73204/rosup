@@ -245,3 +245,84 @@ fn unreachable_release_repo_falls_back_to_the_mirror() {
         .assert()
         .failure();
 }
+
+// ── old binary versions (6.7.7) ─────────────────────────────────────────────
+
+fn set_locked_version(proj: &TempDir, dep: &str, version: &str) {
+    let path = proj.path().join("rosup.lock");
+    let mut lock: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for d in lock["dependency"].as_array_mut().unwrap() {
+        if d["name"].as_str() == Some(dep) {
+            d["version"] = toml::Value::String(version.to_owned());
+        }
+    }
+    std::fs::write(&path, toml::to_string(&lock).unwrap()).unwrap();
+}
+
+fn locked_version(proj: &TempDir, dep: &str) -> Option<String> {
+    let lock: toml::Table =
+        toml::from_str(&std::fs::read_to_string(proj.path().join("rosup.lock")).unwrap()).unwrap();
+    lock["dependency"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"].as_str() == Some(dep))
+        .and_then(|d| d.get("version")?.as_str().map(str::to_owned))
+}
+
+#[test]
+fn locked_old_binary_is_built_from_its_release_tag_with_its_dependants() {
+    let te = TestEnv::new().with_cache();
+    let proj = project(&["std_msgs", "rclcpp_action"]);
+    te.cmd(proj.path())
+        .args(["resolve", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(
+        locked_version(&proj, "std_msgs").as_deref(),
+        Some("4.2.4-1")
+    );
+    assert_eq!(
+        locked_version(&proj, "rclcpp_action").as_deref(),
+        Some("16.0.18-1")
+    );
+
+    // The lock pins an older std_msgs than rosdistro now ships.
+    set_locked_version(&proj, "std_msgs", "4.2.3-1");
+    te.cmd(proj.path())
+        .args(["resolve", "--locked", "--yes"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "building std_msgs 4.2.3-1 from its release tag: rosup.lock pins 4.2.3-1, rosdistro ships 4.2.4-1",
+        ))
+        // rclcpp_action's apt build links against the newer std_msgs, via
+        // rclcpp: both are built from source too.
+        .stderr(predicate::str::contains("building rclcpp 16.0.18-1 from its release tag"))
+        .stderr(predicate::str::contains(
+            "building rclcpp_action 16.0.18-1 from its release tag",
+        ));
+    let tags: Vec<String> = te
+        .git_calls()
+        .iter()
+        .filter(|c| c.args.iter().any(|a| a == "rev-parse"))
+        .filter_map(|c| c.args.last().cloned())
+        .collect();
+    assert!(
+        tags.iter()
+            .any(|t| t == "release/humble/std_msgs/4.2.3-1^{commit}"),
+        "{tags:?}"
+    );
+    assert!(proj.path().join(".rosup/src/rclcpp").exists());
+
+    // Without --locked the lock follows rosdistro instead.
+    te.cmd(proj.path())
+        .args(["resolve", "--yes"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("from its release tag").not());
+    assert_eq!(
+        locked_version(&proj, "std_msgs").as_deref(),
+        Some("4.2.4-1")
+    );
+}

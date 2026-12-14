@@ -188,6 +188,12 @@ pub enum ResolverError {
     #[error("--offline: source dependencies are not fetched yet: {}", .0.join(", "))]
     OfflineFetchRequired(Vec<String>),
     #[error(
+        "cannot reproduce rosup.lock: {} must be built from source (they depend on a package \
+         rosup.lock pins to an older version) but have no release in rosdistro",
+        .0.join(", ")
+    )]
+    MixedVersions(Vec<String>),
+    #[error(
         "release tag {tag} of {url} now points to {fetched}, but {source_name} records {expected}\n\
          hint: a moved tag can mean changed code; pass --allow-moved-tag to accept it"
     )]
@@ -297,6 +303,129 @@ impl Resolver {
             });
         }
         Ok(())
+    }
+
+    /// `--locked`: ROS binary deps whose locked version is no longer the one
+    /// rosdistro (and so packages.ros.org) ships are built from their
+    /// release tag instead, and so is every ROS package between a planned
+    /// binary dep and such a package, since apt's builds of those were
+    /// compiled against the newer version (`registry-overlay.md`, "Mixed
+    /// versions"). Returns `(package, version, reason)` per switched
+    /// package.
+    pub fn pin_locked_binaries(
+        &self,
+        plan: &mut ResolutionPlan,
+        lock: &crate::lockfile::Lockfile,
+    ) -> Result<Vec<(String, String, String)>, ResolverError> {
+        let locked_version = |name: &str| {
+            lock.dependencies
+                .iter()
+                .find(|d| d.name == name && d.source == crate::lockfile::LockedSource::System)
+                .and_then(|d| d.version.clone())
+        };
+        let is_binary = |d: &ResolvedDep| matches!(d.method, ResolutionMethod::Binary { .. });
+        // Direct drift.
+        let mut old: HashMap<String, String> = HashMap::new();
+        for dep in plan.resolved.iter().filter(|d| is_binary(d)) {
+            if let (Some(locked), Some(current)) = (locked_version(&dep.name), &dep.version)
+                && crate::version::Version::parse(&locked)
+                    != crate::version::Version::parse(current)
+            {
+                old.insert(dep.name.clone(), locked);
+            }
+        }
+        if old.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cache = self.load_cache(false)?;
+
+        // Every ROS package reachable from a planned binary dep that depends
+        // (transitively) on an old one needs a source build.
+        fn needs_source(
+            pkg: &str,
+            cache: &DistroCache,
+            old: &HashMap<String, String>,
+            memo: &mut HashMap<String, bool>,
+        ) -> bool {
+            if let Some(v) = memo.get(pkg) {
+                return *v;
+            }
+            memo.insert(pkg.to_owned(), false); // cycle guard
+            let result = old.contains_key(pkg)
+                || cache
+                    .release_deps(pkg)
+                    .is_some_and(|deps| deps.iter().any(|d| needs_source(d, cache, old, memo)));
+            memo.insert(pkg.to_owned(), result);
+            result
+        }
+        let mut memo = HashMap::new();
+        let roots: Vec<String> = plan
+            .resolved
+            .iter()
+            .filter(|d| is_binary(d))
+            .map(|d| d.name.clone())
+            .collect();
+        for root in &roots {
+            needs_source(root, &cache, &old, &mut memo);
+        }
+        let mut rebuild: Vec<String> = memo
+            .into_iter()
+            .filter_map(|(p, v)| v.then_some(p))
+            .collect();
+        rebuild.sort();
+
+        let mut switched = Vec::new();
+        let mut missing = Vec::new();
+        for name in rebuild {
+            let Some(src) = cache.lookup(&name) else {
+                missing.push(name);
+                continue;
+            };
+            let Some(release) = &src.release else {
+                missing.push(name);
+                continue;
+            };
+            let version = old
+                .get(&name)
+                .cloned()
+                .or_else(|| locked_version(&name))
+                .unwrap_or_else(|| release.version.clone());
+            let Some(tag) = release.tag_for_version(&name, &version) else {
+                missing.push(name);
+                continue;
+            };
+            let reason = if old.contains_key(&name) {
+                format!(
+                    "rosup.lock pins {version}, rosdistro ships {}",
+                    release.version
+                )
+            } else {
+                "it depends on a package built from an older release".to_owned()
+            };
+            let method = ResolutionMethod::Release {
+                repo: src.repo.clone(),
+                url: release.url.clone(),
+                tag,
+                version: version.clone(),
+            };
+            match plan.resolved.iter_mut().find(|d| d.name == name) {
+                Some(dep) => {
+                    dep.method = method;
+                    dep.version = Some(version.clone());
+                }
+                None => plan.resolved.push(ResolvedDep {
+                    name: name.clone(),
+                    method,
+                    version: Some(version.clone()),
+                    locked_commit: None,
+                }),
+            }
+            switched.push((name, version, reason));
+        }
+        if !missing.is_empty() {
+            return Err(ResolverError::MixedVersions(missing));
+        }
+        Ok(switched)
     }
 
     /// Accept moved release tags (`--allow-moved-tag`).
