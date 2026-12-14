@@ -12,6 +12,8 @@
 //!   - `fetch`, `reset`, `config`, `read-tree` → no-op or stub
 //!   - `sparse-checkout` → no-op (sparse config managed via files in real code)
 //!
+//! `FAKE_GIT_FAIL_URLS=<url>,...` makes any call naming one of the URLs fail.
+//!
 //! For regular clones, sets `FAKE_GIT_PKG_XMLS=pkg_a,pkg_b` to create
 //! subdirectory package.xml files (workspace layout).  Without that env var a
 //! single `package.xml` is written at the repo root (package layout).
@@ -35,6 +37,17 @@ fn main() {
         let record = serde_json::json!({ "tool": "git", "args": &args });
         let path = PathBuf::from(&log_dir).join(format!("git-{pid}-{nanos}.json"));
         let _ = fs::write(&path, record.to_string());
+    }
+
+    // FAKE_GIT_FAIL_URLS=<a>,<b>: any network call naming one of these URLs
+    // fails like an unreachable remote (`remote set-url` is local).
+    if let Ok(fail) = env::var("FAKE_GIT_FAIL_URLS") {
+        let fail: Vec<&str> = fail.split(',').filter(|s| !s.is_empty()).collect();
+        let local = args.iter().any(|a| a == "set-url");
+        if !local && args.iter().any(|a| fail.iter().any(|f| a == f)) {
+            eprintln!("fatal: could not read from remote repository");
+            std::process::exit(128);
+        }
     }
 
     // Determine subcommand (skip leading -C <dir> pairs).

@@ -382,6 +382,32 @@ fn publish_runs_bloom_release_for_the_released_repo() {
 }
 
 #[test]
+fn publish_suggests_ros2_gbp_for_third_party_release_repos() {
+    let env = TestEnv::new().with_cache();
+    let proj = release_project("1.1.0", true);
+    env.cmd(proj.root())
+        .args(["publish", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("outside ros2-gbp").not());
+
+    // The released repository moves to a third-party organisation.
+    let cache = env.cache_dir().join("index/humble-cache.yaml");
+    let text = fs::read_to_string(&cache).unwrap().replace(
+        "https://github.com/ros2-gbp/solo_pkg-release.git",
+        "https://github.com/acme/solo_pkg-release.git",
+    );
+    fs::write(&cache, text).unwrap();
+    env.cmd(proj.root())
+        .args(["publish", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "https://github.com/acme/solo_pkg-release.git is outside ros2-gbp",
+        ));
+}
+
+#[test]
 fn publish_of_unreleased_package_needs_repo() {
     let env = TestEnv::new().with_cache();
     let proj = PackageProject::with_toml(

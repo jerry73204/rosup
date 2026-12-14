@@ -274,6 +274,24 @@ pub fn cmd_publish(args: PublishArgs) -> Result<()> {
     let released_repo = packages
         .iter()
         .find_map(|(_, m)| cache.lookup(&m.name).map(|s| s.repo.clone()));
+    // Release repositories outside ros2-gbp can vanish with their owner
+    // (registry-overlay.md, "Source availability"); only for the public
+    // index, where ros2-gbp is the norm.
+    if index.is_none()
+        && let Some(url) = packages.iter().find_map(|(_, m)| {
+            cache
+                .lookup(&m.name)?
+                .release
+                .as_ref()
+                .map(|r| r.url.clone())
+        })
+        && !rosup_core::registry::is_ros2_gbp(&url)
+    {
+        println!(
+            "note: the release repository {url} is outside ros2-gbp; consider moving it \
+             there (https://github.com/ros2-gbp) so the source stays available"
+        );
+    }
     let repo = match (args.repo, released_repo) {
         (Some(r), _) | (None, Some(r)) => r,
         (None, None) => bail!(

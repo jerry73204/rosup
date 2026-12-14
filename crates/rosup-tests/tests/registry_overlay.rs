@@ -137,3 +137,111 @@ fn audit_needs_a_lock_and_an_overlay() {
         .failure()
         .stderr(predicate::str::contains("no registry overlay configured"));
 }
+
+fn tag_record(commit: &str) -> String {
+    format!(
+        "url = \"https://github.com/ros2-gbp/solo_pkg-release.git\"\n\n[tags]\n\
+         \"release/humble/1.0.0-1\" = {{ commit = \"{commit}\", seen = \"2026-12-01\" }}\n"
+    )
+}
+
+#[test]
+fn moved_release_tag_is_an_error_unless_allowed() {
+    let te = TestEnv::new().with_cache();
+    let proj = project(&["solo_pkg"]);
+    let ov = overlay();
+    let wrong = "2222222222222222222222222222222222222222";
+    write(
+        &ov,
+        "recorded/tags/humble/solo_pkg.toml",
+        &tag_record(wrong),
+    );
+
+    cmd(&te, &proj, &ov)
+        .args(["resolve"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "release tag release/humble/1.0.0-1",
+        ))
+        .stderr(predicate::str::contains(wrong))
+        .stderr(predicate::str::contains("--allow-moved-tag"));
+
+    cmd(&te, &proj, &ov)
+        .args(["resolve", "--allow-moved-tag"])
+        .assert()
+        .success();
+
+    // A record that matches the fetched commit passes silently.
+    let refs = std::fs::read_to_string(proj.path().join(".rosup/refs/solo_pkg")).unwrap();
+    let fetched = refs.lines().nth(2).unwrap().to_owned();
+    write(
+        &ov,
+        "recorded/tags/humble/solo_pkg.toml",
+        &tag_record(&fetched),
+    );
+    std::fs::remove_dir_all(proj.path().join(".rosup")).unwrap();
+    cmd(&te, &proj, &ov)
+        .args(["resolve"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("moved").not());
+}
+
+/// A private index whose `private_pkg` release repository is third party
+/// (`https://github.com/acme/private_pkg-release.git`).
+fn third_party_index() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    copy_dir(&core_fixture("rosdistro/private-index"), dir.path());
+    let cache = dir.path().join("humble-cache.yaml");
+    let text = std::fs::read_to_string(&cache).unwrap().replace(
+        "https://git.example.com/private_pkg-release.git",
+        "https://github.com/acme/private_pkg-release.git",
+    );
+    std::fs::write(cache, text).unwrap();
+    dir
+}
+
+#[test]
+fn unreachable_release_repo_falls_back_to_the_mirror() {
+    let te = TestEnv::new().with_cache();
+    let proj = project(&["private_pkg"]);
+    let ov = overlay();
+    let index = third_party_index();
+    let upstream = "https://github.com/acme/private_pkg-release.git";
+    let mirror = "https://github.com/rosup-mirror/github.com--acme--private_pkg-release.git";
+
+    cmd(&te, &proj, &ov)
+        .env("ROSDISTRO_INDEX_URL", index.path().join("index.yaml"))
+        .env("FAKE_GIT_FAIL_URLS", upstream)
+        .args(["build"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(format!(
+            "trying the mirror {mirror}"
+        )));
+
+    let calls = te.git_calls();
+    let cloned_from_mirror = calls
+        .iter()
+        .any(|c| c.args.iter().any(|a| a == "clone") && c.args.iter().any(|a| a == mirror));
+    assert!(cloned_from_mirror, "mirror cloned");
+    let reset_origin = calls.iter().any(|c| {
+        c.args
+            .windows(3)
+            .any(|w| w == ["set-url", "origin", upstream])
+    });
+    assert!(reset_origin, "origin points at the upstream again");
+    assert!(proj.path().join(".rosup/src/private_pkg").exists());
+
+    // Without an overlay there is no mirror: the clone error stands.
+    let other = project(&["private_pkg"]);
+    let te2 = TestEnv::new().with_cache();
+    te2.cmd(other.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .env("ROSDISTRO_INDEX_URL", index.path().join("index.yaml"))
+        .env("FAKE_GIT_FAIL_URLS", upstream)
+        .args(["build"])
+        .assert()
+        .failure();
+}

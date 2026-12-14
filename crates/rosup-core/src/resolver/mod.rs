@@ -1,4 +1,5 @@
 pub mod ament;
+pub mod fallback;
 pub mod repos_file;
 pub mod rosdep;
 pub mod rosdep_sources;
@@ -186,6 +187,17 @@ pub enum ResolverError {
     InstallRequired { count: usize, commands: Vec<String> },
     #[error("--offline: source dependencies are not fetched yet: {}", .0.join(", "))]
     OfflineFetchRequired(Vec<String>),
+    #[error(
+        "release tag {tag} of {url} now points to {fetched}, but {source_name} records {expected}\n\
+         hint: a moved tag can mean changed code; pass --allow-moved-tag to accept it"
+    )]
+    MovedTag {
+        tag: String,
+        url: String,
+        fetched: String,
+        expected: String,
+        source_name: String,
+    },
 }
 
 // ── Resolver ──────────────────────────────────────────────────────────────────
@@ -243,6 +255,48 @@ impl Resolver {
     /// The registry metadata overlay, if any.
     pub fn registry(&self) -> Option<&crate::registry::Registry> {
         self.registry.as_ref()
+    }
+
+    /// Compare the commit a fetched release tag points to with the commit
+    /// `rosup.lock` pins and the one the registry overlay recorded when the
+    /// tag first appeared (`registry-overlay.md`, "Tag check").
+    fn check_release_tag(&self, repo: &SourceRepo, bare_name: &str) -> Result<(), ResolverError> {
+        let bare = self.global.bare_clone(&repo.url, bare_name);
+        let Some(fetched) = git_commit(&bare, &repo.branch) else {
+            return Ok(());
+        };
+        let rosdistro_repo = bare_name.strip_suffix("-release").unwrap_or(bare_name);
+        let recorded = self
+            .registry
+            .as_ref()
+            .and_then(|r| r.tag_record(&self.distro, rosdistro_repo))
+            .and_then(|rec| rec.tags.get(&repo.branch).map(|t| t.commit.clone()));
+        let expected = [
+            (repo.commit.clone(), "rosup.lock"),
+            (recorded, "the registry overlay"),
+        ];
+        for (commit, source_name) in expected {
+            let Some(commit) = commit else { continue };
+            if commit == fetched {
+                continue;
+            }
+            if self.allow_moved_tag {
+                tracing::warn!(
+                    "release tag {} of {} moved from {commit} ({source_name}) to {fetched}",
+                    repo.branch,
+                    repo.url
+                );
+                continue;
+            }
+            return Err(ResolverError::MovedTag {
+                tag: repo.branch.clone(),
+                url: repo.url.clone(),
+                fetched,
+                expected: commit,
+                source_name: source_name.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Accept moved release tags (`--allow-moved-tag`).
@@ -827,7 +881,19 @@ impl Resolver {
                     repo.bare_name.is_some() || repo.rev.is_some() || repo.commit.is_some(),
                     &repo.sparse_paths,
                     opts.shallow,
+                    &fallback::Fallback {
+                        mirrors: self
+                            .registry
+                            .as_ref()
+                            .and_then(|r| r.mirror_url(&repo.url))
+                            .into_iter()
+                            .collect(),
+                        commit: repo.commit.clone(),
+                    },
                 )?;
+                if let Some(bare_name) = &repo.bare_name {
+                    self.check_release_tag(repo, bare_name)?;
+                }
             }
         }
 
@@ -971,6 +1037,7 @@ pub fn source_pull(
     immutable: bool,
     sparse_paths: &[String],
     shallow: bool,
+    fallback: &fallback::Fallback,
 ) -> Result<std::path::PathBuf, ResolverError> {
     global.ensure()?;
     let _lock = global.lock(url)?;
@@ -979,25 +1046,87 @@ pub fn source_pull(
     // ── Step 1: object store has the target ─────────────────────────────────
     if !bare.exists() {
         info!("cloning {label} from {url}");
-        if shallow {
-            sparse::shallow_bare_clone(url, &bare)?;
-        } else {
-            sparse::partial_bare_clone(url, &bare)?;
+        let clone = |from: &str| {
+            if shallow {
+                sparse::shallow_bare_clone(from, &bare)
+            } else {
+                sparse::partial_bare_clone(from, &bare)
+            }
+        };
+        if let Err(first) = clone(url) {
+            let _ = std::fs::remove_dir_all(&bare);
+            let mut cloned = false;
+            for mirror in &fallback.mirrors {
+                tracing::warn!("cannot clone {url}; trying the mirror {mirror}");
+                if clone(mirror).is_ok() {
+                    cloned = true;
+                    break;
+                }
+                let _ = std::fs::remove_dir_all(&bare);
+            }
+            if !cloned {
+                let Some(commit) = &fallback.commit else {
+                    return Err(first.into());
+                };
+                tracing::warn!("cannot clone {url}; restoring {commit} from Software Heritage");
+                let work = global.root.join("tmp").join(format!("swh-{commit}"));
+                let swh = fallback::swh_bare_repo(commit, &work).map_err(|detail| {
+                    ResolverError::Git {
+                        cmd: format!("git clone {url}"),
+                        detail,
+                    }
+                })?;
+                let (from, to) = (swh.display().to_string(), bare.display().to_string());
+                git(&global.root, &["clone", "--bare", "--quiet", &from, &to])?;
+                let _ = std::fs::remove_dir_all(&work);
+            }
+            // Later fetches try the real upstream first again.
+            git(&bare, &["remote", "set-url", "origin", url])?;
         }
     } else if !(immutable && git_has_commit(&bare, target)) {
         info!("fetching {label}");
         // A bare clone has no fetch refspec: name it so branches and tags
         // are actually updated.
-        git(
-            &bare,
-            &[
-                "fetch",
-                "--quiet",
-                "--tags",
-                "origin",
-                "+refs/heads/*:refs/heads/*",
-            ],
-        )?;
+        let fetch = |from: &str| {
+            git(
+                &bare,
+                &[
+                    "fetch",
+                    "--quiet",
+                    "--tags",
+                    from,
+                    "+refs/heads/*:refs/heads/*",
+                ],
+            )
+        };
+        if let Err(first) = fetch("origin") {
+            let mut fetched = false;
+            for mirror in &fallback.mirrors {
+                tracing::warn!("cannot fetch {url}; trying the mirror {mirror}");
+                if fetch(mirror).is_ok() {
+                    fetched = true;
+                    break;
+                }
+            }
+            if !fetched {
+                let Some(commit) = &fallback.commit else {
+                    return Err(first);
+                };
+                tracing::warn!("cannot fetch {url}; restoring {commit} from Software Heritage");
+                let work = global.root.join("tmp").join(format!("swh-{commit}"));
+                let swh = fallback::swh_bare_repo(commit, &work).map_err(|detail| {
+                    ResolverError::Git {
+                        cmd: format!("git fetch {url}"),
+                        detail,
+                    }
+                })?;
+                git(
+                    &bare,
+                    &["fetch", "--quiet", &swh.display().to_string(), commit],
+                )?;
+                let _ = std::fs::remove_dir_all(&work);
+            }
+        }
     }
     let sha = git_commit(&bare, target).ok_or_else(|| ResolverError::Git {
         cmd: format!("git rev-parse {target}"),
