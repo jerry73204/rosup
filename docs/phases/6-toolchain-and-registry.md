@@ -110,7 +110,17 @@ Design: `docs/design/registry-overlay.md` (redirect vs provide, SSOT).
 - [ ] `rosup audit` and the build-time advisory notice.
 - [ ] `rosup search` matches keywords and prints index.ros.org /
   docs.ros.org links.
-- [ ] Contribution guide for yank and advisory pull requests.
+- [ ] Source mirror job: git-mirror every release repository outside
+  `ros2-gbp` into `rosup-mirror` (never prune; moved tags kept under
+  `refs/rosup/moved/`), request Software Heritage archiving of new
+  release tags.
+- [ ] Source fetch fallback: release repo → source store →
+  `[[resolve.sources]]` → `rosup-mirror` → Software Heritage, verified by
+  commit.
+- [ ] `rosup publish` suggests moving a third-party release repository
+  into `ros2-gbp`.
+- [ ] Contribution guide for yank and advisory pull requests; takedown
+  contact for the mirror.
 
 ---
 

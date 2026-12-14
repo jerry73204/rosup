@@ -16,7 +16,9 @@ the ranking in `registry-server-study.md`.
    job, rosup reads it or links to it. rosup never copies authoritative
    data into the overlay.
 2. **Provide only metadata.** The overlay holds no artifacts (no source
-   archives, no debs) and no accounts.
+   archives, no debs) and no accounts. One narrow exception, kept in a
+   separate place: git mirrors of the release repositories hosted outside
+   `ros2-gbp` (see "Source availability"). No tarballs, no binaries.
 3. **No server to run.** The overlay is a git repository served as static
    files (like crates.io's index and RustSec's advisory-db). Maintenance is
    one scheduled job and pull-request review.
@@ -45,7 +47,8 @@ Three parties, no server of ours:
    release/... and debian/... tags              curated/advisories/
  packages.ros.org  (main; testing opt-in)     overlay CI (scheduled, daily)
  index.ros.org, docs.ros.org (links only)     maintainer pull requests
- bloom ─► rosdistro PR ─► ros_buildfarm
+ bloom ─► rosdistro PR ─► ros_buildfarm       rosup-mirror (git organisation)
+ Software Heritage (archive of git repos)       third-party release repos
           │                       ▲
           │  read only            │ read only (HTTPS, cached 24 h)
           ▼                       │
@@ -56,15 +59,15 @@ Three parties, no server of ours:
  │ index cache   <cache>/index          overlay cache <cache>/overlay │
  │ commands: build, resolve, search, audit, publish, package, distro  │
  └────────────────────────────────────────────────────────────────────┘
-          │ apt (signature-checked)        │ git (HTTPS)
-          ▼                                ▼
-   /opt/ros/<distro> + system packages   release repo checkouts
+          │ apt (signature-checked)        │ git (HTTPS), in order:
+          ▼                                ▼ release repo, source store,
+   /opt/ros/<distro> + system packages       rosup-mirror, Software Heritage
 ```
 
 `<cache>` is `$ROSUP_CACHE_DIR`, else `~/.cache/rosup`. rosup writes to no
 ROS service; only `rosup publish` (through bloom) does, under the
-maintainer's own credentials. The overlay is written only by its CI job
-and by reviewed pull requests.
+maintainer's own credentials. The overlay and the mirror are written
+only by their CI job and by reviewed pull requests.
 
 ## Data flow
 
@@ -83,6 +86,8 @@ distribution.yaml ─► ros_buildfarm: source job (debian/… tag ─► .dsc)
 rosdistro cache ──► list of (distro, repository, release tag)
 release repos ──git ls-remote──► tag ─► commit ──append new──► recorded/tags/
 package.xml at release tags ──<export><rosup><keyword>──► derived/keywords/
+third-party release repos ──git fetch──► rosup-mirror ──push, never prune──►
+new release tags ──Save Code Now──► Software Heritage
 maintainer PR ──review──► curated/yanks/, curated/advisories/
 ```
 
@@ -94,6 +99,7 @@ rosup.toml + package.xml ─► resolver.plan()
    ├─ binary dep, version == apt's ─► apt install (rosdep)
    ├─ binary dep, locked version ≠ apt's ─┐
    └─ source dep ─────────────────────────┴─► git fetch release tag
+         (release repo ─► source store ─► rosup-mirror ─► Software Heritage)
          ─► tag check (rosup.lock, recorded/tags/) ─► <cache>/src/<pkg>/<sha>
          ─► build into <cache>/install/<distro>/<pkg>/<hash>
          ─► .rosup/dep-prefixes
@@ -145,6 +151,7 @@ direction C's job.
 | Need | Data | SSOT | Kind | Written by |
 |---|---|---|---|---|
 | Detect moved or deleted release tags (#8, #3) | `(distro, repository, release tag)` → commit SHA first seen | the release repo (the record is a witness, not the source) | **Recorded** (append-only) | scheduled job |
+| Source availability when a third-party release repo disappears (#3) | git mirror of each release repo outside `ros2-gbp`; Software Heritage archive requests | the release repo (the mirror is a copy) | **Mirror** (never pruned) | scheduled job |
 | Yank (#11) | `(distro, package, version)` → reason, date | **overlay** (`curated/yanks/`) | Curated | pull request by a package maintainer, reviewed |
 | Security advisories (#16) | advisory: id, packages, affected and fixed versions, description | **overlay** (`curated/advisories/`) | Curated | pull request, reviewed |
 | Keywords and categories (#18) | `package → keywords, categories` | `package.xml` `<export><rosup><keyword>…` at the release tag | **Derived** | scheduled job |
@@ -169,7 +176,7 @@ Every piece of registry data has exactly one home:
 |---|---|---|
 | Package identity, source and release repos, released version | rosdistro `distribution.yaml` | rosdistro cache, rosup's local cache |
 | Dependencies, maintainers, license, build type, keywords | `package.xml` at the release tag | overlay keyword index |
-| Released source, every version | release repo tag | rosup source cache (`<cache>/src`), pinned by SHA in `rosup.lock`; overlay `recorded/tags/` keeps the SHA each tag first pointed to (append-only, not regenerable) |
+| Released source, every version | release repo tag | rosup source cache (`<cache>/src`), pinned by SHA in `rosup.lock`; overlay `recorded/tags/` keeps the SHA each tag first pointed to (append-only, not regenerable); `rosup-mirror` for third-party release repos and Software Heritage (not regenerable once upstream is gone) |
 | Binaries, current version only | packages.ros.org (`testing` repository for pre-sync builds) | apt cache |
 | Binaries of older versions | none: built from the release tag | rosup artifact cache (`<cache>/install`) |
 | Key → system package | rosdep YAML | rosdep cache |
@@ -221,12 +228,14 @@ offline).
 | Task | Frequency | Effort |
 |---|---|---|
 | Regenerate `derived/`; append new release tags to `recorded/` | daily, scheduled CI (rosdistro changes daily; `git ls-remote` per release repo) | none unless the job fails |
+| Mirror third-party release repos; request Software Heritage archiving of new release tags | daily, same job (minutes; the repository list comes from `distribution.yaml`) | none unless the job fails |
+| Takedown requests for mirrored code | rare | remove the mirror repository; rosup falls back to Software Heritage |
 | Review yank pull requests | on demand | check the author is a maintainer in `package.xml` or has push access to the release repo |
 | Review advisory pull requests | on demand | as in RustSec: confirm the issue, versions, fix |
-| Hosting | — | static files; no database, no accounts, no artifacts |
+| Hosting | — | static files and git repositories; no database, no accounts |
 
-If the overlay is abandoned, deleting it loses yanks, advisories and the
-tag history; keywords are rebuilt from `package.xml`, and builds keep
+If the overlay is abandoned, deleting it loses yanks, advisories, the
+tag history and the mirror (Software Heritage keeps its copies); keywords are rebuilt from `package.xml`, and builds keep
 working because `rosup.lock` pins commits.
 
 ## rosup behaviour
@@ -246,6 +255,13 @@ working because `rosup.lock` pins commits.
   with `rosup.lock` and with `recorded/tags/`. A different commit is an
   error naming both (`--allow-moved-tag` to accept); a deleted tag is
   reported with the recorded commit so a mirror can supply it.
+- **Source fetch order:** release repo, then rosup's source store
+  (`<cache>/git` keeps every clone it used), then a source the project
+  registers (`[[resolve.sources]]`, e.g. an organisation's own mirror),
+  then `rosup-mirror` (address pattern in the overlay's `config.toml`),
+  then Software Heritage (by commit, as `swh:1:rev:<sha>`; slow, only as
+  a last resort). Git commit hashes verify the content, so no fallback
+  can substitute different code for a locked commit.
 - **Yanks:** a new resolution that would pick a yanked version fails with
   the reason (`--allow-yanked` to accept); an existing lock entry for a
   yanked version keeps working with a warning.
@@ -273,12 +289,67 @@ redirect list. Checked 2026-12-12:
 | docs.ros.org | current (`rclcpp` 28.1.24) | links |
 | `ros2/ros2` binary archives | release-humble-20260914, release-lyrical-20260807 | yes (`rosup distro`) |
 | ros_buildfarm / build.ros2.org | commit 2026-12-11 | reference |
+| Software Heritage | visits about monthly (`rclcpp-release` 2026-11-18); some release repos never visited; Save Code Now on request | yes, last-resort source archive |
 | snapshots.ros.org | long-term-support distros only, months apart, binaries only | **no** |
 | RoboStack (conda) | active (Oct–Nov 2026) | no; candidate beyond Ubuntu |
 
-Release repositories outside `ros2-gbp` can disappear; `recorded/tags/`
-keeps the commit so a mirror can supply it, and rosup's source store
-keeps every checkout it used.
+Release repositories outside `ros2-gbp` can disappear; see "Source
+availability".
+
+## Source availability
+
+A release repository holds the full upstream source of every released
+version (bloom imports it), so source availability is release-repository
+availability. Repositories in `ros2-gbp` are run by Open Robotics and are
+trusted like packages.ros.org. Repositories elsewhere belong to third
+parties who can delete them or move tags.
+
+Measured on 2026-12-14 from `distribution.yaml` (release repositories with
+a released version):
+
+| Distro | In `ros2-gbp` | Third party (packages) |
+|---|---|---|
+| humble | 718 | 114 (339), 3 of them on Bitbucket |
+| jazzy | 714 | 104 (345) |
+| kilted | 618 | 38 (150) |
+| lyrical | 618 | 41 (166) |
+| rolling | 601 | 0 |
+
+983 distinct release repositories, 148 of them third party; all 148 were
+reachable. Software Heritage held 24 of the 117 third-party ones it could
+be asked about (rate limited for the rest). Rolling is all `ros2-gbp`, so
+the third-party share falls with each new distro, but humble and jazzy
+keep about a hundred each until end of life.
+
+Size as full git mirrors (GitHub's figures, partly extrapolated): about
+1.3 GiB for the 148 third-party repositories (largest:
+`clearpath_simulator-release` 290 MiB, `depthai-ros-release` 103 MiB);
+about 7.5 GiB for all 983. Git shares unchanged files between versions,
+so growth is a few hundred MiB a year. For comparison, separate source
+tarballs of only the current versions of the five distros are 13.8 GiB
+(8.2 GiB without packages over 50 MB), growing up to 20 GiB a year; that
+is why the mirror is git, not tarballs.
+
+**The mirror.** A daily job:
+
+1. lists release repositories outside `ros2-gbp` from every active
+   `distribution.yaml`;
+2. `git fetch`es each and `git push --mirror`s it into `rosup-mirror`
+   (a GitHub organisation; any git host works) as `<host>--<org>--<repo>`;
+3. never deletes: a tag that upstream moved or deleted keeps its old
+   commit as `refs/rosup/moved/<tag>/<date>`;
+4. asks Software Heritage to archive every repository with a new release
+   tag (Save Code Now), an independent copy off GitHub.
+
+Repositories that leave the list (moved into `ros2-gbp`, distro end of
+life) stay mirrored and frozen. Cost: free public hosting and CI minutes;
+a takedown contact is the only obligation. Mirroring `ros2-gbp` too
+(about 7.5 GiB in all) is a configuration switch, if independence from
+Open Robotics is wanted.
+
+**Upstream route.** `rosup publish` suggests moving a third-party release
+repository into `ros2-gbp`, which shrinks the mirror where ROS itself
+owns the fix.
 
 ## How the ROS buildfarm makes binaries
 
