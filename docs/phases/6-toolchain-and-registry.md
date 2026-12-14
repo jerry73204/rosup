@@ -1,4 +1,4 @@
-# Phase 6 — Toolchain and Registry — DONE
+# Phase 6 — Toolchain and Registry
 
 The rustup half of rosup (installing and selecting ROS distros) and the
 registry half (private indexes, publishing, private binaries). Everything
@@ -99,43 +99,147 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
 
 ## 6.7 Metadata overlay
 
-Design: `docs/design/registry-overlay.md` (redirect vs provide, SSOT).
+Design: `docs/design/registry-overlay.md` (redirect vs provide, SSOT,
+decisions). Every item lists its acceptance criteria; an item is done when
+all of them hold and `just ci` passes.
 
-- [ ] Overlay repository layout and schema (`config.toml`, `derived/`,
-  `recorded/`, `curated/`); a fixture copy for tests.
-- [ ] Generator: keyword index from `package.xml` `<export><rosup>` at
-  release tags (`derived/`); release tag → first-seen commit
-  (`recorded/tags/`, append-only). Runs daily as scheduled CI.
-- [ ] `[resolve] overlay` config, fetch and cache (24 h, offline), warning
-  when unreachable.
-- [ ] Old versions: a locked binary dep whose version apt no longer
-  offers is built from its release tag into the artifact cache
-  (snapshots.ros.org is not used; see the design doc).
-- [ ] Mixed versions: when a package is built from an old release tag,
-  every locked dependant is built from source too, not taken from apt;
-  if that cannot reproduce the lock, fail with the list instead of
-  mixing.
-- [ ] Tag check against `rosup.lock` and `recorded/tags/`
-  (`--allow-moved-tag`); report deleted tags with the recorded commit.
-- [ ] Yanks in resolution (`--allow-yanked`), warning for locked entries.
-- [ ] Advisories in OSV format (`curated/advisories/*.json`), plus GHSA
-  entries for release or source repositories imported by the job;
-  `rosup audit` and the build-time advisory notice.
-- [ ] Yank pull request check in CI: author is a `package.xml` maintainer
-  and has push access to the release repository.
-- [ ] `rosup search` matches keywords and prints index.ros.org /
-  docs.ros.org links.
-- [ ] Source mirror job: git-mirror every release repository outside
-  `ros2-gbp` into `rosup-mirror` (never prune; moved tags kept under
-  `refs/rosup/moved/`), request Software Heritage archiving of new
-  release tags.
-- [ ] Source fetch fallback: release repo → source store →
-  `[[resolve.sources]]` → `rosup-mirror` → Software Heritage, verified by
-  commit.
-- [ ] `rosup publish` suggests moving a third-party release repository
-  into `ros2-gbp`.
-- [ ] Contribution guide for yank and advisory pull requests; takedown
-  contact for the mirror.
+### 6.7.1 Overlay client: schema, config, fetch, cache
+
+- [ ] `registry` module: reads an overlay checkout (`config.toml`,
+  `derived/`, `recorded/`, `curated/`); a fixture overlay under
+  `tests/fixtures/registry_overlay/`.
+- [ ] `[resolve] registry-overlay = "<url>" | false` (named apart from
+  the ament `overlays`), `ROSUP_REGISTRY_OVERLAY` as the fallback, then
+  the built-in default (none until the overlay's owner is decided, 6.6).
+  A URL is a git repository (shallow clone into
+  `<cache>/registry-overlay/<hash>`, refreshed after 24 h); a local path is
+  read in place.
+
+Acceptance:
+- Unit tests parse every file kind of the fixture; an unknown
+  `config.toml` schema version is an error naming it.
+- An unreachable overlay prints one warning and the command succeeds; a
+  stale cached copy is used offline.
+- `registry-overlay = false` makes no fetch (no git call in the shim log).
+
+### 6.7.2 Yanks
+
+- [ ] Resolution refuses a yanked `(distro, package, version)` with its
+  reason unless `--allow-yanked`; a version pinned by `rosup.lock` only
+  warns.
+
+Acceptance:
+- Integration: a release dep whose rosdistro version is yanked fails
+  `rosup resolve` with the reason; `--allow-yanked` succeeds; a locked
+  yanked version resolves with a warning.
+
+### 6.7.3 Advisories and `rosup audit`
+
+- [ ] OSV records from `curated/advisories/*.json` and imported GHSA
+  records from `derived/advisories/*.json`; `rosup audit` matches
+  `rosup.lock` (package, version) against `ECOSYSTEM` ranges of the
+  `ROS:<distro>` ecosystem and exits non-zero on a match;
+  `rosup build` prints a one-line notice per match.
+
+Acceptance:
+- Unit tests: introduced/fixed/last_affected ranges, version ordering
+  (`1.10.0 > 1.9.0`, debian increments ignored), other distros ignored.
+- Integration: `rosup audit` lists the advisory id, package and fixed
+  version and exits 1; with no match it exits 0; `rosup build` shows the
+  notice and still builds.
+
+### 6.7.4 Search keywords and links
+
+- [ ] `rosup search` also matches `derived/keywords/<distro>.toml` and
+  prints the index.ros.org and docs.ros.org links of each result.
+
+Acceptance:
+- Integration: a query that matches only a keyword finds the package;
+  output contains `https://index.ros.org/p/<pkg>/#<distro>` and
+  `https://docs.ros.org/en/<distro>/p/<pkg>/`.
+
+### 6.7.5 Release tag check
+
+- [ ] When a release tag is fetched, its commit is compared with
+  `rosup.lock` and with `recorded/tags/<distro>/<repo>.toml`; a different
+  commit is an error naming both unless `--allow-moved-tag`.
+
+Acceptance:
+- Integration: a recorded commit that differs from the fetched tag fails
+  with both hashes; `--allow-moved-tag` succeeds; a matching record
+  passes silently.
+
+### 6.7.6 Source fetch fallback
+
+- [ ] When cloning or fetching a release repository fails: try
+  `[[resolve.sources]]`-registered mirrors, then the overlay's mirror
+  pattern (`config.toml` `mirror`), then Software Heritage by commit
+  (vault `git-bare` bundle of `swh:1:rev:<sha>`); the commit pinned in
+  `rosup.lock` is verified after any fallback.
+
+Acceptance:
+- Integration: with the upstream URL failing in the git shim, the mirror
+  URL is cloned and the build proceeds; the mirror URL is formed from
+  the pattern (`<host>--<org>--<repo>`).
+- Unit test: the Software Heritage vault request and polling, against a
+  local HTTP fixture server.
+
+### 6.7.7 Old binary versions and mixed versions
+
+- [ ] `rosup.lock` records the installed version of ROS binary deps
+  (`ros-<distro>-*`). With `--locked`/`--frozen`, a binary dep whose
+  locked version differs from apt's is built from
+  `release/<distro>/<pkg>/<version>` into the artifact cache.
+- [ ] Every locked binary dep that depends (from the rosdistro cache's
+  `package.xml`) on a package built that way is built from its release
+  tag too; when a tag cannot be found anywhere, rosup fails listing the
+  packages.
+
+Acceptance:
+- Integration: a locked binary version different from the fake
+  `apt-cache policy` candidate turns into a release-tag checkout;
+  a locked binary dependant of it is switched as well; without
+  `--locked` the lock is updated to apt's version instead.
+- Unit test: the dependant closure over the rosdistro cache.
+
+### 6.7.8 Index generator and CI jobs (`rosup-index` tool)
+
+- [ ] `crates/rosup-index` binary: `keywords` (scan `package.xml` at
+  release tags), `tags` (`git ls-remote` per release repository,
+  append-only into `recorded/tags/`), `advisories` (GHSA repository
+  advisories → OSV under `derived/advisories/`), `check-yank` (pull
+  request author is a `package.xml` maintainer with push access),
+  `mirror` (fetch + `push --mirror` of third-party release repositories,
+  moved tags kept under `refs/rosup/moved/`), `archive` (Software
+  Heritage Save Code Now).
+- [ ] `index-template/`: the overlay repository skeleton with the daily
+  GitHub Actions workflow and the yank pull-request check.
+
+Acceptance:
+- Integration tests on local git repositories and fixture JSON (no
+  network): keywords and tags files are produced; a moved tag keeps the
+  first-seen commit; a second `tags` run appends only; `mirror` pushes to
+  a local bare remote and keeps a moved tag under `refs/rosup/moved/`;
+  `check-yank` accepts a listed maintainer and rejects others; GHSA JSON
+  becomes valid OSV.
+
+### 6.7.9 Publish suggestion
+
+- [ ] `rosup publish` preflight notes when the release repository is
+  outside `ros2-gbp` and suggests moving it.
+
+Acceptance:
+- Integration: preflight output contains the suggestion for a
+  third-party release URL and not for a `ros2-gbp` one.
+
+### 6.7.10 Contribution guide
+
+- [ ] `index-template/CONTRIBUTING.md`: yank and advisory pull requests,
+  the yank authority rule, the takedown contact for the mirror.
+
+Acceptance:
+- The guide states who may yank, the OSV fields required, and how to
+  request a takedown; linked from `registry-overlay.md`.
 
 ---
 
