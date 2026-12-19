@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   DISTROS: "humble jazzy kilted lyrical rolling"
@@ -19,7 +19,25 @@ jobs:
   update:
     runs-on: ubuntu-latest
     steps:
+      # One GitHub App (secrets APP_ID, APP_PRIVATE_KEY), installed on the
+      # mirror organisation (all repositories: creates and pushes mirrors)
+      # and on this repository (pushes the daily commit past the ruleset).
+      - id: overlay-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - id: mirror-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ env.MIRROR_OWNER }}
+
       - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.overlay-token.outputs.token }}
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -60,7 +78,7 @@ jobs:
 
       - name: Mirror third-party release repositories
         env:
-          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+          GH_TOKEN: ${{ steps.mirror-token.outputs.token }}
         run: |
           caches=$(for d in $DISTROS; do printf -- '--cache caches/%s-cache.yaml ' "$d"; done)
           rosup-index mirror $caches --work "$RUNNER_TEMP/mirrors" --list | while read -r name url; do

@@ -1,5 +1,5 @@
 # Yank pull requests: the author must be a maintainer in the package's
-# released package.xml and have push access to its release repository.
+# released package.xml and have pushed to its release repository.
 name: yank-check
 
 on:
@@ -42,8 +42,11 @@ jobs:
             push=""
             if [ -n "$url" ]; then
               repo=${url#https://github.com/}; repo=${repo%.git}
-              perm=$(gh api "repos/$repo/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
-              case "$perm" in admin|maintain|write) push="--push-access" ;; esac
+              # GitHub shows collaborator permissions only to collaborators,
+              # so push access is evidenced by commits the author pushed to
+              # the release repository (bloom commits as the releaser).
+              n=$(gh api "repos/$repo/commits?author=$AUTHOR&per_page=1" --jq length 2>/dev/null || echo 0)
+              [ "$n" -gt 0 ] && push="--push-access"
             fi
             args=()
             for e in $emails; do args+=(--author-email "$e"); done

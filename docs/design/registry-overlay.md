@@ -259,7 +259,7 @@ offline).
 | Regenerate `derived/`; append new release tags to `recorded/` | daily, scheduled CI (rosdistro changes daily; `git ls-remote` per release repo) | none unless the job fails |
 | Mirror third-party release repos; request Software Heritage archiving of new release tags | daily, same job (minutes; the repository list comes from `distribution.yaml`) | none unless the job fails |
 | Takedown requests for mirrored code | rare | remove the mirror repository; rosup falls back to Software Heritage |
-| Review yank pull requests | on demand | CI checks the author is a maintainer in `package.xml` **and** has push access to the release repo; a person merges |
+| Review yank pull requests | on demand | CI checks the author is a maintainer in `package.xml` **and** has authored commits in the release repo (the public evidence of push access: GitHub shows collaborator permissions only to collaborators); a person merges |
 | Review advisory pull requests | on demand | as in RustSec: confirm the issue, versions, fix |
 | Import GHSA advisories for release and source repositories | daily, same job | none unless the job fails |
 | Hosting | — | static files and git repositories; no database, no accounts |
@@ -442,15 +442,20 @@ Decided 2026-12-14:
 | Old version built from source next to newer apt binaries | Rebuild every locked dependant from source; fail with a list rather than mix |
 | Own advisory database or existing ones | OSV format for our ROS feed (`ROS-YYYY-NNNN`); import GHSA for repository advisories; no own scheme |
 | Keyword tag | `<export><rosup><keyword>` now; propose a neutral tag in a REP if authors adopt it |
-| Who may yank | A `package.xml` maintainer with push access to the release repository, checked by CI |
+| Who may yank | A `package.xml` maintainer who has pushed to the release repository (authored commits there), checked by CI |
 | Overlay default | On by default; `registry-overlay = false` turns it off |
 | Moved release tag | Error by default; `--allow-moved-tag` accepts |
 | Mirror scope | Third-party release repositories only; `ros2-gbp` relies on Software Heritage as its second copy |
 
-Open: which GitHub owner hosts `rosup-index` and `rosup-mirror`, who
-administers them and the takedown contact. Until decided there is no
-built-in default overlay; `index-template/` is ready to be pushed to the
-chosen owner, after which `DEFAULT_LOCATION` is set.
+Decided 2026-12-19: two GitHub organisations, `rosup-index` (the overlay
+repository `rosup-index/index`) and `rosup-mirror` (the mirrors), kept
+apart so the mirror job's administration rights never reach the overlay.
+The daily job authenticates as one GitHub App (secrets `APP_ID`,
+`APP_PRIVATE_KEY`; optional `SWH_TOKEN`) installed on all of
+`rosup-mirror` and on `rosup-index/index`, where it bypasses the `main`
+ruleset. Takedown and security reports go through private vulnerability
+reporting on `rosup-index/index`. `DEFAULT_LOCATION` is set once the
+overlay is pushed.
 
 ## Implementation
 

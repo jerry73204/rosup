@@ -16,8 +16,10 @@ Who may yank: a maintainer listed in the package's released `package.xml`
 
 - the pull request author's verified email addresses must include a
   `<maintainer email="...">` of the package;
-- the author must have `write`, `maintain` or `admin` permission on the
-  release repository named in rosdistro.
+- the author must have authored commits in the release repository named
+  in rosdistro (bloom commits as the person releasing). GitHub shows
+  collaborator permissions only to collaborators, so past releases are
+  the public evidence of push access; a reviewer confirms before merging.
 
 Add or extend `curated/yanks/<distro>/<package>.toml`:
 
