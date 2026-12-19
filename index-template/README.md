@@ -26,7 +26,7 @@ Use it from rosup:
 
 ```toml
 [resolve]
-registry-overlay = "https://github.com/<owner>/rosup-index.git"
+registry-overlay = "https://github.com/rosup-index/index.git"
 ```
 
 or `ROSUP_REGISTRY_OVERLAY=<url>`. See `CONTRIBUTING.md` to yank a version
