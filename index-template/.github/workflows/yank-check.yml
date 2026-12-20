@@ -1,11 +1,11 @@
 # Yank pull requests: the author must be a maintainer in the package's
-# released package.xml and have pushed to its release repository.
+# released package.xml and have pushed to its release repository. Runs on
+# every pull request (passing at once when no yank file changed) so the
+# ruleset can require it.
 name: yank-check
 
 on:
   pull_request:
-    paths:
-      - "curated/yanks/**"
 
 permissions:
   contents: read
@@ -16,16 +16,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: List changed yank files
+        id: changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh pr diff "$PR" --name-only | grep '^curated/yanks/' || true)
+          echo "files=$(echo $files)" >> "$GITHUB_OUTPUT"
+          [ -n "$files" ] || echo "No yank file changed."
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.changed.outputs.files != ''
 
       - name: Install rosup-index
+        if: steps.changed.outputs.files != ''
         run: cargo install --locked --git https://github.com/jerry73204/rosup rosup-index
 
       - name: Check every changed yank file
+        if: steps.changed.outputs.files != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
           PR: ${{ github.event.pull_request.number }}
+          FILES: ${{ steps.changed.outputs.files }}
         run: |
           set -euo pipefail
           # Verified emails: the author's public email and the emails of
@@ -34,7 +48,7 @@ jobs:
                       gh api "repos/${{ github.repository }}/pulls/$PR/commits" \
                         --jq '.[] | select(.commit.verification.verified) | .commit.author.email'; } | sort -u)
           status=0
-          for file in $(gh pr diff "$PR" --name-only | grep '^curated/yanks/'); do
+          for file in $FILES; do
             distro=$(echo "$file" | cut -d/ -f3)
             pkg=$(basename "$file" .toml)
             curl -fsSL "https://repo.ros2.org/rosdistro_cache/$distro-cache.yaml.gz" | gunzip > cache.yaml
