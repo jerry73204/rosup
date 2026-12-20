@@ -131,7 +131,7 @@ fn audit_needs_a_lock_and_an_overlay() {
     let ov = overlay();
     cmd(&te, &proj, &ov).args(["resolve"]).assert().success();
     te.cmd(proj.path())
-        .env_remove("ROSUP_REGISTRY_OVERLAY")
+        .env("ROSUP_REGISTRY_OVERLAY", "false")
         .args(["audit"])
         .assert()
         .failure()

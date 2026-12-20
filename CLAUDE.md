@@ -198,7 +198,7 @@ single source of truth). Resolution priority:
 - `registry/` (`docs/design/registry-overlay.md`): reads an overlay
   (`config.toml`, `derived/`, `recorded/`, `curated/`); `[resolve]
   registry-overlay` (git URL, path, `false`) → `ROSUP_REGISTRY_OVERLAY`
-  → `fetch::DEFAULT_LOCATION` (none yet). Yanks refused unless
+  → `fetch::DEFAULT_LOCATION` (`rosup-index/index`). Yanks refused unless
   `--allow-yanked` (locked: warn); OSV advisories → `rosup audit` and a
   build notice; keyword search; release tag check (`--allow-moved-tag`).
 - `resolver/fallback.rs`: mirror then Software Heritage when a release
@@ -208,7 +208,8 @@ single source of truth). Resolution priority:
   ROS packages between them and planned binaries into release-tag builds.
 - `crates/rosup-index`: the overlay's jobs (keywords, tags, advisories,
   check-yank, mirror, archive); `index-template/` is the overlay skeleton.
-- Tests: the fixture overlay is `tests/fixtures/registry_overlay/`;
+- Tests: TestEnv sets `ROSUP_REGISTRY_OVERLAY=false` (no network); the
+  fixture overlay is `tests/fixtures/registry_overlay/`;
   `FAKE_GIT_FAIL_URLS` makes the git shim fail for given URLs.
 
 ### Conditional deps (REP-149)

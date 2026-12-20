@@ -176,7 +176,10 @@ impl TestEnv {
             // Most fixtures are ament_cmake packages checked through the
             // colcon shim; native-engine tests pass `--native` (or remove
             // this to get the real default).
-            .env("ROSUP_BUILD_ENGINE", "colcon");
+            .env("ROSUP_BUILD_ENGINE", "colcon")
+            // No network: the public overlay is off unless a test points
+            // this at a fixture overlay.
+            .env("ROSUP_REGISTRY_OVERLAY", "false");
         cmd
     }
 

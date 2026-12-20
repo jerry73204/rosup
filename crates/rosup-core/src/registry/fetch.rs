@@ -13,9 +13,9 @@ use serde::Deserialize;
 
 use super::{Registry, RegistryError};
 
-/// The public overlay. None until its owner is decided (phase 6.6); until
-/// then an overlay must be configured explicitly.
-pub const DEFAULT_LOCATION: Option<&str> = None;
+/// The public overlay, maintained by the `rosup-index` GitHub
+/// organisation (its mirrors are in `rosup-mirror`).
+pub const DEFAULT_LOCATION: Option<&str> = Some("https://github.com/rosup-index/index.git");
 
 const STAMP: &str = ".rosup-fetched";
 
@@ -33,14 +33,19 @@ pub fn location(setting: Option<&OverlaySetting>) -> Option<String> {
     match setting {
         Some(OverlaySetting::Enabled(false)) => None,
         Some(OverlaySetting::Location(loc)) => Some(loc.clone()),
-        Some(OverlaySetting::Enabled(true)) | None => std::env::var("ROSUP_REGISTRY_OVERLAY")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .and_then(|v| match v.as_str() {
-                "false" | "0" | "off" => None,
-                _ => Some(v),
-            })
-            .or_else(|| DEFAULT_LOCATION.map(str::to_owned)),
+        Some(OverlaySetting::Enabled(true)) | None => {
+            from_env(std::env::var("ROSUP_REGISTRY_OVERLAY").ok().as_deref())
+        }
+    }
+}
+
+/// `ROSUP_REGISTRY_OVERLAY`: unset or empty means the default; `false`,
+/// `0` or `off` disables the overlay.
+fn from_env(value: Option<&str>) -> Option<String> {
+    match value.filter(|v| !v.is_empty()) {
+        Some("false" | "0" | "off") => None,
+        Some(v) => Some(v.to_owned()),
+        None => DEFAULT_LOCATION.map(str::to_owned),
     }
 }
 
@@ -140,6 +145,18 @@ mod tests {
             toml::from_str("a = false\nb = \"https://x/y.git\"\nc = true\n").unwrap();
         assert_eq!(location(Some(&s["a"])), None);
         assert_eq!(location(Some(&s["b"])).as_deref(), Some("https://x/y.git"));
+    }
+
+    #[test]
+    fn environment_disables_or_replaces_the_default() {
+        assert_eq!(from_env(Some("false")), None);
+        assert_eq!(from_env(Some("off")), None);
+        assert_eq!(
+            from_env(Some("/srv/overlay")).as_deref(),
+            Some("/srv/overlay")
+        );
+        assert_eq!(from_env(Some("")).as_deref(), DEFAULT_LOCATION);
+        assert_eq!(from_env(None).as_deref(), DEFAULT_LOCATION);
     }
 
     #[test]

@@ -110,8 +110,8 @@ ownership decision (6.6).
 - [x] `registry` module (`registry/mod.rs`, `osv.rs`, `checks.rs`,
   `fetch.rs`) reads an overlay; fixture `tests/fixtures/registry_overlay/`.
 - [x] `[resolve] registry-overlay = "<url>" | "<path>" | false`, then
-  `ROSUP_REGISTRY_OVERLAY`, then `fetch::DEFAULT_LOCATION` (none until the
-  owner is decided). Git overlays are shallow-cloned into
+  `ROSUP_REGISTRY_OVERLAY`, then `fetch::DEFAULT_LOCATION`
+  (`https://github.com/rosup-index/index.git`). Git overlays are shallow-cloned into
   `<cache>/registry-overlay/<hash>` and refreshed after 24 h; a local
   directory is read in place.
 

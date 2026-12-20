@@ -273,9 +273,11 @@ working because `rosup.lock` pins commits.
 
 - **Config.** `[resolve] registry-overlay = "<git URL or path>"` or
   `registry-overlay = false` (named apart from the ament `overlays`), then
-  `ROSUP_REGISTRY_OVERLAY`, then the public overlay. The public overlay
-  is on by default once its owner is decided (`registry::fetch::
-  DEFAULT_LOCATION` is empty until then). A git overlay is shallow-cloned
+  `ROSUP_REGISTRY_OVERLAY`, then the public overlay. The public overlay,
+  `https://github.com/rosup-index/index.git` (`registry::fetch::
+  DEFAULT_LOCATION`), is on by default. The first fetch takes about 3 s
+  (a 4 MB shallow clone, 28 MB on disk, measured 2026-12-20); a refresh,
+  at most once a day, under 1 s. A git overlay is shallow-cloned
   into `<cache>/registry-overlay/<hash>` and refreshed after 24 hours; a
   local directory is read in place; failures are one warning. The overlay
   is static files with no tracking; a fetch reveals only the client's
@@ -457,8 +459,8 @@ last because mirrored repositories contain workflow files; secrets
 `APP_ID`, `APP_PRIVATE_KEY`; optional `SWH_TOKEN`) installed on all of
 `rosup-mirror` and on `rosup-index/index`, where it bypasses the `main`
 ruleset. Takedown and security reports go through private vulnerability
-reporting on `rosup-index/index`. `DEFAULT_LOCATION` is set once the
-overlay is pushed. App tokens last one hour, so the workflow makes each
+reporting on `rosup-index/index`. `DEFAULT_LOCATION` points at
+`rosup-index/index` since its first daily run (2026-12-20). App tokens last one hour, so the workflow makes each
 right before its step and commits the metadata before the mirror step.
 
 ## Implementation
