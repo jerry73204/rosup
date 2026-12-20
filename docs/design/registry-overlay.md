@@ -210,11 +210,11 @@ the jobs are the `rosup-index` tool (`crates/rosup-index`):
 | Command | Job |
 |---|---|
 | `rosup-index keywords` | `derived/keywords/` from the released `package.xml`s in the rosdistro cache |
-| `rosup-index tags` | `git ls-remote` of every release repository; appends new tags to `recorded/tags/` |
+| `rosup-index tags` | `git ls-remote` of every release repository (8 in parallel, retried twice); appends new tags to `recorded/tags/` |
 | `rosup-index advisories` | GitHub repository advisories (fetched by the workflow with `gh api`) → OSV in `derived/advisories/` |
 | `rosup-index check-yank` | the yank authority rule, from the author's verified emails and push permission |
 | `rosup-index mirror` | third-party release repositories: seeded from the mirror itself (the runner starts empty), fetched from upstream, changed refs pushed in batches of 200, never deleted; moved tags kept as `refs/rosup/moved/<tag>/<date>` |
-| `rosup-index archive` | Software Heritage "Save Code Now" for repositories with new tags, each once; stops at the first rate limit (429) and queues the rest in `recorded/swh-pending.txt` for the next run |
+| `rosup-index archive` | Software Heritage "Save Code Now" for repositories with new tags, each once; stops at the first rate limit (429) and queues the rest in `recorded/swh-pending.txt` for the next run; an hourly workflow (`archive.yml`) drains the queue |
 | `rosup-index repos`, `release-url` | listings the workflows use |
 
 ```toml

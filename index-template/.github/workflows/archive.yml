@@ -1,0 +1,69 @@
+# Hourly: send the Software Heritage save requests the daily job left in
+# recorded/swh-pending.txt because of the rate limit (it resets hourly).
+# Does nothing when the queue is empty.
+name: archive
+
+on:
+  schedule:
+    - cron: "47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One writer at a time, shared with the daily job.
+concurrency:
+  group: overlay-writes
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Anything queued?
+        id: queue
+        run: |
+          if [ -s recorded/swh-pending.txt ]; then
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+            echo "$(wc -l < recorded/swh-pending.txt) repositories queued"
+          else
+            echo "Queue empty."
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.queue.outputs.pending == 'true'
+
+      - name: Install rosup-index
+        if: steps.queue.outputs.pending == 'true'
+        run: cargo install --locked --git https://github.com/jerry73204/rosup rosup-index
+
+      - name: Software Heritage save requests
+        if: steps.queue.outputs.pending == 'true'
+        env:
+          SWH_TOKEN: ${{ secrets.SWH_TOKEN }}
+        run: rosup-index archive --urls /dev/null --pending recorded/swh-pending.txt
+
+      - id: token
+        if: steps.queue.outputs.pending == 'true'
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Commit the queue
+        if: steps.queue.outputs.pending == 'true'
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          git config user.name "rosup-index"
+          git config user.email "rosup-index@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git add -A recorded
+          git diff --cached --quiet || git commit -m "Software Heritage queue $(date -u +%F)"
+          git pull --rebase --quiet origin main
+          git push --quiet origin HEAD:main

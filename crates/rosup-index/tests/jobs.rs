@@ -80,6 +80,8 @@ impl World {
                 format!("url.file://{}/.insteadOf", self.p("hosts").display()),
             )
             .env("GIT_CONFIG_VALUE_0", "https://example.test/")
+            // Unreachable fixture repositories fail at once.
+            .env("ROSUP_INDEX_RETRY_WAIT", "0")
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")

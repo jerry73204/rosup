@@ -22,6 +22,12 @@ env:
   DISTROS: "humble jazzy kilted lyrical rolling"
   MIRROR_OWNER: rosup-mirror
 
+# One writer at a time: this job and the hourly archive job both commit
+# recorded/swh-pending.txt.
+concurrency:
+  group: overlay-writes
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
@@ -53,18 +59,33 @@ jobs:
             cat "$RUNNER_TEMP/new-$d.txt" >> "$RUNNER_TEMP/new-urls.txt"; echo >> "$RUNNER_TEMP/new-urls.txt"
           done
 
+      # About 2,000 repositories: more than GITHUB_TOKEN's 1,000 requests
+      # an hour, so the app's installation token (5,000) is used.
+      - id: advisories-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
       - name: GitHub advisories
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.advisories-token.outputs.token }}
         run: |
-          ghsa="$RUNNER_TEMP/ghsa"; mkdir -p "$ghsa"
+          export GHSA="$RUNNER_TEMP/ghsa"; mkdir -p "$GHSA" "$GHSA.failed"
           caches=$(for d in $DISTROS; do printf -- '--cache %s/caches/%s-cache.yaml ' "$RUNNER_TEMP" "$d"; done)
-          rosup-index repos $caches | while read -r name url; do
-            case "$name" in github.com--*) ;; *) continue ;; esac
-            repo=${url#https://github.com/}; repo=${repo%.git}
-            gh api "repos/$repo/security-advisories?state=published" > "$ghsa/$name.json" 2>/dev/null \
-              && [ "$(jq length "$ghsa/$name.json")" -gt 0 ] || rm -f "$ghsa/$name.json"
-          done
+          # 8 at a time. A repository without advisories answers []; a
+          # failed call (rate limit, private repository) is counted.
+          rosup-index repos $caches | awk '$1 ~ /^github.com--/' | xargs -P 8 -n 2 sh -c '
+            name=$1; repo=${2#https://github.com/}; repo=${repo%.git}
+            if gh api "repos/$repo/security-advisories?state=published" > "$GHSA/$name.json" 2>"$GHSA.failed/$name"; then
+              rm -f "${GHSA:?}.failed/${name:?}"
+              [ "$(jq length "$GHSA/$name.json")" -gt 0 ] || rm -f "${GHSA:?}/${name:?}.json"
+            else
+              rm -f "${GHSA:?}/${name:?}.json"
+            fi' _
+          failed=$(ls "$GHSA.failed" | wc -l)
+          echo "$(ls "$GHSA" | wc -l) repositories with advisories, $failed calls failed"
+          [ "$failed" -eq 0 ] || head -n 3 "$GHSA.failed"/* || true
           for d in $DISTROS; do
             rosup-index advisories --overlay . --cache "$RUNNER_TEMP/caches/$d-cache.yaml" --distro "$d" --input "$ghsa"
           done
@@ -97,6 +118,15 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ env.MIRROR_OWNER }}
 
+      # The mirrors of the last run, so only upstream changes are fetched;
+      # without a cache hit each mirror is seeded from rosup-mirror.
+      - name: Restore the mirror work directory
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/mirrors
+          key: mirrors-${{ github.run_id }}
+          restore-keys: mirrors-
+
       - name: Mirror third-party release repositories
         env:
           GH_TOKEN: ${{ steps.mirror-token.outputs.token }}
@@ -111,6 +141,13 @@ jobs:
           # leaves the rest for the next run.
           rosup-index mirror $caches --work "$RUNNER_TEMP/mirrors" \
             --push "https://x-access-token:${GH_TOKEN}@github.com/$MIRROR_OWNER/{host}--{org}--{repo}.git"
+
+      - name: Save the mirror work directory
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/mirrors
+          key: mirrors-${{ github.run_id }}
 
       - name: Software Heritage save requests
         env:
