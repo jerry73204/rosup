@@ -18,7 +18,10 @@ on:
 permissions:
   contents: read
 
+# ROSUP_GIT: where rosup-index is installed from; the repository variable
+# ROSUP_GIT (Settings > Variables) overrides the default.
 env:
+  ROSUP_GIT: ${{ vars.ROSUP_GIT || 'https://github.com/jerry73204/rosup' }}
   DISTROS: "humble jazzy kilted lyrical rolling"
   MIRROR_OWNER: rosup-mirror
 
@@ -40,7 +43,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install rosup-index
-        run: cargo install --locked --git https://github.com/jerry73204/rosup rosup-index
+        run: cargo install --locked --git "$ROSUP_GIT" rosup-index
 
       - name: Fetch rosdistro caches
         run: |

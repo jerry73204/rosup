@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# Where rosup-index is installed from: the repository variable ROSUP_GIT
+# (Settings > Variables) overrides the default, so moving the rosup
+# repository needs no workflow change.
+env:
+  ROSUP_GIT: ${{ vars.ROSUP_GIT || 'https://github.com/jerry73204/rosup' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -31,7 +37,7 @@ jobs:
 
       - name: Install rosup-index
         if: steps.changed.outputs.files != ''
-        run: cargo install --locked --git https://github.com/jerry73204/rosup rosup-index
+        run: cargo install --locked --git "$ROSUP_GIT" rosup-index
 
       - name: Check every changed yank file
         if: steps.changed.outputs.files != ''
