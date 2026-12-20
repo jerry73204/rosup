@@ -87,7 +87,7 @@ jobs:
           echo "$(ls "$GHSA" | wc -l) repositories with advisories, $failed calls failed"
           [ "$failed" -eq 0 ] || head -n 3 "$GHSA.failed"/* || true
           for d in $DISTROS; do
-            rosup-index advisories --overlay . --cache "$RUNNER_TEMP/caches/$d-cache.yaml" --distro "$d" --input "$ghsa"
+            rosup-index advisories --overlay . --cache "$RUNNER_TEMP/caches/$d-cache.yaml" --distro "$d" --input "$GHSA"
           done
 
       - id: metadata-token
