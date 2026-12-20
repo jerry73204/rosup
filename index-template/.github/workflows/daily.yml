@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -65,7 +65,7 @@ jobs:
       # About 2,000 repositories: more than GITHUB_TOKEN's 1,000 requests
       # an hour, so the app's installation token (5,000) is used.
       - id: advisories-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -94,7 +94,7 @@ jobs:
           done
 
       - id: metadata-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -115,7 +115,7 @@ jobs:
           git push --quiet origin HEAD:main
 
       - id: mirror-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -124,7 +124,7 @@ jobs:
       # The mirrors of the last run, so only upstream changes are fetched;
       # without a cache hit each mirror is seeded from rosup-mirror.
       - name: Restore the mirror work directory
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/mirrors
           key: mirrors-${{ github.run_id }}
@@ -147,7 +147,7 @@ jobs:
 
       - name: Save the mirror work directory
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/mirrors
           key: mirrors-${{ github.run_id }}
@@ -161,7 +161,7 @@ jobs:
 
       - id: queue-token
         if: always()
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
