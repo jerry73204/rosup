@@ -1251,12 +1251,23 @@ pub fn source_pull(
                 })?;
                 git(
                     &bare,
-                    &["fetch", "--quiet", &swh.display().to_string(), commit],
+                    // The restored commit is shallow: its parents are not
+                    // in Software Heritage's answer.
+                    &[
+                        "fetch",
+                        "--quiet",
+                        "--update-shallow",
+                        &swh.display().to_string(),
+                        commit,
+                    ],
                 )?;
                 let _ = std::fs::remove_dir_all(&work);
             }
         }
     }
+    // Checkouts of a partial clone fetch file contents lazily from origin;
+    // the mirrors back that up when origin is gone.
+    add_mirror_promisors(&bare, &fallback.mirrors)?;
     let sha = git_commit(&bare, target).ok_or_else(|| ResolverError::Git {
         cmd: format!("git rev-parse {target}"),
         detail: format!("`{target}` not found in {url}"),
@@ -1333,6 +1344,37 @@ fn git_has_commit(repo: &Path, target: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Register each mirror as an extra promisor remote of the partial bare
+/// clone `bare`: git fetches missing objects from origin first and, when
+/// that fails, from the next promisor remote. Without this, a clone made
+/// before (or restored after) its upstream disappeared cannot check out
+/// anything whose file contents were not fetched yet.
+fn add_mirror_promisors(bare: &Path, mirrors: &[String]) -> Result<(), ResolverError> {
+    for (i, mirror) in mirrors.iter().enumerate() {
+        let name = format!("rosup-mirror-{i}");
+        let known = std::process::Command::new("git")
+            .args(["remote", "get-url", &name])
+            .current_dir(bare)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let verb = if known { "set-url" } else { "add" };
+        git(bare, &["remote", verb, &name, mirror])?;
+        git(
+            bare,
+            &["config", &format!("remote.{name}.promisor"), "true"],
+        )?;
+        git(
+            bare,
+            &[
+                "config",
+                &format!("remote.{name}.partialclonefilter"),
+                "blob:none",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn git(cwd: &Path, args: &[&str]) -> Result<(), ResolverError> {
     let status = std::process::Command::new("git")
         .args(args)
@@ -1394,5 +1436,67 @@ fn override_method(ov: &DepOverride) -> ResolutionMethod {
         url: ov.git.clone(),
         branch: ov.branch.clone(),
         rev: ov.rev.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn run(cwd: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    #[test]
+    fn checkout_after_upstream_loss_reads_contents_from_the_mirror() {
+        let tmp = TempDir::new().unwrap();
+        let (upstream, mirror, bare) = (
+            tmp.path().join("upstream"),
+            tmp.path().join("mirror.git"),
+            tmp.path().join("cache.git"),
+        );
+        std::fs::create_dir_all(&upstream).unwrap();
+        run(&upstream, &["init", "-q", "-b", "main"]);
+        std::fs::write(upstream.join("package.xml"), "<package/>").unwrap();
+        run(&upstream, &["add", "."]);
+        run(&upstream, &["commit", "-q", "-m", "release"]);
+        run(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+        let up = format!("file://{}", upstream.display());
+        run(tmp.path(), &["clone", "-q", "--mirror", &up, "mirror.git"]);
+        run(&mirror, &["config", "uploadpack.allowFilter", "true"]);
+
+        // Blobless clone from upstream; then upstream disappears.
+        crate::git::sparse::partial_bare_clone(&up, &bare).unwrap();
+        let mirror_url = format!("file://{}", mirror.display());
+        add_mirror_promisors(&bare, std::slice::from_ref(&mirror_url)).unwrap();
+        add_mirror_promisors(&bare, &[mirror_url]).unwrap(); // idempotent
+        std::fs::remove_dir_all(&upstream).unwrap();
+
+        let wt = tmp.path().join("checkout");
+        run(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.display().to_string(),
+                "main",
+            ],
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.join("package.xml")).unwrap(),
+            "<package/>"
+        );
     }
 }

@@ -168,15 +168,24 @@ Acceptance:
 
 - [x] When a release repository cannot be cloned or fetched: the
   overlay's mirror (`config.toml` `mirror` pattern), then Software
-  Heritage by pinned commit (vault `git-bare`); `origin` points at the
-  upstream again afterwards. An organisation's own mirror stays a
+  Heritage by pinned commit (vault `flat` tarball of its directory plus
+  the raw commit object, both verified by hash; `git-bare` fails on
+  every bloom release repository); `origin` points at the upstream again
+  afterwards, and mirrors are promisor remotes for blobless checkouts. An organisation's own mirror stays a
   `[resolve.overrides]` entry.
 
 Acceptance:
 - [x] `unreachable_release_repo_falls_back_to_the_mirror` (mirror URL
   `<host>--<org>--<repo>` cloned, build proceeds; without an overlay the
   error stands).
-- [x] `vault_cook_poll_download_unpack` against a local HTTP server.
+- [x] `commit_is_restored_from_its_files_and_raw_object` against a local
+  HTTP server (in-tree `.gitattributes` do not change the rebuilt tree).
+- [x] `checkout_after_upstream_loss_reads_contents_from_the_mirror`
+  (real git, blobless clone, upstream deleted).
+- [x] Real check (2026-12-20): `libcreate` 3.1.0-1 (AutonomyLab release
+  repository made unreachable) resolved from `rosup-mirror`; with the
+  mirror unreachable too and `--locked`, commit `2a01604` restored from
+  Software Heritage in 11 s.
 
 ### 6.7.7 Old binary versions and mixed versions — DONE
 

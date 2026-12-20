@@ -309,10 +309,19 @@ working because `rosup.lock` pins commits.
 - **Source fetch order:** rosup's source store (`<cache>/git` keeps every
   clone it used, so nothing is fetched when the commit is there), then
   the release repo, then the mirror (address pattern in the overlay's
-  `config.toml`), then Software Heritage (by commit, through the vault's
-  `git-bare` bundle of `swh:1:rev:<sha>`; pinned commits only; slow, a
-  last resort). After a fallback clone, `origin` points at the upstream
-  again. An organisation's own mirror is a `[resolve.overrides]` entry. Git commit hashes verify the content, so no fallback
+  `config.toml`), then Software Heritage (pinned commits only; a last resort, about
+  10–30 s). For Software Heritage rosup restores the single commit: the
+  vault's `flat` tarball of the commit's directory, written as a git tree
+  that must hash to that directory, then the raw commit object
+  (`/raw/swh:1:rev:<sha>/`) that must hash to `<sha>`, its parents marked
+  shallow. The vault's whole-history `git-bare` export is not usable:
+  every bloom release repository starts its orphan branches with an
+  empty-tree commit, and the archive refuses to export the empty tree
+  (`MaskedObjectException`, checked 2026-12-20). After a fallback clone,
+  `origin` points at the upstream again, and each mirror is registered as
+  an extra promisor remote: rosup's clones are blobless, and file contents
+  fetched later at checkout come from the mirror when the upstream is
+  gone. An organisation's own mirror is a `[resolve.overrides]` entry. Git commit hashes verify the content, so no fallback
   can substitute different code for a locked commit.
 - **Yanks:** a new resolution that would pick a yanked version fails with
   the reason (`--allow-yanked` to accept); an existing lock entry for a

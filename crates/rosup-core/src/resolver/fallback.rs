@@ -32,13 +32,125 @@ struct VaultStatus {
     progress_message: Option<String>,
 }
 
-/// Ask the Software Heritage vault for a bare git repository holding
-/// `commit` (`swh:1:rev:<commit>`), wait until it is ready, download and
-/// unpack it under `work`. Returns the unpacked bare repository.
+/// Restore the single commit `commit` from Software Heritage into a new
+/// shallow bare repository under `work`, verified against its hash.
+/// Returns the repository; its branch `main` points at `commit`.
 ///
-/// Waiting is bounded by `ROSUP_SWH_TIMEOUT` seconds (default 600), polling
-/// every `ROSUP_SWH_POLL` seconds (default 5).
+/// The vault's whole-history export (`git-bare`) is not used: it fails on
+/// every bloom release repository, whose orphan branches start with an
+/// empty-tree commit that the archive does not export. Instead:
+///
+/// 1. the revision's directory (`/revision/<commit>/`) is cooked as a
+///    tarball (`/vault/flat/swh:1:dir:<dir>/`) and unpacked;
+/// 2. its files are written as a git tree, which must hash to that
+///    directory;
+/// 3. the raw commit object (`/raw/swh:1:rev:<commit>/`) is written, which
+///    must hash to `commit`; its parents are marked shallow.
+///
+/// Waiting for the vault is bounded by `ROSUP_SWH_TIMEOUT` seconds
+/// (default 600), polling every `ROSUP_SWH_POLL` seconds (default 5).
 pub fn swh_bare_repo(commit: &str, work: &Path) -> Result<PathBuf, String> {
+    let _ = std::fs::remove_dir_all(work);
+    let api = swh_api();
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("rosup")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let get = |url: &str| {
+        client
+            .get(url)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::bytes)
+            .map_err(|e| format!("Software Heritage request {url} failed: {e}"))
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Revision {
+        directory: String,
+    }
+    let revision: Revision = serde_json::from_slice(&get(&format!("{api}/revision/{commit}/"))?)
+        .map_err(|e| format!("Software Heritage revision {commit}: {e}"))?;
+    let dir = revision.directory;
+
+    // Files of the commit.
+    let tarball = cook(&client, &api, &format!("swh:1:dir:{dir}"))?;
+    let files = work.join("files");
+    std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+    std::fs::write(work.join("flat.tar.gz"), &get(&tarball)?).map_err(|e| e.to_string())?;
+    run(work, "tar", &["-xzf", "flat.tar.gz", "-C", "files"])?;
+    let root = files.join(format!("swh:1:dir:{dir}"));
+
+    // A scratch repository; info/attributes overrides any in-tree
+    // .gitattributes so files are stored byte for byte.
+    let repo = work.join("rev.git");
+    let repo_s = repo.display().to_string();
+    run(work, "git", &["init", "--quiet", "--bare", &repo_s])?;
+    std::fs::write(
+        repo.join("info/attributes"),
+        "* -text -filter -ident -eol\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let index = work.join("index").display().to_string();
+    let git_dir = format!("--git-dir={repo_s}");
+    let tree_dir = format!("--work-tree={}", root.display());
+    let with_index = |args: &[&str]| -> Result<String, String> {
+        let mut full = vec![
+            "-c",
+            "core.autocrlf=false",
+            git_dir.as_str(),
+            tree_dir.as_str(),
+        ];
+        full.extend_from_slice(args);
+        let out = std::process::Command::new("git")
+            .args(&full)
+            .env("GIT_INDEX_FILE", &index)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    with_index(&["add", "--all", "--force", "."])?;
+    let tree = with_index(&["write-tree"])?;
+    if tree != dir {
+        return Err(format!(
+            "the files Software Heritage returned for {commit} hash to tree {tree}, not {dir}"
+        ));
+    }
+
+    // The commit object itself: `commit <size>\0<body>`.
+    let raw = get(&format!("{api}/raw/swh:1:rev:{commit}/"))?;
+    let body = raw
+        .iter()
+        .position(|&b| b == 0)
+        .map_or(&raw[..], |i| &raw[i + 1..]);
+    let body_file = work.join("commit");
+    std::fs::write(&body_file, body).map_err(|e| e.to_string())?;
+    let written = with_index(&[
+        "hash-object",
+        "-t",
+        "commit",
+        "-w",
+        &body_file.display().to_string(),
+    ])?;
+    if written != commit {
+        return Err(format!(
+            "the commit Software Heritage returned hashes to {written}, not {commit}"
+        ));
+    }
+    std::fs::write(repo.join("shallow"), format!("{commit}\n")).map_err(|e| e.to_string())?;
+    with_index(&["update-ref", "refs/heads/main", commit])?;
+    Ok(repo)
+}
+
+/// Cook `swhid` as a flat tarball in the vault; returns its download URL.
+fn cook(client: &reqwest::blocking::Client, api: &str, swhid: &str) -> Result<String, String> {
     let secs = |var: &str, default: u64| {
         std::env::var(var)
             .ok()
@@ -47,47 +159,34 @@ pub fn swh_bare_repo(commit: &str, work: &Path) -> Result<PathBuf, String> {
     };
     let timeout = Duration::from_secs(secs("ROSUP_SWH_TIMEOUT", 600));
     let poll = Duration::from_secs(secs("ROSUP_SWH_POLL", 5));
-    let api = swh_api();
-    let url = format!("{api}/vault/git-bare/swh:1:rev:{commit}/");
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("rosup")
-        .build()
-        .map_err(|e| e.to_string())?;
-
+    let url = format!("{api}/vault/flat/{swhid}/");
+    let status = |req: reqwest::blocking::RequestBuilder| -> Result<VaultStatus, String> {
+        req.send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::text)
+            .map_err(|e| format!("Software Heritage vault request failed: {e}"))
+            .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+    };
     let started = Instant::now();
-    let mut status: VaultStatus = client
-        .post(&url)
-        .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
-        .and_then(reqwest::blocking::Response::text)
-        .map_err(|e| format!("Software Heritage vault request failed: {e}"))
-        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))?;
-    while status.status != "done" {
-        if status.status == "failed" {
+    let mut st = status(client.post(&url))?;
+    while st.status != "done" {
+        if st.status == "failed" {
             return Err(format!(
-                "Software Heritage could not provide {commit}: {}",
-                status.progress_message.unwrap_or_default()
+                "Software Heritage could not provide {swhid}: {}",
+                st.progress_message.unwrap_or_default()
             ));
         }
         if started.elapsed() > timeout {
             return Err(format!(
-                "Software Heritage did not provide {commit} within {}s",
+                "Software Heritage did not provide {swhid} within {}s",
                 timeout.as_secs()
             ));
         }
         std::thread::sleep(poll);
-        status = client
-            .get(&url)
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .and_then(reqwest::blocking::Response::text)
-            .map_err(|e| format!("Software Heritage vault status failed: {e}"))
-            .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))?;
+        st = status(client.get(&url))?;
     }
-    let fetch = status
-        .fetch_url
-        .unwrap_or_else(|| format!("{api}/vault/git-bare/swh:1:rev:{commit}/raw/"));
-    let fetch = if fetch.starts_with('/') {
+    let fetch = st.fetch_url.unwrap_or_else(|| format!("{url}raw/"));
+    Ok(if fetch.starts_with('/') {
         // Relative to the API host.
         let host_end = api
             .find("://")
@@ -96,31 +195,24 @@ pub fn swh_bare_repo(commit: &str, work: &Path) -> Result<PathBuf, String> {
         format!("{}{fetch}", &api[..host_end])
     } else {
         fetch
-    };
-    let bytes = client
-        .get(&fetch)
-        .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
-        .and_then(reqwest::blocking::Response::bytes)
-        .map_err(|e| format!("Software Heritage download failed: {e}"))?;
+    })
+}
 
-    std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
-    let archive = work.join("swh.tar.gz");
-    std::fs::write(&archive, &bytes).map_err(|e| e.to_string())?;
-    let status = std::process::Command::new("tar")
-        .args(["-xzf", "swh.tar.gz"])
-        .current_dir(work)
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
-    if !status.success() {
-        return Err("could not unpack the Software Heritage archive".to_owned());
+fn run(cwd: &Path, cmd: &str, args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new(cmd)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("{cmd}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{cmd} {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
-    std::fs::read_dir(work)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.is_dir() && p.extension().is_some_and(|e| e == "git"))
-        .ok_or_else(|| "the Software Heritage archive holds no bare repository".to_owned())
 }
 
 #[cfg(test)]
@@ -186,47 +278,69 @@ mod tests {
     }
 
     #[test]
-    fn vault_cook_poll_download_unpack() {
+    fn commit_is_restored_from_its_files_and_raw_object() {
         let tmp = tempfile::TempDir::new().unwrap();
-        // A bare repo with one commit, packed like the vault does.
         let src = tmp.path().join("src");
-        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(src.join("sub")).unwrap();
         git(&src, &["init", "-q"]);
         std::fs::write(src.join("f"), "x").unwrap();
+        // In-tree attributes that would rewrite content on `git add`.
+        std::fs::write(src.join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+        std::fs::write(src.join("sub/a.txt"), "line\n").unwrap();
         git(&src, &["add", "."]);
-        git(&src, &["commit", "-qm", "c"]);
+        git(&src, &["commit", "-qm", "first"]);
+        std::fs::write(src.join("f"), "y").unwrap();
+        git(&src, &["commit", "-qam", "second"]);
         let sha = git(&src, &["rev-parse", "HEAD"]);
-        let packdir = tmp.path().join("pack");
-        std::fs::create_dir_all(&packdir).unwrap();
-        let bare_name = format!("swh:1:rev:{sha}.git");
-        git(
-            tmp.path(),
-            &["clone", "-q", "--bare", "src", &format!("pack/{bare_name}")],
-        );
-        let tgz = tmp.path().join("bundle.tar.gz");
+        let dir = git(&src, &["rev-parse", "HEAD^{tree}"]);
+
+        // The flat tarball: the files under `swh:1:dir:<dir>/`.
+        let flat = tmp.path().join("flat");
+        let top = flat.join(format!("swh:1:dir:{dir}"));
+        // Raw bytes, as the archive stores them (no checkout conversion).
+        std::fs::create_dir_all(top.join("sub")).unwrap();
+        for f in ["f", ".gitattributes", "sub/a.txt"] {
+            std::fs::copy(src.join(f), top.join(f)).unwrap();
+        }
+        let tgz = tmp.path().join("flat.tar.gz");
         assert!(
             Command::new("tar")
-                .args(["-czf", tgz.to_str().unwrap(), &bare_name])
-                .current_dir(&packdir)
+                .args(["-czf", tgz.to_str().unwrap(), &format!("swh:1:dir:{dir}")])
+                .current_dir(&flat)
                 .status()
                 .unwrap()
                 .success()
         );
-        let tar_bytes = std::fs::read(&tgz).unwrap();
+        let body = Command::new("git")
+            .args(["cat-file", "commit", &sha])
+            .current_dir(&src)
+            .output()
+            .unwrap()
+            .stdout;
+        let mut raw = format!("commit {}\0", body.len()).into_bytes();
+        raw.extend_from_slice(&body);
 
-        let path = format!("/api/1/vault/git-bare/swh:1:rev:{sha}/");
         let api = serve(vec![
             (
-                "POST /api/1/vault/git-bare/",
+                "GET /api/1/revision/",
+                200,
+                format!(r#"{{"directory":"{dir}"}}"#).into_bytes(),
+            ),
+            (
+                "POST /api/1/vault/flat/",
                 200,
                 br#"{"status":"pending"}"#.to_vec(),
             ),
             (
-                "GET /api/1/vault/git-bare/",
+                "GET /api/1/vault/flat/",
                 200,
-                format!(r#"{{"status":"done","fetch_url":"{path}raw/"}}"#).into_bytes(),
+                format!(
+                    r#"{{"status":"done","fetch_url":"/api/1/vault/flat/swh:1:dir:{dir}/raw/"}}"#
+                )
+                .into_bytes(),
             ),
-            ("GET /api/1/vault/git-bare/", 200, tar_bytes),
+            ("GET /api/1/vault/flat/", 200, std::fs::read(&tgz).unwrap()),
+            ("GET /api/1/raw/swh:1:rev:", 200, raw),
         ]);
         // SAFETY: tests in this module do not read these variables
         // concurrently.
@@ -234,10 +348,24 @@ mod tests {
             std::env::set_var("ROSUP_SWH_API", &api);
             std::env::set_var("ROSUP_SWH_POLL", "0");
         }
-        let bare = swh_bare_repo(&sha, &tmp.path().join("work")).unwrap();
-        assert!(bare.ends_with(&bare_name));
+        let repo = swh_bare_repo(&sha, &tmp.path().join("work")).unwrap();
+        assert_eq!(git(&repo, &["rev-parse", "main"]), sha);
+        assert_eq!(git(&repo, &["show", "main:sub/a.txt"]), "line");
+
+        // A rosup cache clone of it checks out the exact commit.
+        let clone = tmp.path().join("clone.git");
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "--bare",
+                "--quiet",
+                repo.to_str().unwrap(),
+                "clone.git",
+            ],
+        );
         assert_eq!(
-            git(&bare, &["rev-parse", &format!("{sha}^{{commit}}")]),
+            git(&clone, &["rev-parse", &format!("{sha}^{{commit}}")]),
             sha
         );
     }
