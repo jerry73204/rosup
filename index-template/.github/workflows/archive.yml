@@ -1,25 +1,28 @@
-# Hourly: send the Software Heritage save requests the daily job left in
-# recorded/swh-pending.txt because of the rate limit (it resets hourly).
-# Does nothing when the queue is empty.
+# Send the Software Heritage save requests queued in
+# recorded/swh-pending.txt (the daily job queues what its rate limit left).
+# The limit allows about 100 requests an hour, and GitHub's hourly
+# schedules can be hours late, so one run loops: send until rate limited,
+# wait an hour, repeat, until the queue is empty or about five hours have
+# passed. The schedule only restarts it; start it by hand any time.
 name: archive
 
 on:
   schedule:
-    - cron: "47 * * * *"
+    - cron: "47 */6 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One writer at a time, shared with the daily job.
+# One archive run at a time; a run started meanwhile waits.
 concurrency:
-  group: overlay-writes
+  group: archive
   cancel-in-progress: false
 
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 345
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,28 +45,33 @@ jobs:
         if: steps.queue.outputs.pending == 'true'
         run: cargo install --locked --git https://github.com/jerry73204/rosup rosup-index
 
-      - name: Software Heritage save requests
+      - name: Software Heritage save requests, hourly until done
         if: steps.queue.outputs.pending == 'true'
         env:
           SWH_TOKEN: ${{ secrets.SWH_TOKEN }}
-        run: rosup-index archive --urls /dev/null --pending recorded/swh-pending.txt
+        run: |
+          cp recorded/swh-pending.txt "$RUNNER_TEMP/queue-start"
+          deadline=$(( $(date +%s) + 5 * 3600 ))
+          while [ -s recorded/swh-pending.txt ]; do
+            rosup-index archive --urls /dev/null --pending recorded/swh-pending.txt
+            [ -s recorded/swh-pending.txt ] || break
+            [ $(( $(date +%s) + 3660 )) -lt "$deadline" ] || break
+            echo "waiting an hour for the rate limit ($(date -u +%H:%M) UTC)"
+            sleep 3660
+          done
 
+      # Made after the loop: app tokens last one hour.
       - id: token
-        if: steps.queue.outputs.pending == 'true'
+        if: always() && steps.queue.outputs.pending == 'true'
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       - name: Commit the queue
-        if: steps.queue.outputs.pending == 'true'
+        if: always() && steps.queue.outputs.pending == 'true'
         env:
           TOKEN: ${{ steps.token.outputs.token }}
         run: |
-          git config user.name "rosup-index"
-          git config user.email "rosup-index@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git"
-          git add -A recorded
-          git diff --cached --quiet || git commit -m "Software Heritage queue $(date -u +%F)"
-          git pull --rebase --quiet origin main
-          git push --quiet origin HEAD:main
+          [ -f "$RUNNER_TEMP/queue-start" ] || exit 0
+          .github/scripts/commit-queue.sh "$RUNNER_TEMP/queue-start"

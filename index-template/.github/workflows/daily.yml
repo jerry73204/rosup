@@ -22,10 +22,10 @@ env:
   DISTROS: "humble jazzy kilted lyrical rolling"
   MIRROR_OWNER: rosup-mirror
 
-# One writer at a time: this job and the hourly archive job both commit
-# recorded/swh-pending.txt.
+# One daily run at a time. The archive job may run alongside: both change
+# recorded/swh-pending.txt, which .github/scripts/commit-queue.sh merges.
 concurrency:
-  group: overlay-writes
+  group: daily
   cancel-in-progress: false
 
 jobs:
@@ -153,6 +153,7 @@ jobs:
         env:
           SWH_TOKEN: ${{ secrets.SWH_TOKEN }}
         run: |
+          cp recorded/swh-pending.txt "$RUNNER_TEMP/queue-start" 2>/dev/null || : > "$RUNNER_TEMP/queue-start"
           rosup-index archive --urls "$RUNNER_TEMP/new-urls.txt" --pending recorded/swh-pending.txt
 
       - id: queue-token
@@ -167,10 +168,5 @@ jobs:
         env:
           TOKEN: ${{ steps.queue-token.outputs.token }}
         run: |
-          git config user.name "rosup-index"
-          git config user.email "rosup-index@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git"
-          git add -A recorded
-          git diff --cached --quiet || git commit -m "Software Heritage queue $(date -u +%F)"
-          git pull --rebase --quiet origin main
-          git push --quiet origin HEAD:main
+          [ -f "$RUNNER_TEMP/queue-start" ] || exit 0
+          .github/scripts/commit-queue.sh "$RUNNER_TEMP/queue-start"

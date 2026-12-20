@@ -214,7 +214,7 @@ the jobs are the `rosup-index` tool (`crates/rosup-index`):
 | `rosup-index advisories` | GitHub repository advisories (fetched by the workflow with `gh api`) → OSV in `derived/advisories/` |
 | `rosup-index check-yank` | the yank authority rule, from the author's verified emails and push permission |
 | `rosup-index mirror` | third-party release repositories: seeded from the mirror itself (the runner starts empty), fetched from upstream, changed refs pushed in batches of 200, never deleted; moved tags kept as `refs/rosup/moved/<tag>/<date>` |
-| `rosup-index archive` | Software Heritage "Save Code Now" for repositories with new tags, each once; stops at the first rate limit (429) and queues the rest in `recorded/swh-pending.txt` for the next run; an hourly workflow (`archive.yml`) drains the queue |
+| `rosup-index archive` | Software Heritage "Save Code Now" for repositories with new tags, each once; stops at the first rate limit (429) and queues the rest in `recorded/swh-pending.txt` for the next run; the `archive` workflow drains the queue in one long run (send until rate limited, wait an hour, repeat, up to about five hours), because GitHub's hourly schedules can be hours late; both jobs replay their queue changes on the latest `main` (`.github/scripts/commit-queue.sh`) so they can run concurrently |
 | `rosup-index repos`, `release-url` | listings the workflows use |
 
 ```toml
