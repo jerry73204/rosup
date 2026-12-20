@@ -169,13 +169,15 @@ fn mirror_pushes_and_keeps_moved_tags() {
     );
     let cache = w.p("humble-cache.yaml").display().to_string();
     let work = w.p("work").display().to_string();
+    // Every run gets a fresh work directory, as on a CI runner: the
+    // mirror itself must carry the state.
     let args = |today: &'static str| {
         vec![
             "mirror".to_owned(),
             "--cache".into(),
             cache.clone(),
             "--work".into(),
-            work.clone(),
+            w.p(&format!("work-{today}")).display().to_string(),
             "--push".into(),
             push.clone(),
             "--today".into(),
@@ -218,6 +220,14 @@ fn mirror_pushes_and_keeps_moved_tags() {
             ]
         ),
         first
+    );
+
+    // A tag deleted upstream stays in the mirror.
+    git(&w.upstream(), &["tag", "-d", "release/humble/demo/1.0.0-1"]);
+    run(args("2026-12-03"));
+    assert_eq!(
+        git(&target, &["rev-parse", "release/humble/demo/1.0.0-1"]),
+        second
     );
 }
 
@@ -317,7 +327,9 @@ fn archive_posts_save_requests() {
         .env("ROSUP_SWH_API", format!("http://{addr}/api/1"))
         .assert()
         .success()
-        .stdout(predicate::str::contains("2 save request(s) sent, 0 failed"));
+        .stdout(predicate::str::contains(
+            "2 save request(s) sent, 0 failed, 0 left",
+        ));
     let seen = seen.lock().unwrap();
     assert!(
         seen[0]
@@ -350,4 +362,77 @@ fn template_is_a_valid_overlay_and_lists_release_urls() {
         .stdout(predicate::str::contains(
             "github.com--ros2-gbp--core-release",
         ));
+}
+
+/// Serve `statuses.len()` requests, answering each with the next status;
+/// returns the request lines.
+fn swh_server(
+    statuses: Vec<u16>,
+) -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for (stream, status) in listener.incoming().zip(statuses) {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            log.lock().unwrap().push(line.trim().to_owned());
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    (addr, seen)
+}
+
+#[test]
+fn archive_stops_at_the_rate_limit_and_queues_the_rest() {
+    let w = World::new();
+    std::fs::write(
+        w.p("urls.txt"),
+        "https://github.com/acme/a-release.git\nhttps://github.com/acme/a-release.git\n\
+         https://github.com/acme/b-release.git\nhttps://github.com/acme/c-release.git\n",
+    )
+    .unwrap();
+    let pending = "overlay/recorded/swh-pending.txt";
+
+    // a is sent, b hits the rate limit: b and c wait; the duplicate a is
+    // sent once.
+    let (addr, seen) = swh_server(vec![200, 429]);
+    w.cmd(&["archive", "--urls", "urls.txt", "--pending", pending])
+        .env("ROSUP_SWH_API", format!("http://{addr}/api/1"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1 save request(s) sent, 0 failed, 2 left for the next run",
+        ));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(w.p(pending)).unwrap(),
+        "https://github.com/acme/b-release.git\nhttps://github.com/acme/c-release.git\n"
+    );
+
+    // The next run sends the queue first, then its own URL; the queue empties.
+    std::fs::write(w.p("urls.txt"), "https://github.com/acme/d-release.git\n").unwrap();
+    let (addr, seen) = swh_server(vec![200, 200, 200]);
+    w.cmd(&["archive", "--urls", "urls.txt", "--pending", pending])
+        .env("ROSUP_SWH_API", format!("http://{addr}/api/1"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "3 save request(s) sent, 0 failed, 0 left",
+        ));
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].contains("b-release"));
+    assert!(seen[2].contains("d-release"));
+    assert!(!w.p(pending).exists());
 }

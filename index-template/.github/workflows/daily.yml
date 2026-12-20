@@ -1,6 +1,13 @@
 # Daily maintenance of the overlay (docs/design/registry-overlay.md):
 # keywords, release tag records, GitHub advisories, the mirror of
 # third-party release repositories, Software Heritage save requests.
+#
+# One GitHub App (secrets APP_ID, APP_PRIVATE_KEY; permissions Contents,
+# Administration and Workflows read and write) is installed on the mirror
+# organisation (all repositories: creates and pushes mirrors) and on this
+# repository (pushes the daily commits past the ruleset). Its tokens last
+# one hour, so each is made right before the step that uses it, and the
+# metadata is committed before the long mirror step.
 name: daily
 
 on:
@@ -18,26 +25,11 @@ env:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 300
     steps:
-      # One GitHub App (secrets APP_ID, APP_PRIVATE_KEY), installed on the
-      # mirror organisation (all repositories: creates and pushes mirrors)
-      # and on this repository (pushes the daily commit past the ruleset).
-      - id: overlay-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-
-      - id: mirror-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: ${{ env.MIRROR_OWNER }}
-
       - uses: actions/checkout@v4
         with:
-          token: ${{ steps.overlay-token.outputs.token }}
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -46,62 +38,102 @@ jobs:
 
       - name: Fetch rosdistro caches
         run: |
-          mkdir -p caches
+          mkdir -p "$RUNNER_TEMP/caches"
           for d in $DISTROS; do
-            curl -fsSL "https://repo.ros2.org/rosdistro_cache/$d-cache.yaml.gz" | gunzip > "caches/$d-cache.yaml"
+            curl -fsSL "https://repo.ros2.org/rosdistro_cache/$d-cache.yaml.gz" | gunzip > "$RUNNER_TEMP/caches/$d-cache.yaml"
           done
 
       - name: Keywords and release tags
         run: |
-          : > new-urls.txt
+          : > "$RUNNER_TEMP/new-urls.txt"
           for d in $DISTROS; do
-            rosup-index keywords --overlay . --cache "caches/$d-cache.yaml" --distro "$d"
-            rosup-index tags --overlay . --cache "caches/$d-cache.yaml" --distro "$d" --new-urls "new-$d.txt"
-            cat "new-$d.txt" >> new-urls.txt; echo >> new-urls.txt
+            rosup-index keywords --overlay . --cache "$RUNNER_TEMP/caches/$d-cache.yaml" --distro "$d"
+            rosup-index tags --overlay . --cache "$RUNNER_TEMP/caches/$d-cache.yaml" --distro "$d" \
+              --new-urls "$RUNNER_TEMP/new-$d.txt"
+            cat "$RUNNER_TEMP/new-$d.txt" >> "$RUNNER_TEMP/new-urls.txt"; echo >> "$RUNNER_TEMP/new-urls.txt"
           done
 
       - name: GitHub advisories
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p ghsa
-          caches=$(for d in $DISTROS; do printf -- '--cache caches/%s-cache.yaml ' "$d"; done)
+          ghsa="$RUNNER_TEMP/ghsa"; mkdir -p "$ghsa"
+          caches=$(for d in $DISTROS; do printf -- '--cache %s/caches/%s-cache.yaml ' "$RUNNER_TEMP" "$d"; done)
           rosup-index repos $caches | while read -r name url; do
             case "$name" in github.com--*) ;; *) continue ;; esac
             repo=${url#https://github.com/}; repo=${repo%.git}
-            gh api "repos/$repo/security-advisories?state=published" > "ghsa/$name.json" 2>/dev/null \
-              && [ "$(jq length "ghsa/$name.json")" -gt 0 ] || rm -f "ghsa/$name.json"
+            gh api "repos/$repo/security-advisories?state=published" > "$ghsa/$name.json" 2>/dev/null \
+              && [ "$(jq length "$ghsa/$name.json")" -gt 0 ] || rm -f "$ghsa/$name.json"
           done
           for d in $DISTROS; do
-            rosup-index advisories --overlay . --cache "caches/$d-cache.yaml" --distro "$d" --input ghsa
+            rosup-index advisories --overlay . --cache "$RUNNER_TEMP/caches/$d-cache.yaml" --distro "$d" --input "$ghsa"
           done
 
-      - name: Mirror third-party release repositories
-        env:
-          GH_TOKEN: ${{ steps.mirror-token.outputs.token }}
-        run: |
-          caches=$(for d in $DISTROS; do printf -- '--cache caches/%s-cache.yaml ' "$d"; done)
-          rosup-index mirror $caches --work "$RUNNER_TEMP/mirrors" --list | while read -r name url; do
-            gh repo view "$MIRROR_OWNER/$name" >/dev/null 2>&1 \
-              || gh repo create "$MIRROR_OWNER/$name" --public --description "Mirror of $url (rosup)"
-          done
-          rosup-index mirror $caches --work "$RUNNER_TEMP/mirrors" \
-            --push "https://x-access-token:${GH_TOKEN}@github.com/$MIRROR_OWNER/{host}--{org}--{repo}.git"
+      - id: metadata-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
-      - name: Software Heritage save requests
+      - name: Commit the metadata
         env:
-          SWH_TOKEN: ${{ secrets.SWH_TOKEN }}
-        run: rosup-index archive --urls new-urls.txt
-
-      - name: Commit
+          TOKEN: ${{ steps.metadata-token.outputs.token }}
         run: |
-          rm -rf caches ghsa new-*.txt new-urls.txt
           git config user.name "rosup-index"
           git config user.email "rosup-index@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git"
           git add -A derived recorded
           git diff --cached --quiet || git commit -m "Daily update $(date -u +%F)"
           # A pull request merged during the run moves main; human changes
           # touch curated/, the job derived/ and recorded/, so this rebases
           # cleanly.
           git pull --rebase --quiet origin main
-          git push
+          git push --quiet origin HEAD:main
+
+      - id: mirror-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ env.MIRROR_OWNER }}
+
+      - name: Mirror third-party release repositories
+        env:
+          GH_TOKEN: ${{ steps.mirror-token.outputs.token }}
+        run: |
+          caches=$(for d in $DISTROS; do printf -- '--cache %s/caches/%s-cache.yaml ' "$RUNNER_TEMP" "$d"; done)
+          rosup-index mirror $caches --work "$RUNNER_TEMP/mirrors" --list | while read -r name url; do
+            gh repo view "$MIRROR_OWNER/$name" >/dev/null 2>&1 \
+              || gh repo create "$MIRROR_OWNER/$name" --public --description "Mirror of $url (rosup)"
+          done
+          # Seeds each mirror from rosup-mirror, updates it from upstream and
+          # pushes the changed refs in batches. A run that outlives the token
+          # leaves the rest for the next run.
+          rosup-index mirror $caches --work "$RUNNER_TEMP/mirrors" \
+            --push "https://x-access-token:${GH_TOKEN}@github.com/$MIRROR_OWNER/{host}--{org}--{repo}.git"
+
+      - name: Software Heritage save requests
+        env:
+          SWH_TOKEN: ${{ secrets.SWH_TOKEN }}
+        run: |
+          rosup-index archive --urls "$RUNNER_TEMP/new-urls.txt" --pending recorded/swh-pending.txt
+
+      - id: queue-token
+        if: always()
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Commit the archive queue
+        if: always()
+        env:
+          TOKEN: ${{ steps.queue-token.outputs.token }}
+        run: |
+          git config user.name "rosup-index"
+          git config user.email "rosup-index@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git add -A recorded
+          git diff --cached --quiet || git commit -m "Software Heritage queue $(date -u +%F)"
+          git pull --rebase --quiet origin main
+          git push --quiet origin HEAD:main

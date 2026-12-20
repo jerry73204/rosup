@@ -114,6 +114,10 @@ enum Command {
         /// File with one repository URL per line
         #[arg(long)]
         urls: PathBuf,
+        /// Queue of URLs not yet sent (rate limit): read first, then
+        /// rewritten with what is still unsent
+        #[arg(long)]
+        pending: Option<PathBuf>,
     },
 }
 
@@ -149,7 +153,7 @@ fn main() -> eyre::Result<()> {
             &today.unwrap_or_else(today_utc),
             list,
         ),
-        Command::Archive { urls } => archive::run(&urls),
+        Command::Archive { urls, pending } => archive::run(&urls, pending.as_deref()),
         Command::ReleaseUrl { cache, package } => {
             let cache = load_cache(&cache)?;
             let url = cache

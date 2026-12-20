@@ -1,6 +1,12 @@
 //! Git mirrors of release repositories outside `ros2-gbp`. Never prunes:
 //! deleted upstream refs stay, and a tag that upstream moved keeps its old
 //! commit as `refs/rosup/moved/<tag>/<date>`.
+//!
+//! The work directory is scratch (a CI runner starts empty), so the mirror
+//! itself is the state: a missing local copy is cloned from the push target
+//! first, then updated from upstream. Pushes send only the refs that differ
+//! from the target, a batch at a time (GitHub rejects or times out on a
+//! single push of thousands of refs), and never delete.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -78,6 +84,57 @@ pub fn update(dir: &Path, url: &str, today: &str) -> eyre::Result<Vec<String>> {
     Ok(moved)
 }
 
+/// Refs pushed per `git push`.
+const PUSH_BATCH: usize = 200;
+
+/// Seed the missing local copy `dir` from the mirror `target`, if it has
+/// any refs. Returns whether it did.
+fn seed_from_mirror(dir: &Path, target: &str) -> bool {
+    let parent = dir.parent().unwrap_or(Path::new("."));
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    let ok = crate::git(
+        parent,
+        &[
+            "clone",
+            "--quiet",
+            "--mirror",
+            target,
+            &dir.display().to_string(),
+        ],
+    )
+    .is_ok()
+        && refs(dir, "refs/").is_ok_and(|r| !r.is_empty());
+    if !ok {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    ok
+}
+
+/// Push every local ref that the target lacks or has at another commit.
+fn push_changed(dir: &Path, target: &str) -> eyre::Result<usize> {
+    let remote: BTreeMap<String, String> = crate::git(dir, &["ls-remote", target])?
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(sha, r)| (r.to_owned(), sha.to_owned()))
+        .collect();
+    let mut changed: Vec<String> = refs(dir, "refs/")?
+        .into_iter()
+        .filter(|(r, sha)| !r.starts_with("refs/rosup/incoming/") && remote.get(r) != Some(sha))
+        .map(|(r, _)| r)
+        .collect();
+    // Branches first, so the target gets a default branch early.
+    changed.sort_by_key(|r| !r.starts_with("refs/heads/"));
+    for batch in changed.chunks(PUSH_BATCH) {
+        let mut args = vec!["push", "--quiet", "--force", target];
+        let specs: Vec<String> = batch.iter().map(|r| format!("{r}:{r}")).collect();
+        args.extend(specs.iter().map(String::as_str));
+        crate::git(dir, &args)?;
+    }
+    Ok(changed.len())
+}
+
 pub fn run(
     caches: &[std::path::PathBuf],
     work: &Path,
@@ -101,6 +158,12 @@ pub fn run(
             continue;
         }
         let dir = work.join(format!("{name}.git"));
+        let target = push.map(|p| mirror_url(p, url).expect("third-party URL"));
+        if let Some(target) = &target
+            && !dir.exists()
+        {
+            seed_from_mirror(&dir, target);
+        }
         match update(&dir, url, today) {
             Ok(moved) => {
                 for tag in moved {
@@ -113,15 +176,14 @@ pub fn run(
                 continue;
             }
         }
-        if let Some(pattern) = push {
-            let target = mirror_url(pattern, url).expect("third-party URL");
+        if let Some(target) = &target {
             if let Some(local) = target.strip_prefix("file://")
                 && !Path::new(local).exists()
             {
                 std::fs::create_dir_all(local)?;
                 crate::git(Path::new(local), &["init", "--quiet", "--bare"])?;
             }
-            if let Err(e) = crate::git(&dir, &["push", "--quiet", "--mirror", &target]) {
+            if let Err(e) = push_changed(&dir, target) {
                 eprintln!("warning: {name}: {e}");
                 failed += 1;
             }

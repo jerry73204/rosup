@@ -195,6 +195,7 @@ rosup-index/
     advisories/GHSA-*.json           # imported GitHub advisories (OSV)
   recorded/                          # written only by the job; append-only
     tags/<distro>/<repository>.toml  # release tag → first-seen commit
+    swh-pending.txt                  # Software Heritage requests not yet sent
   curated/                           # written by people through pull requests
     yanks/<distro>/<pkg>.toml
     advisories/ROS-YYYY-NNNN.json    # OSV format
@@ -212,8 +213,8 @@ the jobs are the `rosup-index` tool (`crates/rosup-index`):
 | `rosup-index tags` | `git ls-remote` of every release repository; appends new tags to `recorded/tags/` |
 | `rosup-index advisories` | GitHub repository advisories (fetched by the workflow with `gh api`) → OSV in `derived/advisories/` |
 | `rosup-index check-yank` | the yank authority rule, from the author's verified emails and push permission |
-| `rosup-index mirror` | fetch and `push --mirror` of third-party release repositories; moved tags kept as `refs/rosup/moved/<tag>/<date>` |
-| `rosup-index archive` | Software Heritage "Save Code Now" for repositories with new tags |
+| `rosup-index mirror` | third-party release repositories: seeded from the mirror itself (the runner starts empty), fetched from upstream, changed refs pushed in batches of 200, never deleted; moved tags kept as `refs/rosup/moved/<tag>/<date>` |
+| `rosup-index archive` | Software Heritage "Save Code Now" for repositories with new tags, each once; stops at the first rate limit (429) and queues the rest in `recorded/swh-pending.txt` for the next run |
 | `rosup-index repos`, `release-url` | listings the workflows use |
 
 ```toml
@@ -450,12 +451,15 @@ Decided 2026-12-14:
 Decided 2026-12-19: two GitHub organisations, `rosup-index` (the overlay
 repository `rosup-index/index`) and `rosup-mirror` (the mirrors), kept
 apart so the mirror job's administration rights never reach the overlay.
-The daily job authenticates as one GitHub App (secrets `APP_ID`,
-`APP_PRIVATE_KEY`; optional `SWH_TOKEN`) installed on all of
+The daily job authenticates as one GitHub App (`rosup-index-bot`;
+permissions Contents, Administration and Workflows read and write, the
+last because mirrored repositories contain workflow files; secrets
+`APP_ID`, `APP_PRIVATE_KEY`; optional `SWH_TOKEN`) installed on all of
 `rosup-mirror` and on `rosup-index/index`, where it bypasses the `main`
 ruleset. Takedown and security reports go through private vulnerability
 reporting on `rosup-index/index`. `DEFAULT_LOCATION` is set once the
-overlay is pushed.
+overlay is pushed. App tokens last one hour, so the workflow makes each
+right before its step and commits the metadata before the mirror step.
 
 ## Implementation
 
