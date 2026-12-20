@@ -97,6 +97,7 @@ impl Project {
             source: e,
         })?;
 
+        config.resolve.validate()?;
         if let Some(ws) = &config.workspace {
             warn_overlapping_excludes(&ws.exclude);
         }

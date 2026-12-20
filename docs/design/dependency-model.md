@@ -211,8 +211,8 @@ full picture, e.g. `rosup tree`) adds Category 1 back.
 `Resolver::resolve_one()` in `resolver/mod.rs` checks, in order:
 
 ```
-1. [resolve.overrides]      → Category 2  (Override)
-2. [[resolve.sources]]      → Category 2b (ReposSource)
+1. [resolve.overrides]      → Category 2  (Override: `git`; `source` pins to one repository, `ros` skips 2)
+2. [[resolve.sources]]      → Category 2b (ReposSource, or Release/Source from an index repository), in listed order
 3. Ament installed?         → Category 3  (Ament)
 4. rosdep binary?           → Category 4  (Binary)     skipped when source-preference = "source" or --source-only
 5. rosdistro source?        → Category 5  (Source)     skipped when source-preference = "binary"
@@ -221,7 +221,9 @@ full picture, e.g. `rosup tree`) adds Category 1 back.
 
 Explicit configuration (overrides, registered sources) wins over anything
 installed: if you configure a fork, it is used even when the package is
-already in `/opt/ros`. `ignore-deps` applies only to external deps; members
+already in `/opt/ros`. After classification, `Resolver::finish_plan()`
+records packages a repository shadows and switches ROS binary deps that
+depend on them to release-tag builds (`repositories.md`, R4 and R5). `ignore-deps` applies only to external deps; members
 are excluded with `[workspace] exclude`.
 
 Which of the planned deps still need work on this machine is decided by

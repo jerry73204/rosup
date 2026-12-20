@@ -136,17 +136,33 @@ ignore-deps = ["roscpp", "catkin", "blickfeld-scanner"]
 
 ### `[[resolve.sources]]`
 
-Register additional source registries — `.repos` files or direct git repos —
-as dependency sources. Packages from these sources are resolved before rosdep
-and rosdistro, acting like Cargo's `[patch]`.
+Register repositories — `.repos` files, rosdistro indexes, or direct git
+repos — as dependency sources. Repositories are tried in the order listed,
+before the ament environment, rosdep, and rosdistro (stock ROS, the
+implicit last repository named `ros`). The first repository that provides
+a package supplies it, whatever the versions. See
+`docs/design/repositories.md`.
 
-Only repos that provide packages needed by the workspace are cloned.
+Only repos that provide packages needed by the workspace are checked out;
+discovering what a `.repos` or git repository holds clones each repository
+bare and shallow into the shared cache.
 
 ```toml
-# .repos file source (multiple repos)
+# .repos file: path relative to the project root, file:// URL, or http(s) URL
 [[resolve.sources]]
 name = "autoware"
-repos = "autoware.repos"     # path relative to workspace root
+repos = "autoware.repos"
+
+# Remote .repos file, limited to some packages
+[[resolve.sources]]
+name     = "nano-ros-ports"
+repos    = "https://…/nros13/nano-ros-ports.repos"
+packages = ["tf2", "tf2_*", "angles", "tl_expected"]
+
+# rosdistro index (a private or vendor registry)
+[[resolve.sources]]
+name  = "acme"
+index = "https://git.acme.example/rosdistro/raw/main/index-v4.yaml"
 
 # Direct git repo source (Cargo-style)
 [[resolve.sources]]
@@ -155,43 +171,62 @@ git = "https://github.com/myfork/navigation2.git"
 branch = "humble"            # or tag = "1.5.0" or rev = "abc123"
 ```
 
-| Field    | Type   | Required | Description                                          |
-|----------|--------|----------|------------------------------------------------------|
-| `name`   | string | yes      | Human-readable name for this source                  |
-| `repos`  | string | no*      | Path to a `.repos` file (relative to workspace root) |
-| `git`    | string | no*      | Git clone URL                                        |
-| `branch` | string | no       | Branch to checkout (with `git`)                      |
-| `tag`    | string | no       | Tag to checkout (with `git`)                         |
-| `rev`    | string | no       | Exact commit SHA (with `git`)                        |
+| Field      | Type     | Required | Description |
+|------------|----------|----------|-------------|
+| `name`     | string   | yes      | Repository name, used in pins, output, and `rosup.lock`. `ros` is reserved. |
+| `repos`    | string   | no*      | `.repos` file: path, `file://` URL, or `http(s)://` URL. Remote files are cached for 24 h (`--refresh` refetches; `--offline` uses the cache). |
+| `index`    | string   | no*      | rosdistro `index-v4.yaml`: path or URL. The distro entry needs a `distribution_cache`. |
+| `distro`   | string   | no       | Distribution of `index` (default: the project's `ros-distro`) |
+| `git`      | string   | no*      | Git clone URL; its `package.xml` files are discovered like a `.repos` entry |
+| `branch`   | string   | no       | Branch to checkout (with `git`) |
+| `tag`      | string   | no       | Tag to checkout (with `git`) |
+| `rev`      | string   | no       | Exact commit SHA (with `git`) |
+| `packages` | string[] | no       | Package name patterns (`*` = any characters) this repository may supply; default all |
 
-\* Exactly one of `repos` or `git` must be set.
+\* Exactly one of `repos`, `index`, or `git` must be set.
+
+When a repository supplies a package stock ROS also has, `rosup resolve`
+prints a note, and `rosup.lock` records `repository = "<name>"`. ROS binary
+deps that depend on a shadowed package are built from their release tags
+instead; installed ones get a warning.
 
 Manage sources via the CLI:
 
 ```bash
 rosup source add --repos autoware.repos --name autoware
+rosup source add --repos https://…/nano-ros-ports.repos --packages 'tf2,tf2_*' --name ports
+rosup source add --index https://git.acme.example/rosdistro/index-v4.yaml --name acme
 rosup source add --git https://github.com/myfork/nav2.git --branch humble --name my-nav2
-rosup source list
+rosup source list      # in priority order, ending with `ros`
 rosup source remove my-nav2
 ```
 
+`rosup source add` appends; edit `rosup.toml` to change the order.
+
 ### `[resolve.overrides.<dep_name>]`
 
-Override resolution for a specific dependency. Forces source pull from the
-given repository instead of using rosdep or the default rosdistro entry.
+Override resolution for a specific dependency: build it from a fork
+(`git`), or take it from one repository only (`source`).
 
 ```toml
 [resolve.overrides.nav2_core]
 git = "https://github.com/myfork/navigation2.git"
 branch = "my-fix"
 rev = "abc1234"     # optional: pin to exact commit
+
+[resolve.overrides]
+tf2_ros = { source = "ros" }            # stock ROS, skipping every repository
+angles  = { source = "nano-ros-ports" } # this repository only
 ```
 
 | Field    | Type   | Required | Description                          |
 |----------|--------|----------|--------------------------------------|
-| `git`    | string | yes      | Git repository URL                   |
-| `branch` | string | no       | Branch name. Default: repo default   |
-| `rev`    | string | no       | Exact commit hash. Overrides branch  |
+| `git`    | string | no*      | Git repository URL                   |
+| `branch` | string | no       | Branch name (with `git`). Default: repo default |
+| `rev`    | string | no       | Exact commit hash (with `git`). Overrides branch |
+| `source` | string | no*      | A `[[resolve.sources]]` name, or `ros` for stock ROS. A repository that does not provide the package leaves it unresolved. |
+
+\* Exactly one of `git` or `source` must be set.
 
 ### `[build]`
 

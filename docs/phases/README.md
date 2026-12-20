@@ -13,13 +13,13 @@ orders the open items across phases.
 | [5](5-cli-ux.md) | CLI discovery and ergonomics: search, clone, tree, list, completions | Done |
 | [6](6-toolchain-and-registry.md) | Toolchain and registry: `rosup distro`, private rosdep keys, publish, private debs, metadata overlay | Done |
 | [7](7-testing.md) | Testing: harness, edge cases, native compatibility suite | Done |
+| [8](8-repositories.md) | Repositories: several package sources with priority, scope, pins, shadowing | Done |
 
 ## Roadmap
 
 Open items in suggested order. Items on the same line are independent.
 
-No open work items. Publishing the overlay (`index-template/`) and its
-mirror organisation waits for the ownership decision below.
+No open work items.
 
 Decided 2026-12-14:
 
@@ -27,7 +27,8 @@ Decided 2026-12-14:
    (3.8, done).
 2. Support beyond Ubuntu stays future work.
 
-Open: who owns the overlay and mirror organisations (6.6).
+Decided 2026-12-19: the overlay lives at `rosup-index/index`, mirrors in the
+`rosup-mirror` organisation (6.6).
 
 ## Former phase numbers
 

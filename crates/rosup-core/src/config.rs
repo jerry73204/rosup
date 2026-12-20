@@ -108,29 +108,43 @@ pub struct ResolveConfig {
     pub registry_overlay: Option<crate::registry::fetch::OverlaySetting>,
 }
 
-/// A named source registry — either a `.repos` file or a direct git repo.
+/// A named repository of packages: a `.repos` file, a rosdistro index, or a
+/// direct git repo (`docs/design/repositories.md`).
 ///
-/// Exactly one of `repos` or `git` must be set.
+/// Exactly one of `repos`, `index`, or `git` must be set. Repositories are
+/// tried in the order they are listed; the first that provides a package
+/// supplies it.
 ///
 /// ```toml
-/// # .repos file (multiple repos)
+/// # .repos file (multiple repos), path or URL
 /// [[resolve.sources]]
 /// name = "autoware"
 /// repos = "autoware.repos"
+///
+/// # rosdistro index
+/// [[resolve.sources]]
+/// name = "acme"
+/// index = "https://git.acme.example/rosdistro/raw/main/index-v4.yaml"
 ///
 /// # Direct git repo (Cargo-style)
 /// [[resolve.sources]]
 /// name = "my-fork"
 /// git = "https://github.com/myfork/navigation2.git"
 /// branch = "humble"       # or tag = "1.5.0" or rev = "abc123"
+/// packages = ["nav2_*"]   # optional scope
 /// ```
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRepo {
-    /// Human-readable name for this source.
+    /// Name of this repository, used in pins, output, and `rosup.lock`.
     pub name: String,
-    /// Path to a .repos file (relative to workspace root).
+    /// A .repos file: a path relative to the project root, a `file://`
+    /// URL, or an `http(s)://` URL.
     pub repos: Option<String>,
+    /// A rosdistro index (`index-v4.yaml`): path or URL.
+    pub index: Option<String>,
+    /// Distribution of `index` to use (default: the project's distro).
+    pub distro: Option<String>,
     /// Git clone URL (direct repo source).
     pub git: Option<String>,
     /// Branch to checkout (only with `git`).
@@ -139,6 +153,104 @@ pub struct SourceRepo {
     pub tag: Option<String>,
     /// Exact commit to checkout (only with `git`).
     pub rev: Option<String>,
+    /// Package name patterns (`*` matches any run of characters) this
+    /// repository may supply. Empty means every package it holds.
+    #[serde(default)]
+    pub packages: Vec<String>,
+}
+
+/// Name of the implicit last repository: stock ROS (ament environment,
+/// rosdep, rosdistro).
+pub const STOCK_REPOSITORY: &str = "ros";
+
+impl SourceRepo {
+    /// Whether this repository may supply `pkg` (its `packages` scope).
+    pub fn in_scope(&self, pkg: &str) -> bool {
+        self.packages.is_empty() || self.packages.iter().any(|p| glob_match(p, pkg))
+    }
+}
+
+/// Match `name` against `pattern`, where `*` matches any run of characters.
+pub fn glob_match(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !name.starts_with(first) || name.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    if !name.ends_with(last) {
+        return false;
+    }
+    for part in &parts[1..parts.len() - 1] {
+        match rest.find(part) {
+            Some(i) => rest = &rest[i + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+impl ResolveConfig {
+    /// Check the `[[resolve.sources]]` and `[resolve.overrides]` entries
+    /// that serde cannot check on its own.
+    pub fn validate(&self) -> eyre::Result<()> {
+        let mut names = std::collections::HashSet::new();
+        for src in &self.sources {
+            if src.name == STOCK_REPOSITORY {
+                eyre::bail!(
+                    "[[resolve.sources]] name `{STOCK_REPOSITORY}` is reserved for stock ROS"
+                );
+            }
+            if !names.insert(src.name.as_str()) {
+                eyre::bail!("[[resolve.sources]] name `{}` is used twice", src.name);
+            }
+            let kinds = [&src.repos, &src.index, &src.git]
+                .iter()
+                .filter(|k| k.is_some())
+                .count();
+            if kinds != 1 {
+                eyre::bail!(
+                    "[[resolve.sources]] `{}` must set exactly one of `repos`, `index`, `git`",
+                    src.name
+                );
+            }
+            if src.git.is_none() && (src.branch.is_some() || src.tag.is_some() || src.rev.is_some())
+            {
+                eyre::bail!(
+                    "[[resolve.sources]] `{}`: `branch`, `tag`, `rev` need `git`",
+                    src.name
+                );
+            }
+            if src.index.is_none() && src.distro.is_some() {
+                eyre::bail!("[[resolve.sources]] `{}`: `distro` needs `index`", src.name);
+            }
+        }
+        for (pkg, ov) in &self.overrides {
+            match (&ov.git, &ov.source) {
+                (Some(_), None) => {}
+                (None, Some(source)) => {
+                    if ov.branch.is_some() || ov.rev.is_some() {
+                        eyre::bail!(
+                            "[resolve.overrides.{pkg}]: `branch` and `rev` need `git`, not `source`"
+                        );
+                    }
+                    if source != STOCK_REPOSITORY && !names.contains(source.as_str()) {
+                        eyre::bail!(
+                            "[resolve.overrides.{pkg}]: no [[resolve.sources]] named `{source}` \
+                             (use `{STOCK_REPOSITORY}` for stock ROS)"
+                        );
+                    }
+                }
+                _ => {
+                    eyre::bail!("[resolve.overrides.{pkg}] must set exactly one of `git`, `source`")
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -168,9 +280,13 @@ pub enum SourceRef {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct DepOverride {
-    pub git: String,
+    /// Fork to build the package from.
+    pub git: Option<String>,
     pub branch: Option<String>,
     pub rev: Option<String>,
+    /// Take the package from this `[[resolve.sources]]` repository only;
+    /// `"ros"` skips every listed repository.
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -372,8 +488,66 @@ branch = "my-fix"
 "#,
         );
         let ov = &cfg.resolve.overrides["nav2_core"];
-        assert_eq!(ov.git, "https://github.com/fork/nav2.git");
+        assert_eq!(ov.git.as_deref(), Some("https://github.com/fork/nav2.git"));
         assert_eq!(ov.branch.as_deref(), Some("my-fix"));
+    }
+
+    fn validate(s: &str) -> eyre::Result<()> {
+        parse(&format!("[package]\nname = \"p\"\n{s}"))
+            .resolve
+            .validate()
+    }
+
+    #[test]
+    fn repositories_and_pins_are_validated() {
+        let ok = r#"
+[[resolve.sources]]
+name = "ports"
+repos = "https://example.com/ports.repos"
+packages = ["tf2*", "angles"]
+
+[[resolve.sources]]
+name = "acme"
+index = "index-v4.yaml"
+distro = "humble"
+
+[resolve.overrides]
+tf2_ros = { source = "ros" }
+angles = { source = "ports" }
+"#;
+        validate(ok).unwrap();
+        let cfg = parse(&format!("[package]\nname = \"p\"\n{ok}"));
+        assert!(cfg.resolve.sources[0].in_scope("tf2_eigen"));
+        assert!(!cfg.resolve.sources[0].in_scope("rclcpp"));
+        assert!(cfg.resolve.sources[1].in_scope("anything"));
+
+        for bad in [
+            "[[resolve.sources]]\nname = \"ros\"\nrepos = \"a.repos\"\n",
+            "[[resolve.sources]]\nname = \"a\"\nrepos = \"a.repos\"\ngit = \"u\"\n",
+            "[[resolve.sources]]\nname = \"a\"\n",
+            "[[resolve.sources]]\nname = \"a\"\nrepos = \"a.repos\"\nbranch = \"x\"\n",
+            "[[resolve.sources]]\nname = \"a\"\nrepos = \"a.repos\"\ndistro = \"humble\"\n",
+            "[[resolve.sources]]\nname = \"a\"\nrepos = \"a.repos\"\n\
+             [[resolve.sources]]\nname = \"a\"\nrepos = \"b.repos\"\n",
+            "[resolve.overrides]\nx = { source = \"nope\" }\n",
+            "[resolve.overrides]\nx = { source = \"ros\", git = \"u\" }\n",
+            "[resolve.overrides]\nx = { branch = \"b\" }\n",
+        ] {
+            assert!(validate(bad).is_err(), "accepted: {bad}");
+        }
+    }
+
+    #[test]
+    fn glob_patterns() {
+        assert!(glob_match("tf2", "tf2"));
+        assert!(!glob_match("tf2", "tf2_ros"));
+        assert!(glob_match("tf2_*", "tf2_ros"));
+        assert!(!glob_match("tf2_*", "tf2"));
+        assert!(glob_match("*_msgs", "geometry_msgs"));
+        assert!(glob_match("a*b*c", "aXbYc"));
+        assert!(!glob_match("a*b*c", "aXcYb"));
+        assert!(glob_match("*", "x"));
+        assert!(!glob_match("ab*ba", "aba"));
     }
 
     #[test]

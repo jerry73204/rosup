@@ -1,5 +1,9 @@
 # Source Repos — `.repos` file and git repo integration
 
+Several repositories in one project (order, scope, pins, index
+repositories, remote `.repos` files, shadowing) are covered by
+`repositories.md`, which extends this document.
+
 ## Prior art
 
 ### Cargo: `[patch]` and source replacement

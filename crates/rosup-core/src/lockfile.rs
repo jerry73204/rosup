@@ -102,6 +102,10 @@ pub struct LockedDep {
     /// Package version provided by this source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The `[[resolve.sources]]` repository that supplies the dep; absent
+    /// for stock ROS (`repositories.md`, R4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 /// Which locked dependencies to ignore while resolving.
@@ -237,6 +241,7 @@ impl Lockfile {
                     } else {
                         None
                     },
+                    repository: dep.repository.clone(),
                 }
             })
             .collect();
@@ -269,7 +274,11 @@ impl Lockfile {
                 continue;
             };
             let (source, url, git_ref) = describe(&dep.method);
-            if source == LockedSource::System || locked.source != source || locked.url != url {
+            if source == LockedSource::System
+                || locked.source != source
+                || locked.url != url
+                || locked.repository != dep.repository
+            {
                 continue;
             }
             match &mut dep.method {
@@ -327,6 +336,18 @@ impl Lockfile {
         for d in &other.dependencies {
             match self.get(&d.name) {
                 None => out.push(format!("dependency added: {}", d.name)),
+                Some(l) if l.repository != d.repository => {
+                    let name = |r: &Option<String>| {
+                        r.clone()
+                            .unwrap_or_else(|| crate::config::STOCK_REPOSITORY.to_owned())
+                    };
+                    out.push(format!(
+                        "dependency {} repository changed: {} → {}",
+                        d.name,
+                        name(&l.repository),
+                        name(&d.repository)
+                    ));
+                }
                 Some(l) if l.source != d.source || l.url != d.url || l.git_ref != d.git_ref => {
                     out.push(format!("dependency {} source changed", d.name));
                 }
@@ -354,6 +375,7 @@ mod tests {
             method,
             version: None,
             locked_commit: None,
+            repository: None,
         }
     }
 
@@ -383,6 +405,7 @@ mod tests {
                 ),
             ],
             unresolved: vec![],
+            ..ResolutionPlan::default()
         }
     }
 
@@ -453,6 +476,7 @@ mod tests {
                 release("release/humble/nav2_core/1.1.20-1", "1.1.20-1"),
             )],
             unresolved: vec![],
+            ..ResolutionPlan::default()
         };
         lock.apply(&mut plan, &Update::None);
         let d = &plan.resolved[0];
@@ -476,6 +500,7 @@ mod tests {
                 release("release/humble/nav2_core/1.1.20-1", "1.1.20-1"),
             )],
             unresolved: vec![],
+            ..ResolutionPlan::default()
         };
         lock.apply(&mut plan, &Update::Only(vec!["nav2_core".into()]));
         assert_eq!(plan.resolved[0].locked_commit, None);
@@ -493,6 +518,7 @@ mod tests {
             git_ref: Some("main".into()),
             commit: Some("def".into()),
             version: None,
+            repository: None,
         });
         let over = |branch: &str| ResolutionMethod::Override {
             url: "https://x/fork.git".into(),
@@ -502,6 +528,7 @@ mod tests {
         let mut plan = ResolutionPlan {
             resolved: vec![dep("fork", over("main"))],
             unresolved: vec![],
+            ..ResolutionPlan::default()
         };
         lock.apply(&mut plan, &Update::None);
         assert_eq!(plan.resolved[0].locked_commit.as_deref(), Some("def"));
@@ -509,6 +536,7 @@ mod tests {
         let mut plan = ResolutionPlan {
             resolved: vec![dep("fork", over("fix-branch"))],
             unresolved: vec![],
+            ..ResolutionPlan::default()
         };
         lock.apply(&mut plan, &Update::None);
         assert_eq!(plan.resolved[0].locked_commit, None, "edited override wins");
@@ -528,6 +556,7 @@ mod tests {
             git_ref: None,
             commit: None,
             version: None,
+            repository: None,
         });
         new.packages[0].version = "0.2.0".into();
         // Commit-only changes are not drift.

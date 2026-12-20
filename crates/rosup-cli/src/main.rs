@@ -545,13 +545,20 @@ fn resolver_error(err: ResolverError, install: &ResolveArgs) -> color_eyre::eyre
 
 #[derive(Subcommand)]
 enum SourceAction {
-    /// Register a .repos file or git repo as a dependency source
+    /// Register a repository (.repos file, rosdistro index, or git repo) as
+    /// a dependency source, after the ones already listed
     Add {
-        /// Path to a .repos file (relative to workspace root)
-        #[arg(long, conflicts_with_all = ["git"])]
+        /// .repos file: path relative to the project root, or URL
+        #[arg(long, conflicts_with_all = ["git", "index"])]
         repos: Option<String>,
+        /// rosdistro index (index-v4.yaml): path or URL
+        #[arg(long, conflicts_with_all = ["git", "repos"])]
+        index: Option<String>,
+        /// Distribution of --index (default: the project's distro)
+        #[arg(long, requires = "index")]
+        distro: Option<String>,
         /// Git clone URL
-        #[arg(long, conflicts_with = "repos")]
+        #[arg(long, conflicts_with_all = ["repos", "index"])]
         git: Option<String>,
         /// Branch (with --git)
         #[arg(long, requires = "git")]
@@ -562,6 +569,10 @@ enum SourceAction {
         /// Commit SHA (with --git)
         #[arg(long, requires = "git")]
         rev: Option<String>,
+        /// Only take these packages from the repository (`*` patterns;
+        /// repeat or separate with commas)
+        #[arg(long, value_delimiter = ',')]
+        packages: Vec<String>,
         /// Name for this source
         #[arg(long)]
         name: String,
@@ -1644,8 +1655,20 @@ fn cmd_source(action: SourceAction) -> Result<()> {
                 println!("No sources registered.");
             } else {
                 for src in &project.config.resolve.sources {
+                    let scope = if src.packages.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (packages: {})", src.packages.join(", "))
+                    };
                     if let Some(repos) = &src.repos {
-                        println!("{}: repos = {repos}", src.name);
+                        println!("{}: repos = {repos}{scope}", src.name);
+                    } else if let Some(index) = &src.index {
+                        let distro = src
+                            .distro
+                            .as_deref()
+                            .map(|d| format!(" ({d})"))
+                            .unwrap_or_default();
+                        println!("{}: index = {index}{distro}{scope}", src.name);
                     } else if let Some(git) = &src.git {
                         let ver = src
                             .rev
@@ -1653,20 +1676,31 @@ fn cmd_source(action: SourceAction) -> Result<()> {
                             .or(src.tag.as_deref())
                             .or(src.branch.as_deref())
                             .unwrap_or("HEAD");
-                        println!("{}: git = {git} @ {ver}", src.name);
+                        println!("{}: git = {git} @ {ver}{scope}", src.name);
                     }
                 }
+                println!(
+                    "{}: stock ROS (ament environment, rosdep, rosdistro), tried last",
+                    rosup_core::config::STOCK_REPOSITORY
+                );
             }
         }
         SourceAction::Add {
             repos,
+            index,
+            distro,
             git,
             branch,
             tag,
             rev,
+            packages,
             name,
         } => {
-            // Check for duplicate name.
+            if name == rosup_core::config::STOCK_REPOSITORY {
+                color_eyre::eyre::bail!(
+                    "source name `{name}` is reserved for stock ROS; choose another"
+                );
+            }
             if project
                 .config
                 .resolve
@@ -1676,71 +1710,57 @@ fn cmd_source(action: SourceAction) -> Result<()> {
             {
                 color_eyre::eyre::bail!("source `{name}` already registered");
             }
+            if repos.is_none() && index.is_none() && git.is_none() {
+                color_eyre::eyre::bail!("pass one of --repos, --index, --git");
+            }
 
             let mut doc = toml_text
                 .parse::<toml_edit::DocumentMut>()
                 .expect("rosup.toml should be valid TOML");
-
-            // Ensure [resolve] table exists.
             let resolve = doc
                 .entry("resolve")
                 .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
                 .as_table_like_mut()
                 .expect("[resolve] must be a table");
 
-            // Build the source entry as an inline table.
-            let mut entry = toml_edit::InlineTable::new();
-            entry.insert("name", name.clone().into());
-            if let Some(repos_path) = &repos {
-                entry.insert("repos", repos_path.clone().into());
+            let mut table = toml_edit::Table::new();
+            table.insert("name", toml_edit::value(name.clone()));
+            for (key, value) in [
+                ("repos", &repos),
+                ("index", &index),
+                ("distro", &distro),
+                ("git", &git),
+                ("branch", &branch),
+                ("tag", &tag),
+                ("rev", &rev),
+            ] {
+                if let Some(v) = value {
+                    table.insert(key, toml_edit::value(v.clone()));
+                }
             }
-            if let Some(git_url) = &git {
-                entry.insert("git", git_url.clone().into());
+            if !packages.is_empty() {
+                let arr: toml_edit::Array = packages.iter().map(String::as_str).collect();
+                table.insert("packages", toml_edit::value(arr));
             }
-            if let Some(b) = &branch {
-                entry.insert("branch", b.clone().into());
-            }
-            if let Some(t) = &tag {
-                entry.insert("tag", t.clone().into());
-            }
-            if let Some(r) = &rev {
-                entry.insert("rev", r.clone().into());
-            }
-
-            // Append to [[resolve.sources]] array.
             let sources = resolve
                 .entry("sources")
                 .or_insert(toml_edit::Item::ArrayOfTables(
                     toml_edit::ArrayOfTables::new(),
                 ));
             if let Some(arr) = sources.as_array_of_tables_mut() {
-                let mut table = toml_edit::Table::new();
-                table.insert("name", toml_edit::value(name.clone()));
-                if let Some(repos_path) = &repos {
-                    table.insert("repos", toml_edit::value(repos_path.clone()));
-                }
-                if let Some(git_url) = &git {
-                    table.insert("git", toml_edit::value(git_url.clone()));
-                }
-                if let Some(b) = &branch {
-                    table.insert("branch", toml_edit::value(b.clone()));
-                }
-                if let Some(t) = &tag {
-                    table.insert("tag", toml_edit::value(t.clone()));
-                }
-                if let Some(r) = &rev {
-                    table.insert("rev", toml_edit::value(r.clone()));
-                }
                 arr.push(table);
             }
 
             std::fs::write(&toml_path, doc.to_string()).wrap_err("failed to write rosup.toml")?;
 
-            if repos.is_some() {
-                println!("Added source: {name} (repos)");
+            let kind = if repos.is_some() {
+                "repos"
+            } else if index.is_some() {
+                "index"
             } else {
-                println!("Added source: {name} (git)");
-            }
+                "git"
+            };
+            println!("Added source: {name} ({kind})");
         }
         SourceAction::Remove { name } => {
             if !project
@@ -1849,8 +1869,12 @@ fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveAr
     // Resolve needs overlays sourced so ament checks and rosdep work correctly.
     activate_env(EnvLayers::Deps)?;
 
-    let Ok(project) = Project::load_from(&cwd) else {
-        return resolve_bare_package(&cwd, dry_run, &opts, &install);
+    let project = match Project::load_from(&cwd) {
+        Ok(project) => project,
+        Err(rosup_core::project::ProjectError::NotFound(_)) => {
+            return resolve_bare_package(&cwd, dry_run, &opts, &install);
+        }
+        Err(e) => return Err(color_eyre::eyre::eyre!("{e}")),
     };
 
     if check {
@@ -1865,7 +1889,7 @@ fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveAr
         // Show everything: resolved deps first, then unresolved. Exit
         // non-zero if any are unresolved, but always show the full picture.
         for dep in &plan.resolved {
-            println!("would resolve {}: {}", dep.name, format_method(&dep.method));
+            println!("would resolve {}: {}", dep.name, format_dep(dep));
         }
         // Source checkouts may not exist yet: only known versions are
         // checked, and violations are warnings in a dry run.
@@ -1888,7 +1912,7 @@ fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveAr
         println!("No dependencies to resolve.");
     }
     for dep in &plan.resolved {
-        println!("resolved {}: {}", dep.name, format_method(&dep.method));
+        println!("resolved {}: {}", dep.name, format_dep(dep));
     }
     Ok(())
 }
@@ -1924,7 +1948,7 @@ fn resolve_bare_package(
             .plan(&deps, opts.source_only, opts.refresh)
             .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
         for dep in &plan.resolved {
-            println!("would resolve {}: {}", dep.name, format_method(&dep.method));
+            println!("would resolve {}: {}", dep.name, format_dep(dep));
         }
         if !plan.unresolved.is_empty() {
             eprintln!();
@@ -1947,7 +1971,7 @@ fn resolve_bare_package(
         )
         .map_err(|e| resolver_error(e, install))?;
     for dep in &plan.resolved {
-        println!("resolved {}: {}", dep.name, format_method(&dep.method));
+        println!("resolved {}: {}", dep.name, format_dep(dep));
     }
     Ok(())
 }
@@ -2552,6 +2576,7 @@ fn plan_project(
         lock.apply(&mut plan, &opts.update);
     }
     check_yanks(&resolver, &plan, lock.as_ref(), install)?;
+    print_repository_notes(&plan);
     Ok(Some((resolver, plan)))
 }
 
@@ -2786,7 +2811,7 @@ fn execute_plan(
     }
     if !todo.resolved.is_empty() {
         for dep in &todo.resolved {
-            eprintln!("missing {}: {}", dep.name, format_method(&dep.method));
+            eprintln!("missing {}: {}", dep.name, format_dep(dep));
         }
         resolver
             .execute(&todo, &install.execute_options(opts.shallow))
@@ -2853,6 +2878,38 @@ fn check_version_constraints(
         violations.len(),
         list.join("\n")
     )
+}
+
+/// Shadowed packages, dependents switched to release-tag builds, and
+/// installed dependents of shadowed packages (`repositories.md`, R4, R5).
+fn print_repository_notes(plan: &ResolutionPlan) {
+    for s in &plan.shadows {
+        eprintln!(
+            "note: {} comes from {}, shadowing {} ({})",
+            s.package,
+            s.repository,
+            rosup_core::config::STOCK_REPOSITORY,
+            s.stock
+        );
+    }
+    for (name, reason) in &plan.rebuilt {
+        eprintln!("building {name} from its release tag: {reason}");
+    }
+    for w in &plan.warnings {
+        eprintln!("warning: {w}");
+    }
+}
+
+/// How a dep resolves, naming the repository when it is not stock ROS.
+fn format_dep(dep: &rosup_core::resolver::ResolvedDep) -> String {
+    use rosup_core::resolver::ResolutionMethod;
+    let method = format_method(&dep.method);
+    match &dep.repository {
+        Some(r) if !matches!(dep.method, ResolutionMethod::ReposSource { .. }) => {
+            format!("{method} [from {r}]")
+        }
+        _ => method,
+    }
 }
 
 fn format_method(method: &rosup_core::resolver::ResolutionMethod) -> String {

@@ -78,6 +78,7 @@ mod tests {
             method: ResolutionMethod::Ament,
             version: Some(version.into()),
             locked_commit: None,
+            repository: None,
         }
     }
 
@@ -95,6 +96,7 @@ mod tests {
                     git_ref: None,
                     commit: None,
                     version: Some((*v).into()),
+                    repository: None,
                 })
                 .collect(),
         }
@@ -105,6 +107,7 @@ mod tests {
         let plan = ResolutionPlan {
             resolved: vec![dep("foo_driver", "1.4.0-1"), dep("bar", "1.0.0")],
             unresolved: vec![],
+            ..ResolutionPlan::default()
         };
         let hits = yanked(&reg(), "humble", &plan, None);
         assert_eq!(hits.len(), 1);

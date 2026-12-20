@@ -119,10 +119,14 @@ pub fn label_of(dep: &ResolvedDep, member_versions: &HashMap<String, String>) ->
             version: rev,
             ..
         } => Label::new(format!("repos: {source_name} @ {rev}"), version),
-        ResolutionMethod::Source { repo, branch, .. } => {
-            Label::new(format!("source: {repo} @ {branch}"), version)
-        }
-        ResolutionMethod::Release { repo, .. } => Label::new(format!("release: {repo}"), version),
+        ResolutionMethod::Source { repo, branch, .. } => match &dep.repository {
+            Some(r) => Label::new(format!("source: {r}/{repo} @ {branch}"), version),
+            None => Label::new(format!("source: {repo} @ {branch}"), version),
+        },
+        ResolutionMethod::Release { repo, .. } => match &dep.repository {
+            Some(r) => Label::new(format!("release: {r}/{repo}"), version),
+            None => Label::new(format!("release: {repo}"), version),
+        },
         ResolutionMethod::Override { url, branch, rev } => {
             let loc = rev.as_deref().or(branch.as_deref()).unwrap_or("HEAD");
             Label::new(format!("override: {url} @ {loc}"), version)

@@ -4,6 +4,7 @@ pub mod repos_file;
 pub mod rosdep;
 pub mod rosdep_sources;
 pub mod rosdistro;
+pub mod sources;
 pub mod store;
 
 use std::collections::HashMap;
@@ -112,6 +113,19 @@ pub struct ResolvedDep {
     pub version: Option<String>,
     /// Commit pinned by `rosup.lock` for a source dep.
     pub locked_commit: Option<String>,
+    /// The `[[resolve.sources]]` repository that supplies this dep; `None`
+    /// for stock ROS, workspace members, and `git` overrides.
+    pub repository: Option<String>,
+}
+
+/// A package a listed repository supplies although stock ROS has it too
+/// (`repositories.md`, R4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shadow {
+    pub package: String,
+    pub repository: String,
+    /// What stock ROS would have supplied, e.g. `humble 0.25.24`.
+    pub stock: String,
 }
 
 /// The full resolution plan for a set of dependencies.
@@ -119,6 +133,14 @@ pub struct ResolvedDep {
 pub struct ResolutionPlan {
     pub resolved: Vec<ResolvedDep>,
     pub unresolved: Vec<String>,
+    /// Packages supplied by a listed repository that stock ROS also has.
+    pub shadows: Vec<Shadow>,
+    /// ROS packages switched to a release-tag build because they depend on
+    /// a shadowed package: `(package, reason)` (`repositories.md`, R5).
+    pub rebuilt: Vec<(String, String)>,
+    /// Problems the plan cannot fix, e.g. an installed package built
+    /// against a package a repository now shadows.
+    pub warnings: Vec<String>,
 }
 
 impl ResolutionPlan {
@@ -179,6 +201,15 @@ pub enum ResolverError {
     Git { cmd: String, detail: String },
     #[error("sparse checkout error: {0}")]
     Sparse(#[from] SparseError),
+    #[error("cannot read repository {url}: {detail}")]
+    RemoteSource { url: String, detail: String },
+    #[error(
+        "{} must be built from source (they depend on a package a [[resolve.sources]] \
+         repository shadows) but have no release in rosdistro\n\
+         hint: pin them to a repository with [resolve.overrides] or add them to the workspace",
+        .0.join(", ")
+    )]
+    ShadowedDependents(Vec<String>),
     #[error("unresolved dependencies: {0:?}")]
     Unresolved(Vec<String>),
     #[error("no ROS distro configured — add ros-distro to [resolve] in rosup.toml")]
@@ -272,9 +303,12 @@ impl Resolver {
             return Ok(());
         };
         let rosdistro_repo = bare_name.strip_suffix("-release").unwrap_or(bare_name);
+        // The overlay records stock rosdistro only; a release from another
+        // repository's index is checked against rosup.lock alone.
         let recorded = self
             .registry
             .as_ref()
+            .filter(|_| repo.stock)
             .and_then(|r| r.tag_record(&self.distro, rosdistro_repo))
             .and_then(|rec| rec.tags.get(&repo.branch).map(|t| t.commit.clone()));
         let expected = [
@@ -341,38 +375,14 @@ impl Resolver {
 
         // Every ROS package reachable from a planned binary dep that depends
         // (transitively) on an old one needs a source build.
-        fn needs_source(
-            pkg: &str,
-            cache: &DistroCache,
-            old: &HashMap<String, String>,
-            memo: &mut HashMap<String, bool>,
-        ) -> bool {
-            if let Some(v) = memo.get(pkg) {
-                return *v;
-            }
-            memo.insert(pkg.to_owned(), false); // cycle guard
-            let result = old.contains_key(pkg)
-                || cache
-                    .release_deps(pkg)
-                    .is_some_and(|deps| deps.iter().any(|d| needs_source(d, cache, old, memo)));
-            memo.insert(pkg.to_owned(), result);
-            result
-        }
-        let mut memo = HashMap::new();
         let roots: Vec<String> = plan
             .resolved
             .iter()
             .filter(|d| is_binary(d))
             .map(|d| d.name.clone())
             .collect();
-        for root in &roots {
-            needs_source(root, &cache, &old, &mut memo);
-        }
-        let mut rebuild: Vec<String> = memo
-            .into_iter()
-            .filter_map(|(p, v)| v.then_some(p))
-            .collect();
-        rebuild.sort();
+        let changed: std::collections::HashSet<String> = old.keys().cloned().collect();
+        let rebuild = depending_on(&cache, &roots, &changed);
 
         let mut switched = Vec::new();
         let mut missing = Vec::new();
@@ -418,6 +428,7 @@ impl Resolver {
                     method,
                     version: Some(version.clone()),
                     locked_commit: None,
+                    repository: None,
                 }),
             }
             switched.push((name, version, reason));
@@ -491,87 +502,161 @@ impl Resolver {
         Ok(())
     }
 
-    /// Load sources from [[resolve.sources]] and build a package → entry index.
-    ///
-    /// Handles both `.repos` files and direct `git` repo sources.
-    /// Returns a map of package_name → (source_name, RepoEntry).
-    fn load_repos_index(
+    /// Load the `[[resolve.sources]]` repositories, in priority order.
+    fn load_sources(
         &self,
         cache: &DistroCache,
-    ) -> Result<HashMap<String, (String, repos_file::RepoEntry)>, ResolverError> {
-        let mut combined_index = HashMap::new();
-
-        // Build rosdistro URL index once (shared across all sources).
+        force_refresh: bool,
+    ) -> Result<Vec<sources::LoadedSource>, ResolverError> {
+        if self.config.sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Stock rosdistro URL index, for discovery in .repos files.
         let rosdistro_urls: HashMap<String, String> = cache
             .all_packages()
             .into_iter()
             .filter_map(|pkg| cache.lookup(&pkg).map(|src| (pkg, src.url.clone())))
             .collect();
+        sources::load_all(
+            &self.config.sources,
+            &sources::LoadContext {
+                project_root: &self.project_root,
+                cache_root: &self.global.cache,
+                git_cache: &self.global.git,
+                distro: &self.distro,
+                force_refresh,
+                offline: self.offline,
+                rosdistro_urls: &rosdistro_urls,
+            },
+        )
+    }
 
-        for source in &self.config.sources {
-            if let Some(repos_path_str) = &source.repos {
-                // .repos file source
-                let repos_path = self.project_root.join(repos_path_str);
-                if !repos_path.exists() {
-                    warn!(
-                        "repos file not found: {} (source: {})",
-                        repos_path.display(),
-                        source.name
-                    );
-                    continue;
-                }
-
-                let repos = repos_file::ReposFile::parse(&repos_path, &source.name)?;
-                let file_index = repos_file::build_package_index(
-                    &repos,
-                    &rosdistro_urls,
-                    Some(&self.global.git),
-                );
-                for (pkg_name, entry) in file_index {
-                    combined_index
-                        .entry(pkg_name)
-                        .or_insert_with(|| (source.name.clone(), entry.clone()));
-                }
-            } else if let Some(git_url) = &source.git {
-                // Direct git repo source — resolve version from branch/tag/rev.
-                let version = source
-                    .rev
-                    .as_deref()
-                    .or(source.tag.as_deref())
-                    .or(source.branch.as_deref())
-                    .unwrap_or("HEAD")
-                    .to_owned();
-
-                let entry = repos_file::RepoEntry {
-                    path: source.name.clone(),
-                    url: git_url.clone(),
-                    version,
-                };
-
-                // For a direct git repo, use the source name as the package
-                // name (single-package repo heuristic). Also check rosdistro
-                // for multi-package repos with matching URL.
-                let mut matched = false;
-                let normalized = git_url.trim_end_matches(".git");
-                for (pkg_name, src_url) in &rosdistro_urls {
-                    if src_url.trim_end_matches(".git") == normalized {
-                        combined_index
-                            .entry(pkg_name.clone())
-                            .or_insert_with(|| (source.name.clone(), entry.clone()));
-                        matched = true;
-                    }
-                }
-                if !matched {
-                    // Fallback: use source name as package name
-                    combined_index
-                        .entry(source.name.clone())
-                        .or_insert_with(|| (source.name.clone(), entry));
-                }
+    /// Record shadowed packages and handle their dependents
+    /// (`repositories.md`, R4 and R5).
+    fn finish_plan(
+        &self,
+        plan: &mut ResolutionPlan,
+        cache: &DistroCache,
+    ) -> Result<(), ResolverError> {
+        let mut shadowed = std::collections::HashSet::new();
+        for dep in &plan.resolved {
+            let Some(repository) = &dep.repository else {
+                continue;
+            };
+            let stock = match cache.lookup(&dep.name) {
+                Some(src) => Some(match &src.release {
+                    Some(r) => format!("{} {}", self.distro, r.version),
+                    None => format!("{} {}", self.distro, src.branch),
+                }),
+                None => ament::installed_version(&dep.name).map(|v| format!("installed {v}")),
+            };
+            if let Some(stock) = stock {
+                plan.shadows.push(Shadow {
+                    package: dep.name.clone(),
+                    repository: repository.clone(),
+                    stock,
+                });
+                shadowed.insert(dep.name.clone());
             }
-            // else: neither repos nor git — skip (config validation should catch this)
+        }
+        if shadowed.is_empty() {
+            return Ok(());
+        }
+        let source_of = |pkg: &str, plan: &ResolutionPlan| {
+            plan.resolved
+                .iter()
+                .find(|d| d.name == pkg)
+                .and_then(|d| d.repository.clone())
+                .unwrap_or_default()
+        };
+        // The shadowed packages a stock package depends on, for messages.
+        let via = |pkg: &str, plan: &ResolutionPlan| {
+            let reached = depending_on(cache, &[pkg.to_owned()], &shadowed);
+            let names: Vec<String> = reached
+                .iter()
+                .filter(|p| shadowed.contains(*p))
+                .map(|p| format!("{p} (now from {})", source_of(p, plan)))
+                .collect();
+            names.join(", ")
+        };
+
+        // Installed packages cannot be rebuilt: warn.
+        let installed: Vec<String> = plan
+            .resolved
+            .iter()
+            .filter(|d| matches!(d.method, ResolutionMethod::Ament))
+            .map(|d| d.name.clone())
+            .collect();
+        for pkg in &installed {
+            if depending_on(cache, std::slice::from_ref(pkg), &shadowed).contains(pkg) {
+                let line = format!(
+                    "{pkg} is installed from {} and was built against stock {}",
+                    crate::config::STOCK_REPOSITORY,
+                    via(pkg, plan)
+                );
+                plan.warnings.push(line);
+            }
         }
 
-        Ok(combined_index)
+        // Binary deps and the ROS packages between them and a shadowed
+        // package are built from their release tags instead.
+        let roots: Vec<String> = plan
+            .resolved
+            .iter()
+            .filter(|d| matches!(d.method, ResolutionMethod::Binary { .. }))
+            .map(|d| d.name.clone())
+            .collect();
+        let mut missing = Vec::new();
+        for name in depending_on(cache, &roots, &shadowed) {
+            if shadowed.contains(&name) {
+                continue;
+            }
+            let current = plan.resolved.iter().position(|d| d.name == name);
+            if let Some(i) = current
+                && !matches!(plan.resolved[i].method, ResolutionMethod::Binary { .. })
+            {
+                // Already a source build, or installed (warned above).
+                continue;
+            }
+            let release = cache.lookup(&name).and_then(|src| {
+                let r = src.release.as_ref()?;
+                Some((
+                    src.repo.clone(),
+                    r.url.clone(),
+                    r.tag_for(&name)?,
+                    r.version.clone(),
+                ))
+            });
+            let Some((repo, url, tag, version)) = release else {
+                missing.push(name);
+                continue;
+            };
+            let reason = format!("it depends on {}", via(&name, plan));
+            let method = ResolutionMethod::Release {
+                repo,
+                url,
+                tag,
+                version: version.clone(),
+            };
+            match current {
+                Some(i) => {
+                    plan.resolved[i].method = method;
+                    plan.resolved[i].version = Some(version);
+                }
+                None => plan.resolved.push(ResolvedDep {
+                    name: name.clone(),
+                    method,
+                    version: Some(version),
+                    locked_commit: None,
+                    repository: None,
+                }),
+            }
+            plan.rebuilt.push((name, reason));
+        }
+        if !missing.is_empty() {
+            return Err(ResolverError::ShadowedDependents(missing));
+        }
+        Ok(())
     }
 
     /// Classify all dependencies into the full 6-category model.
@@ -587,7 +672,7 @@ impl Resolver {
         force_refresh: bool,
     ) -> Result<ResolutionPlan, ResolverError> {
         let cache = self.load_cache(force_refresh)?;
-        let repos_index = self.load_repos_index(&cache)?;
+        let sources = self.load_sources(&cache, force_refresh)?;
         let mut plan = ResolutionPlan::default();
 
         for dep in deps {
@@ -597,19 +682,22 @@ impl Resolver {
                     method: ResolutionMethod::WorkspaceMember,
                     version: None,
                     locked_commit: None,
+                    repository: None,
                 });
             } else {
-                match self.resolve_one(dep, &cache, &repos_index, source_only) {
-                    Some(method) => plan.resolved.push(ResolvedDep {
+                match self.resolve_one(dep, &cache, &sources, source_only) {
+                    Some((method, repository)) => plan.resolved.push(ResolvedDep {
                         name: dep.clone(),
                         version: planned_version(dep, &method, &cache),
                         locked_commit: None,
                         method,
+                        repository,
                     }),
                     None => plan.unresolved.push(dep.clone()),
                 }
             }
         }
+        self.finish_plan(&mut plan, &cache)?;
 
         Ok(plan)
     }
@@ -622,20 +710,22 @@ impl Resolver {
         force_refresh: bool,
     ) -> Result<ResolutionPlan, ResolverError> {
         let cache = self.load_cache(force_refresh)?;
-        let repos_index = self.load_repos_index(&cache)?;
+        let sources = self.load_sources(&cache, force_refresh)?;
         let mut plan = ResolutionPlan::default();
 
         for dep in deps {
-            match self.resolve_one(dep, &cache, &repos_index, source_only) {
-                Some(method) => plan.resolved.push(ResolvedDep {
+            match self.resolve_one(dep, &cache, &sources, source_only) {
+                Some((method, repository)) => plan.resolved.push(ResolvedDep {
                     name: dep.clone(),
                     version: planned_version(dep, &method, &cache),
                     locked_commit: None,
                     method,
+                    repository,
                 }),
                 None => plan.unresolved.push(dep.clone()),
             }
         }
+        self.finish_plan(&mut plan, &cache)?;
 
         Ok(plan)
     }
@@ -694,6 +784,7 @@ impl Resolver {
         ResolutionPlan {
             resolved,
             unresolved: plan.unresolved.clone(),
+            ..ResolutionPlan::default()
         }
     }
 
@@ -783,41 +874,62 @@ impl Resolver {
         Ok(removed)
     }
 
+    /// How `dep` resolves, and the listed repository that supplies it.
     fn resolve_one(
         &self,
         dep: &str,
         cache: &DistroCache,
-        repos_index: &HashMap<String, (String, repos_file::RepoEntry)>,
+        sources: &[sources::LoadedSource],
         source_only: bool,
-    ) -> Option<ResolutionMethod> {
+    ) -> Option<(ResolutionMethod, Option<String>)> {
         // 1. User override from rosup.toml — explicit user intent wins over
-        //    auto-detection. This covers cases where the user wants a patched
-        //    fork even though the package is installed in ament.
+        //    auto-detection. A `git` override builds a fork even though the
+        //    package is installed in ament; a `source` override pins the
+        //    package to one repository (`repositories.md`, R2).
+        let mut skip_sources = false;
         if let Some(ov) = self.config.overrides.get(dep) {
-            debug!("{dep}: using rosup.toml override");
-            return Some(override_method(ov));
+            match (&ov.git, &ov.source) {
+                (Some(_), _) => {
+                    debug!("{dep}: using rosup.toml override");
+                    return Some((override_method(ov), None));
+                }
+                (None, Some(name)) if name == crate::config::STOCK_REPOSITORY => {
+                    debug!("{dep}: pinned to stock ROS");
+                    skip_sources = true;
+                }
+                (None, Some(name)) => {
+                    let found = sources
+                        .iter()
+                        .find(|s| s.name() == name)
+                        .filter(|s| s.provides(dep))
+                        .and_then(|s| self.source_method(s, dep));
+                    if found.is_none() {
+                        warn!("{dep} is pinned to repository `{name}`, which does not provide it");
+                    }
+                    return found.map(|m| (m, Some(name.clone())));
+                }
+                (None, None) => {}
+            }
         }
 
-        // 2. .repos / git sources (from [[resolve.sources]]).
-        // Higher priority than ament — like Cargo's [patch], the user
-        // explicitly registered these sources to use specific versions,
-        // even if the package is already installed in an overlay.
-        if let Some((source_name, entry)) = repos_index.get(dep) {
-            debug!(
-                "{dep}: found in .repos source '{source_name}' ({} @ {})",
-                entry.url, entry.version
-            );
-            return Some(ResolutionMethod::ReposSource {
-                source_name: source_name.to_string(),
-                url: entry.url.clone(),
-                version: entry.version.clone(),
-            });
+        // 2. [[resolve.sources]] repositories, in order; the first that
+        //    provides the package supplies it (R1). Higher priority than
+        //    ament — like Cargo's [patch], the user explicitly registered
+        //    these sources to use specific versions, even if the package is
+        //    already installed in an overlay.
+        if !skip_sources {
+            for src in sources.iter().filter(|s| s.provides(dep)) {
+                if let Some(method) = self.source_method(src, dep) {
+                    debug!("{dep}: from repository '{}': {method}", src.name());
+                    return Some((method, Some(src.name().to_owned())));
+                }
+            }
         }
 
         // 3. Ament environment (already installed in a sourced overlay).
         if ament::is_installed(dep) {
             debug!("{dep}: found in ament environment");
-            return Some(ResolutionMethod::Ament);
+            return Some((ResolutionMethod::Ament, None));
         }
 
         let prefer_source =
@@ -831,10 +943,13 @@ impl Resolver {
             match rosdep::resolve(dep, &self.distro) {
                 Ok(r) => {
                     debug!("{dep}: rosdep → {:?}", r.packages);
-                    return Some(ResolutionMethod::Binary {
-                        installer: r.installer,
-                        packages: r.packages,
-                    });
+                    return Some((
+                        ResolutionMethod::Binary {
+                            installer: r.installer,
+                            packages: r.packages,
+                        },
+                        None,
+                    ));
                 }
                 Err(RosdepError::Other(_)) => {
                     debug!("{dep}: not in rosdep");
@@ -846,37 +961,57 @@ impl Resolver {
         }
 
         // 5. rosdistro source pull.
-        if (allow_source || prefer_source)
-            && let Some(src) = cache.lookup(dep)
-        {
-            if self.config.source_ref == SourceRef::Release {
-                if let Some((url, tag, version)) = src
-                    .release
-                    .as_ref()
-                    .and_then(|r| Some((r.url.clone(), r.tag_for(dep)?, r.version.clone())))
-                {
-                    debug!("{dep}: rosdistro release {version} ({url} @ {tag})");
-                    return Some(ResolutionMethod::Release {
-                        repo: src.repo.clone(),
-                        url,
-                        tag,
-                        version,
-                    });
-                }
-                warn!(
-                    "{dep} has no release in {}; using development branch {}",
-                    self.distro, src.branch
-                );
-            }
-            debug!("{dep}: found in rosdistro ({} @ {})", src.url, src.branch);
-            return Some(ResolutionMethod::Source {
-                repo: src.repo.clone(),
-                url: src.url.clone(),
-                branch: src.branch.clone(),
-            });
+        if allow_source || prefer_source {
+            return self.rosdistro_method(dep, cache).map(|m| (m, None));
         }
 
         None
+    }
+
+    /// How a listed repository supplies `dep` (which it provides).
+    fn source_method(&self, src: &sources::LoadedSource, dep: &str) -> Option<ResolutionMethod> {
+        match &src.contents {
+            sources::Contents::Entries(map) => {
+                let entry = map.get(dep)?;
+                Some(ResolutionMethod::ReposSource {
+                    source_name: src.name().to_owned(),
+                    url: entry.url.clone(),
+                    version: entry.version.clone(),
+                })
+            }
+            sources::Contents::Index(cache) => self.rosdistro_method(dep, cache),
+        }
+    }
+
+    /// A rosdistro distribution's source for `dep`: its release tag, or the
+    /// development branch (`source-ref = "dev"`, or no release).
+    fn rosdistro_method(&self, dep: &str, cache: &DistroCache) -> Option<ResolutionMethod> {
+        let src = cache.lookup(dep)?;
+        if self.config.source_ref == SourceRef::Release {
+            if let Some((url, tag, version)) = src
+                .release
+                .as_ref()
+                .and_then(|r| Some((r.url.clone(), r.tag_for(dep)?, r.version.clone())))
+            {
+                debug!("{dep}: rosdistro release {version} ({url} @ {tag})");
+                return Some(ResolutionMethod::Release {
+                    repo: src.repo.clone(),
+                    url,
+                    tag,
+                    version,
+                });
+            }
+            warn!(
+                "{dep} has no release in {}; using development branch {}",
+                self.distro, src.branch
+            );
+        }
+        debug!("{dep}: found in rosdistro ({} @ {})", src.url, src.branch);
+        Some(ResolutionMethod::Source {
+            repo: src.repo.clone(),
+            url: src.url.clone(),
+            branch: src.branch.clone(),
+        })
     }
 
     /// Install binary deps and fetch source deps listed in `plan`.
@@ -925,6 +1060,7 @@ impl Resolver {
                             sparse_paths: Vec::new(),
                             bare_name: None,
                             commit: dep.locked_commit.clone(),
+                            stock: dep.repository.is_none(),
                         });
                 }
                 ResolutionMethod::Source { repo, url, branch } => {
@@ -937,6 +1073,7 @@ impl Resolver {
                             sparse_paths: Vec::new(),
                             bare_name: None,
                             commit: dep.locked_commit.clone(),
+                            stock: dep.repository.is_none(),
                         });
                     // Multi-package repo: package lives in a subdirectory
                     // named after itself (standard ROS convention).
@@ -957,6 +1094,7 @@ impl Resolver {
                             sparse_paths: Vec::new(),
                             bare_name: Some(format!("{repo}-release")),
                             commit: dep.locked_commit.clone(),
+                            stock: dep.repository.is_none(),
                         });
                 }
                 ResolutionMethod::Override { url, branch, rev } => {
@@ -970,6 +1108,7 @@ impl Resolver {
                             sparse_paths: Vec::new(),
                             bare_name: None,
                             commit: dep.locked_commit.clone(),
+                            stock: dep.repository.is_none(),
                         });
                 }
             }
@@ -1059,6 +1198,8 @@ struct SourceRepo {
     bare_name: Option<String>,
     /// Commit pinned by `rosup.lock`.
     commit: Option<String>,
+    /// From stock rosdistro (not a listed repository's index).
+    stock: bool,
 }
 
 /// The version of `dep` known at plan time.
@@ -1117,6 +1258,43 @@ fn source_target(method: &ResolutionMethod) -> Option<(String, String)> {
 }
 
 /// Name of the `.rosup/src/` worktree a source dep is checked out into.
+/// ROS packages reachable from `roots` through rosdistro release
+/// dependencies that depend (transitively) on a package in `changed`,
+/// including the `changed` packages reached, sorted.
+fn depending_on(
+    cache: &DistroCache,
+    roots: &[String],
+    changed: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    fn walk(
+        pkg: &str,
+        cache: &DistroCache,
+        changed: &std::collections::HashSet<String>,
+        memo: &mut HashMap<String, bool>,
+    ) -> bool {
+        if let Some(v) = memo.get(pkg) {
+            return *v;
+        }
+        memo.insert(pkg.to_owned(), false); // cycle guard
+        let result = changed.contains(pkg)
+            || cache
+                .release_deps(pkg)
+                .is_some_and(|deps| deps.iter().any(|d| walk(d, cache, changed, memo)));
+        memo.insert(pkg.to_owned(), result);
+        result
+    }
+    let mut memo = HashMap::new();
+    for root in roots {
+        walk(root, cache, changed, &mut memo);
+    }
+    let mut out: Vec<String> = memo
+        .into_iter()
+        .filter_map(|(p, v)| v.then_some(p))
+        .collect();
+    out.sort();
+    out
+}
+
 fn worktree_name(dep: &ResolvedDep) -> Option<String> {
     match &dep.method {
         ResolutionMethod::Source { repo, .. } => Some(repo.clone()),
@@ -1431,9 +1609,10 @@ fn install_required(binary: &[(&str, &str, &[String])]) -> ResolverError {
     ResolverError::InstallRequired { count, commands }
 }
 
+/// The method of a `git` override (callers check `ov.git` is set).
 fn override_method(ov: &DepOverride) -> ResolutionMethod {
     ResolutionMethod::Override {
-        url: ov.git.clone(),
+        url: ov.git.clone().unwrap_or_default(),
         branch: ov.branch.clone(),
         rev: ov.rev.clone(),
     }

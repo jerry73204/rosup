@@ -201,6 +201,11 @@ single source of truth). Resolution priority:
   → `fetch::DEFAULT_LOCATION` (`rosup-index/index`). Yanks refused unless
   `--allow-yanked` (locked: warn); OSV advisories → `rosup audit` and a
   build notice; keyword search; release tag check (`--allow-moved-tag`).
+- Repositories (`resolver/sources.rs`, `docs/design/repositories.md`):
+  `[[resolve.sources]]` entries (`repos` path/URL, `index`, `git`, with
+  `packages` scope) are tried in order before stock ROS (`ros`);
+  `[resolve.overrides] <pkg> = { source = … }` pins; `finish_plan` records
+  shadows and rebuilds binary dependents; the lock records `repository`.
 - `resolver/fallback.rs`: mirror then Software Heritage when a release
   repository cannot be cloned or fetched (`ROSUP_SWH_API` in tests).
 - `rosup.lock` records the rosdistro version of ROS binary deps; with
