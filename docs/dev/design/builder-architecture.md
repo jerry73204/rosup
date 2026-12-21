@@ -4,7 +4,7 @@
 > colcon (`crates/rosup-core/src/builder.rs`). The native engine's building
 > blocks in `crates/rosup-core/src/build/` are implemented and unit-tested
 > but not yet wired in; see `native-builder.md` (authoritative design) and
-> `docs/phases/3-build.md` 3.3–3.5.
+> `docs/dev/phases/3-build.md` 3.3–3.5.
 
 ## The Build Pipeline
 
@@ -249,7 +249,7 @@ motivation for the native builder.
 **Approach B (DSV parsing) was chosen and is implemented in `build/dsv.rs`.** The DSV format is simple
 (`action;VAR;suffix`), we already know all the action types, and
 the performance win is massive. Correctness is to be verified by diffing
-against Approach A's output (`docs/phases/7-testing.md` 7.3).
+against Approach A's output (`docs/dev/phases/7-testing.md` 7.3).
 
 Approach A (sourcing package.sh) is not implemented. If the compatibility
 suite finds cases where DSV parsing does not produce identical results, it

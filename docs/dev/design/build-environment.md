@@ -3,7 +3,7 @@
 Design for constructing the environment of every build, test, run, and launch
 from `rosup.toml`, so the user never has to `source` a setup script by hand.
 
-Related: `docs/design/dependency-cache.md`, `docs/design/native-builder.md`.
+Related: `docs/dev/design/dependency-cache.md`, `docs/dev/design/native-builder.md`.
 
 > **Status:** Implemented (Phase 4.3–4.5) in
 > `crates/rosup-core/src/ros_env.rs`, except layer 3 per-dep cache prefixes

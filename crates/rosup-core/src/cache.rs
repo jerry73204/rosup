@@ -1,5 +1,5 @@
 //! Shared artifact cache for external source dependencies (Phase 3.7,
-//! design `docs/design/dependency-cache.md`, "Artifact cache").
+//! design `docs/dev/design/dependency-cache.md`, "Artifact cache").
 //!
 //! Every source dependency is built once into its own install prefix
 //!

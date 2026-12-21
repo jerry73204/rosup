@@ -6,7 +6,7 @@ sources a setup script by hand, and run nodes and launch files in it.
 Merged from former phases 6 (run and launch — implemented, the phase doc
 was never updated) and 14.5 (automatic build environment).
 
-Design: `docs/design/build-environment.md`.
+Design: `docs/dev/design/build-environment.md`.
 
 ---
 

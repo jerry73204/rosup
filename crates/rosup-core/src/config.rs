@@ -98,7 +98,7 @@ pub struct ResolveConfig {
     pub rosdep_sources: Vec<String>,
     /// Additional source registries (.repos files, git repos) to check during
     /// resolution. Checked right after `overrides`, before ament, rosdep, and
-    /// rosdistro (see docs/design/dependency-model.md).
+    /// rosdistro (see docs/dev/design/dependency-model.md).
     #[serde(default)]
     pub sources: Vec<SourceRepo>,
     /// Registry metadata overlay (yanks, advisories, keywords, release tag
@@ -109,7 +109,7 @@ pub struct ResolveConfig {
 }
 
 /// A named repository of packages: a `.repos` file, a rosdistro index, or a
-/// direct git repo (`docs/design/repositories.md`).
+/// direct git repo (`docs/dev/design/repositories.md`).
 ///
 /// Exactly one of `repos`, `index`, or `git` must be set. Repositories are
 /// tried in the order they are listed; the first that provides a package

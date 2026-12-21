@@ -12,7 +12,7 @@
 //! success. After a successful `build`, rosup writes the colcon layer
 //! (`share/<pkg>/package.dsv`, hooks, `colcon-core/packages`) itself, as
 //! it does for built-in tasks. The protocol is documented in
-//! `docs/design/task-plugins.md`.
+//! `docs/dev/design/task-plugins.md`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

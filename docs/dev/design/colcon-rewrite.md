@@ -6,7 +6,7 @@
 > order, subprocess protocol, executor). The engine's building blocks are
 > implemented in `crates/rosup-core/src/build/` but are not yet wired into
 > `rosup build`, which still delegates to colcon; see
-> `docs/phases/3-build.md` 3.3–3.5 and `docs/phases/7-testing.md` 7.3.
+> `docs/dev/phases/3-build.md` 3.3–3.5 and `docs/dev/phases/7-testing.md` 7.3.
 > `colcon-build-architecture.md` and `colcon-install-layout.md` are
 > reference studies of colcon itself.
 
@@ -338,8 +338,8 @@ in the right order. Must match colcon's format for interoperability.
 ## Compatibility Strategy
 
 These stages are internal to this proposal; they are not the numbered phases
-in `docs/phases/`. The current tracking is in `docs/phases/3-build.md`
-3.2–3.5 and `docs/phases/7-testing.md` 7.3.
+in `docs/dev/phases/`. The current tracking is in `docs/dev/phases/3-build.md`
+3.2–3.5 and `docs/dev/phases/7-testing.md` 7.3.
 
 ### Stage 1: Hybrid (current + escape hatch)
 

@@ -119,8 +119,8 @@ source-ref = "release"         # "release" | "dev"
 | `source-preference` | enum     | `"auto"` | `"auto"`: rosdep binary first, rosdistro source as fallback. `"binary"`: rosdep binary only — never pull rosdistro source. `"source"`: skip rosdep, always pull source. Overrides and `[[resolve.sources]]` apply in every mode. |
 | `source-ref`        | enum     | `"release"` | Which ref of a rosdistro source dep to check out. `"release"`: the bloom release repository at the release tag of the distro's version (`release/<distro>/<pkg>/<version>`) — the same code as the binary package; repos without a release fall back to the development branch with a warning. `"dev"`: the development repository at its branch (`source.url` @ `source.version`). |
 | `index`             | string   | —        | rosdistro `index.yaml` to resolve against: an `https://` URL, `file://` URL, or path. Falls back to the `ROSDISTRO_INDEX_URL` environment variable, then the public index. The distro's `distribution_cache` is read from it (relative entries are resolved against the index location; `.gz` is decompressed). Each index has its own cache under `~/.cache/rosup/index/index-<hash>/`. Used for private registries (a fork of ros/rosdistro). |
-| `registry-overlay`  | string or bool | public overlay | Registry metadata overlay (yanks, advisories, keywords, release tag records, source mirror): a git URL or a local path, or `false`. Without it, `ROSUP_REGISTRY_OVERLAY`, then the public overlay `https://github.com/rosup-index/index.git`. See `docs/design/registry-overlay.md`. |
-| `rosdep-sources`    | string[] | `[]`     | Extra rosdep rule files (URLs or paths relative to the project root) with private rosdep keys. rosup runs rosdep with its own sources directory (these files first, then the system lists) and its own rosdep cache, so `/etc/ros/rosdep` and `~/.ros/rosdep` are untouched. Refreshed with the rosdistro cache (24 h, `--refresh`). See `docs/design/registry.md`. |
+| `registry-overlay`  | string or bool | public overlay | Registry metadata overlay (yanks, advisories, keywords, release tag records, source mirror): a git URL or a local path, or `false`. Without it, `ROSUP_REGISTRY_OVERLAY`, then the public overlay `https://github.com/rosup-index/index.git`. See `docs/dev/design/registry-overlay.md`. |
+| `rosdep-sources`    | string[] | `[]`     | Extra rosdep rule files (URLs or paths relative to the project root) with private rosdep keys. rosup runs rosdep with its own sources directory (these files first, then the system lists) and its own rosdep cache, so `/etc/ros/rosdep` and `~/.ros/rosdep` are untouched. Refreshed with the rosdistro cache (24 h, `--refresh`). See `docs/dev/design/registry.md`. |
 
 ### `ignore-deps`
 
@@ -141,7 +141,7 @@ repos — as dependency sources. Repositories are tried in the order listed,
 before the ament environment, rosdep, and rosdistro (stock ROS, the
 implicit last repository named `ros`). The first repository that provides
 a package supplies it, whatever the versions. See
-`docs/design/repositories.md`.
+`docs/dev/design/repositories.md`.
 
 Only repos that provide packages needed by the workspace are checked out;
 discovering what a `.repos` or git repository holds clones each repository

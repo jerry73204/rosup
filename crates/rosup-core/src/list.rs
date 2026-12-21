@@ -1,5 +1,5 @@
 //! Static introspection of a project's packages (`rosup list`, design
-//! `docs/features/list.md`).
+//! `docs/dev/features/list.md`).
 //!
 //! Executables and launch files are found without building: executables
 //! from `CMakeLists.txt` (`add_executable`, `ament_auto_add_executable`,

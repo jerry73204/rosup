@@ -7,11 +7,11 @@ and the shared artifact cache for external deps.
 Merged from former phases 4 (build and test), 11 (native build engine),
 14.6–14.7 (profiles, artifact cache).
 
-Design: `docs/design/native-builder.md` (engine architecture),
-`docs/design/builder-architecture.md` (how colcon builds, measured),
-`docs/design/colcon-install-layout.md`, `docs/design/colcon-rewrite.md`,
-`docs/design/pyo3-plugin-bridge.md`, `docs/design/build-profiles.md`,
-`docs/design/dependency-cache.md` ("Artifact cache").
+Design: `docs/dev/design/native-builder.md` (engine architecture),
+`docs/dev/design/builder-architecture.md` (how colcon builds, measured),
+`docs/dev/design/colcon-install-layout.md`, `docs/dev/design/colcon-rewrite.md`,
+`docs/dev/design/pyo3-plugin-bridge.md`, `docs/dev/design/build-profiles.md`,
+`docs/dev/design/dependency-cache.md` ("Artifact cache").
 
 ---
 
@@ -96,7 +96,7 @@ Design: `docs/design/native-builder.md` (engine architecture),
 
 ### 3.4 Subprocess plugin protocol — DONE
 
-**File:** `build/task/subprocess.rs`; design `docs/design/task-plugins.md`
+**File:** `build/task/subprocess.rs`; design `docs/dev/design/task-plugins.md`
 
 - [x] JSON `TaskRequest` on stdin (protocol 1), verb as argument, exit code
   as result; rosup writes the colcon layer after a successful build.

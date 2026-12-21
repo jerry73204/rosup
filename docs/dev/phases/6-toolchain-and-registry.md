@@ -5,20 +5,20 @@ registry half (private indexes, publishing, private binaries). Everything
 builds on existing ROS 2 formats and services — rosdistro, bloom, rosdep,
 apt — rather than a new server or index format.
 
-Formerly phase 16. Design: `docs/design/toolchain.md`,
-`docs/design/registry.md`.
+Formerly phase 16. Design: `docs/dev/design/toolchain.md`,
+`docs/dev/design/registry.md`.
 
 ---
 
 ## 6.1 Design docs — DONE
 
-- [x] `docs/design/toolchain.md`: distro discovery order, install methods,
+- [x] `docs/dev/design/toolchain.md`: distro discovery order, install methods,
   OS/arch matrix, `ros-distro` as the `rust-toolchain.toml` analogue,
   default distro, removal, data directory.
-- [x] `docs/design/registry.md`: rosdistro index as the registry, private
+- [x] `docs/dev/design/registry.md`: rosdistro index as the registry, private
   registry = rosdistro fork + `ROSDISTRO_INDEX_URL`, publish via bloom,
   private rosdep keys, private apt repo, namespace policy.
-- [x] `docs/design/architecture.md`: rosdistro-as-registry model; cache
+- [x] `docs/dev/design/architecture.md`: rosdistro-as-registry model; cache
   layout brought up to date.
 
 ## 6.2 `rosup distro` — DONE
@@ -80,7 +80,7 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
   the options) are future work. Such hosts can set `[resolve] distro-prefix`.
 - **Registry server:** decided 2026-12-12 — direction B, a metadata
   overlay next to the existing ROS services (6.7,
-  `docs/design/registry-overlay.md`). Self-service publishing (direction C)
+  `docs/dev/design/registry-overlay.md`). Self-service publishing (direction C)
   is not planned.
 - **pip deps:** decided in Phase 2.10 (`--user` install, PEP 668 hint).
 - **`rosup cache gc` and source checkouts:** decided 2026-12-14 —
@@ -89,7 +89,7 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
   kept as is (each needs the other's `.deb` installed first); one-pass
   packaging would need root or a chroot and waits for a user asking.
 - **Overlay design questions:** decided 2026-12-14; see "Decisions" in
-  `docs/design/registry-overlay.md` (mixed versions, OSV advisories,
+  `docs/dev/design/registry-overlay.md` (mixed versions, OSV advisories,
   keyword tag, yank authority, overlay on by default, moved tags,
   mirror scope).
 - **Ownership:** open — which GitHub owner hosts `rosup-index` and
@@ -99,7 +99,7 @@ Formerly phase 16. Design: `docs/design/toolchain.md`,
 
 ## 6.7 Metadata overlay — DONE
 
-Design: `docs/design/registry-overlay.md` (redirect vs provide, SSOT,
+Design: `docs/dev/design/registry-overlay.md` (redirect vs provide, SSOT,
 decisions). Every item lists its acceptance criteria; all hold and
 `just ci` passes (2026-12-14). Not done here: publishing
 `index-template/` and the mirror organisation, which waits for the

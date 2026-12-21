@@ -3,16 +3,16 @@
 Several package sources in one project: stock ROS plus vendor, project or
 private repositories, with explicit priority and visible shadowing.
 
-Design: `docs/design/repositories.md`. Builds on `[[resolve.sources]]`
-(phase 2, `docs/design/source-repos.md`).
+Design: `docs/dev/design/repositories.md`. Builds on `[[resolve.sources]]`
+(phase 2, `docs/dev/design/source-repos.md`).
 
 ---
 
 ## 8.1 Design docs — DONE
 
-- [x] `docs/design/repositories.md`: scenarios, prior art, model, rules
+- [x] `docs/dev/design/repositories.md`: scenarios, prior art, model, rules
   R1–R5, locations and caching, discovery, private repositories.
-- [x] `docs/design/dependency-model.md`: resolution order names repository
+- [x] `docs/dev/design/dependency-model.md`: resolution order names repository
   pins, index repositories and the dependents pass.
 - [x] `docs/reference/rosup-toml.md`: `repos`/`index` URLs, `distro`,
   `packages`, `[resolve.overrides] <pkg> = { source = … }`.

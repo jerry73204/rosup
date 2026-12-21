@@ -1,4 +1,4 @@
-//! Repositories of `[[resolve.sources]]` (`docs/design/repositories.md`):
+//! Repositories of `[[resolve.sources]]` (`docs/dev/design/repositories.md`):
 //! loading `.repos` files (local or remote), rosdistro indexes, and git
 //! repos into a form the resolver can query in priority order.
 

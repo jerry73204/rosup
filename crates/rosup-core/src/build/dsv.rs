@@ -5,7 +5,7 @@
 //! bash subprocess that colcon uses to source `package.sh` for every package.
 //!
 //! DSV format: each line is `action;VARIABLE;suffix` (semicolon-separated).
-//! See `docs/design/native-builder.md` section 1.
+//! See `docs/dev/design/native-builder.md` section 1.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

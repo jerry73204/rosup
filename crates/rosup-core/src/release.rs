@@ -2,7 +2,7 @@
 //! `rosup package` (a `.deb` per package via bloom-generate).
 //!
 //! Both delegate to bloom, the standard ROS release tool; rosup only checks
-//! the preconditions and drives it. See `docs/design/registry.md`.
+//! the preconditions and drives it. See `docs/dev/design/registry.md`.
 
 use std::{
     path::{Path, PathBuf},

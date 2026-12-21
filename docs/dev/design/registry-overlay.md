@@ -474,7 +474,7 @@ right before its step and commits the metadata before the mirror step.
 
 ## Implementation
 
-Phase 6.7 (`docs/phases/6-toolchain-and-registry.md`): the client in
+Phase 6.7 (`docs/dev/phases/6-toolchain-and-registry.md`): the client in
 `crates/rosup-core/src/registry/` (overlay, OSV, checks, fetch) and
 `resolver/fallback.rs`; the jobs in `crates/rosup-index`; the overlay
 skeleton in `index-template/`.

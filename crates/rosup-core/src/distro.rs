@@ -10,7 +10,7 @@
 //!   `rosup new` when neither `--ros-distro` nor `ROS_DISTRO` is given.
 //!
 //! `<data>` is `$ROSUP_DATA_DIR`, else `$XDG_DATA_HOME/rosup` or
-//! `~/.local/share/rosup`. See `docs/design/toolchain.md`.
+//! `~/.local/share/rosup`. See `docs/dev/design/toolchain.md`.
 
 use std::{
     collections::BTreeMap,

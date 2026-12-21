@@ -1,6 +1,6 @@
 //! `rosup tree`: the project's packages and their direct dependencies,
 //! annotated with how each dependency resolves (design
-//! `docs/design/dependency-model.md`, "What `rosup tree` needs").
+//! `docs/dev/design/dependency-model.md`, "What `rosup tree` needs").
 //!
 //! Classification goes through [`Resolver::classify_all`], which only
 //! plans: nothing is installed or fetched.

@@ -202,7 +202,7 @@ rosup build [options]
 | `--debug`         | Same as `--profile dev`                              |
 | `-j, --jobs <N>`  | Packages built concurrently (overrides `parallel-jobs`) |
 | `--compile-jobs <N>` | Compiler jobs within one package (overrides `compile-jobs`) |
-| `--native`        | Build with rosup's own engine (the default unless `[build] engine = "colcon"` or `ROSUP_BUILD_ENGINE=colcon`; `docs/design/task-plugins.md` for non-built-in build types) |
+| `--native`        | Build with rosup's own engine (the default unless `[build] engine = "colcon"` or `ROSUP_BUILD_ENGINE=colcon`; `docs/dev/design/task-plugins.md` for non-built-in build types) |
 | `--colcon`        | Build the whole workspace with colcon |
 | `--continue-on-error` | Keep building packages that do not depend on a failed one |
 | `--merge-install` | Install every package into `install/` instead of `install/<pkg>` |
@@ -535,7 +535,7 @@ rosup source remove my-nav2
 ### `rosup tree`
 
 Show the project's packages and their direct dependencies, each annotated
-with how it resolves (`docs/design/dependency-model.md`): `workspace`,
+with how it resolves (`docs/dev/design/dependency-model.md`): `workspace`,
 `ament`, `rosdep: <system packages>`, `source: <repo> @ <branch>`,
 `release: <repo>`, `repos: <source> @ <rev>`, `override: <url> @ <rev>`,
 `unresolved`, or `ignored` (`ignore-deps`). Versions are shown when known
@@ -578,7 +578,7 @@ rclcpp     2 packages  [ament] v16.0.18-1
 ### `rosup list`
 
 List the project's packages, executables, or launch files without building
-(`docs/features/list.md`).
+(`docs/dev/features/list.md`).
 
 ```
 rosup list pkgs     [-p <pkg>] [--json | -q]
@@ -720,7 +720,7 @@ rosup resolve --refresh    # update rosdistro index and source checkouts
 
 `rosup resolve`, `rosup build`, and `rosup test` create or update
 `rosup.lock`, which pins the URL, ref, and commit of every source dependency
-(see `docs/design/lockfile.md`). While it exists, rosdistro updates do not
+(see `docs/dev/design/lockfile.md`). While it exists, rosdistro updates do not
 move locked deps; `rosup resolve --update` takes them in.
 
 ```bash
@@ -768,7 +768,7 @@ upgrading rosup.
 
 ### `rosup distro`
 
-Find, install, and select ROS distros (`docs/design/toolchain.md`).
+Find, install, and select ROS distros (`docs/dev/design/toolchain.md`).
 
 ```
 rosup distro list [--refresh] [--offline]
@@ -797,7 +797,7 @@ end-of-life.
 
 ### `rosup publish`
 
-Check a release and publish it with bloom (`docs/design/registry.md`).
+Check a release and publish it with bloom (`docs/dev/design/registry.md`).
 
 ```
 rosup publish [--dry-run] [--distro <d>] [--repo <name>] [--new-track] [-p <pkg>]...

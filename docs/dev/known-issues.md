@@ -16,7 +16,7 @@ See `docs/reference/rosup-toml.md` and `docs/reference/cli.md`.
 **Fixed** (Phase 5.3). `rosup list pkgs|nodes|launches [-p] [--json]` lists
 packages, executables (parsed from `CMakeLists.txt`, `setup.py`,
 `setup.cfg`), and launch files without building; `rosup tree` shows each
-package's dependencies. See `docs/features/list.md`.
+package's dependencies. See `docs/dev/features/list.md`.
 
 ---
 
@@ -26,7 +26,7 @@ package's dependencies. See `docs/features/list.md`.
 back into `rosup` and completes package names for `-p`, executables and
 launch files for `rosup run` / `rosup launch`, and profile names for
 `--profile`. `--static` still prints the static script. See
-`docs/features/shell-completion.md`.
+`docs/dev/features/shell-completion.md`.
 
 ---
 

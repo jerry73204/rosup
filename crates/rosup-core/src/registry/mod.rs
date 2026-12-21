@@ -1,4 +1,4 @@
-//! The registry metadata overlay (`docs/design/registry-overlay.md`): yanks,
+//! The registry metadata overlay (`docs/dev/design/registry-overlay.md`): yanks,
 //! advisories, keywords, release tag records and the source mirror pattern
 //! that sit next to the existing ROS services.
 //!

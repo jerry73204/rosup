@@ -1,4 +1,4 @@
-//! Dynamic shell completions (`docs/features/shell-completion.md`).
+//! Dynamic shell completions (`docs/dev/features/shell-completion.md`).
 //!
 //! The shell scripts that `rosup completions` writes call back into
 //! `rosup` (`COMPLETE=<shell> rosup -- <words>`, clap_complete's

@@ -5,9 +5,9 @@ dependency automatically, using the versions the ROS distribution actually
 released, and keeping all external sources and artifacts out of the user's
 project directory.
 
-Related: `docs/design/build-environment.md`, `docs/design/build-profiles.md`,
-`docs/phases/2-dependency-resolution.md` (2.5–2.8),
-`docs/phases/3-build.md` (3.7).
+Related: `docs/dev/design/build-environment.md`, `docs/dev/design/build-profiles.md`,
+`docs/dev/phases/2-dependency-resolution.md` (2.5–2.8),
+`docs/dev/phases/3-build.md` (3.7).
 
 ---
 
@@ -246,7 +246,7 @@ The project keeps only:
 ```
 <project>/
 ├── rosup.toml
-├── rosup.lock          # see docs/design/lockfile.md
+├── rosup.lock          # see docs/dev/design/lockfile.md
 ├── build/  install/  log/
 ```
 
@@ -282,7 +282,7 @@ build-hash = sha256(
 - Ament and binary deps contribute their installed version, so a system
   upgrade (e.g. `apt upgrade` of `ros-humble-rclcpp`) invalidates source deps
   built against the old version.
-- The builder is the native builder from `docs/design/native-builder.md`,
+- The builder is the native builder from `docs/dev/design/native-builder.md`,
   run with `install-base = <cache>/install/<distro>/<pkg>/<build-hash>`,
   `build-base` in a temporary directory under the cache (deleted on success).
 - A prefix is written to a temporary name and renamed into place when the

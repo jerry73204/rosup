@@ -7,9 +7,10 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "../../README.md"
-description = "A Cargo-style package manager for ROS 2"
+description = "A Cargo-style package manager for ROS 2: dependency install, builds, environment and lockfile for colcon workspaces"
+documentation = "https://github.com/jerry73204/rosup/tree/main/docs/guide"
 keywords = ["ros", "ros2", "robotics", "package-manager", "colcon"]
-categories = ["command-line-utilities", "development-tools"]
+categories = ["command-line-utilities", "development-tools::build-utils", "science::robotics"]
 exclude = ["/tests"]
 
 [[bin]]

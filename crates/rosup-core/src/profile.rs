@@ -1,4 +1,4 @@
-//! Build profiles (Phase 3.6, design `docs/design/build-profiles.md`).
+//! Build profiles (Phase 3.6, design `docs/dev/design/build-profiles.md`).
 //!
 //! A profile is resolved from, lowest to highest precedence:
 //!

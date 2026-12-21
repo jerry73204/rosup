@@ -8,9 +8,9 @@ Merged from former phases 3 (dependency resolution), 12 (source repos),
 13 (resolver improvements), 14.1–14.4 and 15.1–15.2 (Cargo-like workflow,
 lockfile), and the related parts of 9 and 10.
 
-Design: `docs/design/dependency-model.md` (resolution order — single source
-of truth), `docs/design/dependency-cache.md`, `docs/design/source-repos.md`,
-`docs/design/rosdep-resolve.md`, `docs/design/lockfile.md`.
+Design: `docs/dev/design/dependency-model.md` (resolution order — single source
+of truth), `docs/dev/design/dependency-cache.md`, `docs/dev/design/source-repos.md`,
+`docs/dev/design/rosdep-resolve.md`, `docs/dev/design/lockfile.md`.
 
 ---
 
@@ -60,7 +60,7 @@ of truth), `docs/design/dependency-cache.md`, `docs/design/source-repos.md`,
 
 ### 2.4 Binary installs — DONE
 
-**File:** `resolver/rosdep.rs`, design `docs/design/rosdep-resolve.md`
+**File:** `resolver/rosdep.rs`, design `docs/dev/design/rosdep-resolve.md`
 
 - [x] `rosdep resolve` per key; installers called directly
   (`sudo apt-get install`, `pip install`), one call per installer.
@@ -164,7 +164,7 @@ skipped by the cache parser.
 
 **Files:** new `lockfile.rs`, `resolver/{mod,store}.rs` (locked commits,
 commit recorded in `.rosup/refs/`), `main.rs`; design
-`docs/design/lockfile.md` (rewritten); tests `rosup-tests/tests/lockfile.rs`,
+`docs/dev/design/lockfile.md` (rewritten); tests `rosup-tests/tests/lockfile.rs`,
 fixtures `lockfiles/`
 
 - [x] Design rewritten to lock inputs: per source dep `source`, `url`, `ref`,

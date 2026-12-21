@@ -474,7 +474,10 @@ mod tests {
         assert!(xml.contains("  <depend>rclcpp</depend>\n"), "{xml}");
         let cmake = std::fs::read_to_string(pkg.join("CMakeLists.txt")).unwrap();
         assert!(cmake.contains("find_package(rclcpp REQUIRED)"), "{cmake}");
-        assert!(cmake.contains("ament_target_dependencies(talker\n  rclcpp)"), "{cmake}");
+        assert!(
+            cmake.contains("ament_target_dependencies(talker\n  rclcpp)"),
+            "{cmake}"
+        );
 
         let deps = vec!["rclpy".to_owned()];
         let pkg = scaffold(&opts(
@@ -504,7 +507,10 @@ mod tests {
             let path = pkg.join("package.xml");
             let xml = std::fs::read_to_string(&path).unwrap();
             for line in xml.lines().filter(|l| l.contains("_depend>")) {
-                assert!(line.starts_with("  <") && !line.starts_with("   "), "{line:?}");
+                assert!(
+                    line.starts_with("  <") && !line.starts_with("   "),
+                    "{line:?}"
+                );
             }
             let parsed = crate::package_xml::parse_file(&path).unwrap();
             assert!(!parsed.deps.test_depend.is_empty());

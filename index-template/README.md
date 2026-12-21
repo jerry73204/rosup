@@ -2,7 +2,7 @@
 
 This repository is the metadata overlay rosup reads next to the existing
 ROS services (rosdistro, packages.ros.org, release repositories). It holds
-no packages and no binaries. The design is `docs/design/registry-overlay.md`
+no packages and no binaries. The design is `docs/dev/design/registry-overlay.md`
 in the rosup repository.
 
 | Directory | Written by | Content |

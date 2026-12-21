@@ -7,7 +7,7 @@ Traced from a real `colcon build --symlink-install` run.
 > `crates/rosup-core/src/build/`, which reproduces this layout and is
 > implemented and unit-tested but not yet wired into `rosup build` (which
 > still delegates to colcon). See `native-builder.md` and
-> `docs/phases/3-build.md` 3.3–3.5.
+> `docs/dev/phases/3-build.md` 3.3–3.5.
 
 ## Per-package install layout (isolated mode)
 
@@ -104,7 +104,7 @@ verbatim; `_local_setup_util_ps1.py` (PowerShell) is not generated.
 Both are built by colcon, which generates all files itself. No rosup code
 is involved.
 
-### Native build engine (`docs/phases/3-build.md` 3.2–3.5)
+### Native build engine (`docs/dev/phases/3-build.md` 3.2–3.5)
 
 Without colcon, rosup has to produce everything colcon's post-install layer
 and top-level script generation would. The modules for this are implemented:

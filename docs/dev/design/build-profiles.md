@@ -3,7 +3,7 @@
 Design for named build profiles in `rosup.toml`, so a user stores build
 options once and runs `rosup build` with at most a few overriding flags.
 
-Related: `docs/reference/rosup-toml.md`, `docs/design/dependency-cache.md`.
+Related: `docs/reference/rosup-toml.md`, `docs/dev/design/dependency-cache.md`.
 
 > **Status:** Implemented (Phase 3.6) in `crates/rosup-core/src/profile.rs`.
 > Deviations: `-j` does not exist on `run`/`launch`/`env`/`shell` (they

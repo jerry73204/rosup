@@ -6,9 +6,10 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Core library for rosup — a Cargo-style package manager for ROS 2"
+description = "Library behind rosup, a Cargo-style package manager for ROS 2: package.xml, resolution, builds, ROS environments"
+readme = "README.md"
 keywords = ["ros", "ros2", "robotics", "package-manager", "colcon"]
-categories = ["development-tools", "development-tools::build-utils"]
+categories = ["development-tools::build-utils", "science::robotics"]
 exclude = ["/tests"]
 
 [dependencies]

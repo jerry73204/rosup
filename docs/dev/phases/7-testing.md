@@ -6,7 +6,7 @@ compatibility suite that gates the native build engine.
 Merged from former phases 7 (integration tests), 10 (edge-case tests), and
 the testing parts of 11 (11.5b/11.5c acceptance, 11.10).
 
-Background: `docs/testing/real-world-edge-cases.md`.
+Background: `docs/dev/testing/real-world-edge-cases.md`.
 
 ---
 
@@ -48,7 +48,7 @@ Background: `docs/testing/real-world-edge-cases.md`.
 ### 7.2 Real-world edge cases — DONE
 
 From Autoware 1.5.0 (455 packages), AutoSDV (113), cuda_ndt_matcher (5);
-see `docs/testing/real-world-edge-cases.md`.
+see `docs/dev/testing/real-world-edge-cases.md`.
 
 - [x] Excluding deeply nested directories by path (auto-discovery and glob mode).
 - [x] `COLCON_IGNORE` pruning nested packages; non-ROS directories ignored.

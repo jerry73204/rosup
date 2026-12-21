@@ -1,6 +1,6 @@
 //! Several repositories in `[[resolve.sources]]`: order, scope, pins,
 //! index repositories, shadowing, dependents of shadowed packages, and
-//! the lock (`docs/design/repositories.md`).
+//! the lock (`docs/dev/design/repositories.md`).
 //!
 //! The fake git cannot list `package.xml` files, so `.repos` entries are
 //! matched to packages through the stock rosdistro fixture's source URLs:

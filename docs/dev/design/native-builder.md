@@ -26,7 +26,7 @@ choose colcon). A build type with no native task falls back to colcon
 for that package (`task/colcon_fallback.rs`). Colcon plugins run
 through the PyO3 bridge (`task/pyo3_bridge.rs`, cargo feature `pyo3`) or a
 `rosup-task-<type>` executable. The compatibility suite
-(`docs/phases/7-testing.md` 7.3) passes, and the workspace smoke tests
+(`docs/dev/phases/7-testing.md` 7.3) passes, and the workspace smoke tests
 (7.4) record the comparison on Autoware and two Rust + CUDA workspaces.
 
 The `ament_cmake` task also builds plain `cmake` packages. As colcon-ros
@@ -519,4 +519,4 @@ rosup build --native
 | H    | Wire into `rosup build` (`--native`) | A–E     | Done (`engine.rs`)          |
 
 The native engine became the default in Phase 3.8, after the 7.4 smoke
-results (`docs/phases/7-testing.md`) and the per-package colcon fallback.
+results (`docs/dev/phases/7-testing.md`) and the per-package colcon fallback.

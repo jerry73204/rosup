@@ -6,9 +6,9 @@ usability features.
 Merged from former phases 5 (search and clone), 9.6, and 15.3–15.6
 (tree, list, completions, implicit scoping, small fixes).
 
-Feature designs: `docs/features/list.md`, `docs/features/shell-completion.md`,
-`docs/features/manifest-discovery.md`; `rosup tree` is designed in
-`docs/design/dependency-model.md`. Command reference: `docs/reference/cli.md`.
+Feature designs: `docs/dev/features/list.md`, `docs/dev/features/shell-completion.md`,
+`docs/dev/features/manifest-discovery.md`; `rosup tree` is designed in
+`docs/dev/design/dependency-model.md`. Command reference: `docs/reference/cli.md`.
 
 ---
 

@@ -2,8 +2,12 @@
 
 ## Project
 
-Cargo-like package manager for ROS 2. See `docs/` for design and reference
-docs, `docs/phases/` for phased work items (start at `docs/phases/README.md`).
+Cargo-like package manager for ROS 2. User docs are `docs/guide/` and
+`docs/reference/`; contributor docs (design, phases) are under `docs/dev/`.
+Phased work items start at `docs/dev/phases/README.md`.
+
+When a change alters user-visible behaviour, update the matching page in
+`docs/guide/` and `docs/reference/` along with the code.
 
 ## Build, check, and test
 
@@ -49,10 +53,13 @@ crates/
   rosup-tests/          # integration test crate (spawns rosup binary)
   rosup-index/          # jobs of the registry metadata overlay (rosup-index)
 docs/
-  design/               # architecture, dependency model, resolution SSoT
+  guide/                # user guide (task-oriented; linked from README and --help)
   reference/            # rosup.toml and package.xml specs, CLI reference
-  phases/               # work items by topic; README.md has the roadmap
-  testing/              # edge case scenarios from real-world testing
+  dev/                  # contributor docs
+    design/             # architecture, dependency model, resolution SSoT
+    phases/             # work items by topic; README.md has the roadmap
+    testing/            # edge case scenarios from real-world testing
+    features/           # feature specs (list, completion, discovery)
 index-template/         # skeleton of the registry metadata overlay repository
 external/               # cloned third-party repos for study (git-ignored)
 tmp/                    # temporary scripts and scratch files (git-ignored)
@@ -110,7 +117,7 @@ use crate::test_helpers::{fixture, fixture_path, copy_fixture, copy_fixture_dir}
 - `overlays` is a list of ament prefix paths sourced in underlay-first order
   using `bash` + `setup.bash` (not `sh` + `setup.sh` — ament's POSIX sh
   scripts have bugs with `AMENT_PREFIX_PATH` propagation).
-- The ROS environment (`ros_env.rs`, `docs/design/build-environment.md`)
+- The ROS environment (`ros_env.rs`, `docs/dev/design/build-environment.md`)
   is built in `cmd_resolve`, `cmd_build`, `cmd_test`, `cmd_run`,
   `cmd_launch`, `cmd_env`, `cmd_shell`, and `cmd_tree` only: previously sourced ROS
   prefixes scrubbed (unless `--inherit-env`) → base distro
@@ -143,7 +150,7 @@ use crate::test_helpers::{fixture, fixture_path, copy_fixture, copy_fixture_dir}
 
 ### Dependency model
 
-See `docs/design/dependency-model.md` ("Resolution Order in rosup" is the
+See `docs/dev/design/dependency-model.md` ("Resolution Order in rosup" is the
 single source of truth). Resolution priority:
 
 1. Workspace member (colcon builds from source)
@@ -184,24 +191,24 @@ single source of truth). Resolution priority:
 - `rosup distro` (`distro.rs`): distro list from the rosdistro index,
   install via apt or the `ros2/ros2` binary archive into
   `$ROSUP_DATA_DIR/distros/<d>` (default `~/.local/share/rosup`), default
-  distro in `<data>/settings.toml`. See `docs/design/toolchain.md`.
+  distro in `<data>/settings.toml`. See `docs/dev/design/toolchain.md`.
 - `[resolve] rosdep-sources` (`resolver/rosdep_sources.rs`): every rosdep
   call gets `ROSDEP_SOURCE_PATH` / `ROS_HOME` of a rosup-managed sources dir.
 - `rosup publish` / `rosup package` (`release.rs`) drive bloom. See
-  `docs/design/registry.md`.
+  `docs/dev/design/registry.md`.
 - Tests: TestEnv sets `ROSUP_DATA_DIR`; shims for `apt-cache`,
   `bloom-release`, `bloom-generate`, `dpkg-buildpackage` record calls (with
   env and cwd) through `shims/src/log.rs`.
 
 ### Registry overlay (Phase 6.7)
 
-- `registry/` (`docs/design/registry-overlay.md`): reads an overlay
+- `registry/` (`docs/dev/design/registry-overlay.md`): reads an overlay
   (`config.toml`, `derived/`, `recorded/`, `curated/`); `[resolve]
   registry-overlay` (git URL, path, `false`) → `ROSUP_REGISTRY_OVERLAY`
   → `fetch::DEFAULT_LOCATION` (`rosup-index/index`). Yanks refused unless
   `--allow-yanked` (locked: warn); OSV advisories → `rosup audit` and a
   build notice; keyword search; release tag check (`--allow-moved-tag`).
-- Repositories (`resolver/sources.rs`, `docs/design/repositories.md`):
+- Repositories (`resolver/sources.rs`, `docs/dev/design/repositories.md`):
   `[[resolve.sources]]` entries (`repos` path/URL, `index`, `git`, with
   `packages` scope) are tried in order before stock ROS (`ros`);
   `[resolve.overrides] <pkg> = { source = … }` pins; `finish_plan` records

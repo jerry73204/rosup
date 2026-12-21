@@ -1,5 +1,5 @@
 //! `rosup-index`: the scheduled jobs of the registry metadata overlay
-//! (`docs/design/registry-overlay.md`). Every subcommand works on an
+//! (`docs/dev/design/registry-overlay.md`). Every subcommand works on an
 //! overlay checkout and a rosdistro distribution cache file; network
 //! access is limited to `git` and the Software Heritage API, so the
 //! GitHub-specific parts (listing advisories, checking permissions) stay in

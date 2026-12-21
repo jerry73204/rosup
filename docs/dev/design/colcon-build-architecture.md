@@ -9,7 +9,7 @@ can achieve full compatibility.
 > colcon-delegating builder that `rosup build` uses today
 > (`crates/rosup-core/src/builder.rs`), and the native engine in
 > `crates/rosup-core/src/build/`, which is implemented and unit-tested but
-> not yet wired into `rosup build` (`docs/phases/3-build.md` 3.3–3.5). The
+> not yet wired into `rosup build` (`docs/dev/phases/3-build.md` 3.3–3.5). The
 > native engine's design is in `native-builder.md`.
 
 ---
