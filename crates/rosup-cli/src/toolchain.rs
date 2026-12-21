@@ -15,64 +15,72 @@ use rosup_core::{
 
 #[derive(clap::Subcommand)]
 pub enum DistroAction {
-    /// List ROS distros from the rosdistro index with status and install state
+    /// List ROS distros with their support status and whether each is
+    /// installed
     List {
-        /// Re-download the index
+        /// Download the distro list again
         #[arg(long)]
         refresh: bool,
-        /// Use the cached index only
+        /// Use the distro list downloaded last time; no network
         #[arg(long)]
         offline: bool,
     },
-    /// Install a distro: apt (ros-<d>-ros-base) or the official binary archive
+    /// Install a distro with apt (ros-<distro>-ros-base) or from the official
+    /// binary release
     Install {
+        /// Distro to install, such as jazzy
         distro: String,
-        /// Unpack the ros2/ros2 GitHub release archive into the rosup data
-        /// directory (no root needed)
+        /// Unpack the official binary release into rosup's data directory
+        /// instead of using apt (no root needed)
         #[arg(long)]
         archive: bool,
-        /// Do not prompt before running apt-get
+        /// Run apt-get without asking first
         #[arg(short = 'y', long)]
         yes: bool,
     },
-    /// Set the distro `rosup init` / `rosup new` use when none is given
+    /// Show or set the distro `rosup new` and `rosup init` use when none is
+    /// given
     Default {
-        /// Distro to make the default; prints the current default when omitted
+        /// Distro to make the default; omit to print the current default
         distro: Option<String>,
     },
     /// Remove a distro installed with `rosup distro install --archive`
-    Remove { distro: String },
+    Remove {
+        /// Distro to remove
+        distro: String,
+    },
 }
 
 #[derive(clap::Args)]
 pub struct PublishArgs {
-    /// Only run the preflight checks
+    /// Run the checks only; publish nothing
     #[arg(long)]
     dry_run: bool,
-    /// Distro to release into (default: ros-distro in rosup.toml)
+    /// Distro to release into [default: ros-distro in rosup.toml]
     #[arg(long)]
     distro: Option<String>,
-    /// Release repository name in the rosdistro index (default: the
-    /// repository the packages are already released from)
+    /// Release repository name in the ROS index [default: the repository
+    /// the packages were released from before]
     #[arg(long)]
     repo: Option<String>,
-    /// Configure a new release track (first release of the repository)
+    /// Set up a new release track (the repository's first release)
     #[arg(long)]
     new_track: bool,
-    /// Packages to check (default: every member)
+    /// Packages to release [default: every workspace package]
     #[arg(short = 'p', long = "package")]
     packages: Vec<String>,
 }
 
 #[derive(clap::Args)]
 pub struct PackageArgs {
-    /// Packages to build (default: every member, in dependency order)
+    /// Packages to build [default: every workspace package, in dependency
+    /// order]
     #[arg(short = 'p', long = "package")]
     packages: Vec<String>,
-    /// Distro to package for (default: ros-distro in rosup.toml)
+    /// Distro to package for [default: ros-distro in rosup.toml]
     #[arg(long)]
     distro: Option<String>,
-    /// Output directory for the .deb files (default: target/deb)
+    /// Directory for the .deb files [default: target/deb]
     #[arg(long)]
     out: Option<std::path::PathBuf>,
 }

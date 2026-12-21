@@ -42,7 +42,7 @@ pub struct TreeArgs {
     /// Show only this package
     #[arg(short, long, add = complete::packages())]
     package: Option<String>,
-    /// Inverted: show the packages that depend on DEP
+    /// Show the packages that depend on DEP instead
     #[arg(short, long, value_name = "DEP", conflicts_with = "duplicates")]
     invert: Option<String>,
     /// Show dependencies shared by two or more packages, most used first
@@ -51,10 +51,11 @@ pub struct TreeArgs {
     /// Dependency kinds to include, comma-separated [default: all]
     #[arg(long, value_enum, value_delimiter = ',')]
     edges: Vec<Edge>,
-    /// Classify external deps as `rosup resolve --source-only` would
+    /// Show where dependencies would come from with `rosup resolve
+    /// --source-only`
     #[arg(long)]
     source_only: bool,
-    /// Never fetch the rosdistro index from the network
+    /// Use the ROS index downloaded last time; no network
     #[arg(long)]
     offline: bool,
 }
@@ -131,7 +132,7 @@ pub struct ListOpts {
     /// Only this package
     #[arg(short, long, add = complete::packages())]
     package: Option<String>,
-    /// JSON output: one object per package with all fields
+    /// Print JSON: one object per package with all fields
     #[arg(long, conflicts_with = "quiet")]
     json: bool,
     /// Print only names, one per line
@@ -141,9 +142,9 @@ pub struct ListOpts {
 
 #[derive(Subcommand, Debug)]
 pub enum ListWhat {
-    /// Packages with version, build type, and path
+    /// Packages with their version, build type and path
     Pkgs(ListOpts),
-    /// Executables found in CMakeLists.txt and Python entry points (static)
+    /// Node executables declared in CMakeLists.txt and setup.py / setup.cfg
     Nodes(ListOpts),
     /// Launch files under each package's launch/ directory
     Launches(ListOpts),

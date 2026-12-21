@@ -24,21 +24,39 @@ use rosup_core::{
 mod complete;
 mod inspect;
 
+const TOP_AFTER_HELP: &str = "\
+Typical workflow:
+  rosup new my_pkg --ros-distro humble   Create a package
+  rosup add rclcpp                       Add a dependency to package.xml
+  rosup build                            Install missing deps, then build
+  rosup run my_pkg my_node               Run a node from the build
+
+Run `rosup <command> --help` for the options of a command.
+Guide: https://github.com/jerry73204/rosup/tree/main/docs/guide";
+
 #[derive(Parser)]
-#[command(name = "rosup", about = "A Cargo-like package manager for ROS 2")]
+#[command(
+    name = "rosup",
+    about = "A Cargo-like package manager for ROS 2",
+    long_about = "A Cargo-like package manager for ROS 2.\n\n\
+        rosup reads package.xml, installs or fetches the dependencies it \
+        names, builds your packages, and runs them with the right ROS \
+        environment, so you never source setup.bash by hand.",
+    after_help = TOP_AFTER_HELP
+)]
 #[command(version, propagate_version = true)]
 struct Cli {
-    /// Increase verbosity (-v, -vv, -vvv)
-    #[arg(short, long, action = clap::ArgAction::Count, global = true)]
+    /// Print more detail (-v, -vv, -vvv)
+    #[arg(short, long, action = clap::ArgAction::Count, global = true, help_heading = "Global options")]
     verbose: u8,
 
-    /// Path to rosup.toml; bypasses the upward directory search
-    #[arg(long, global = true)]
+    /// Use this rosup.toml instead of searching up from the current directory
+    #[arg(long, global = true, help_heading = "Global options")]
     manifest_path: Option<std::path::PathBuf>,
 
-    /// Keep an already sourced ROS environment instead of replacing it with
-    /// the one rosup.toml describes
-    #[arg(long, global = true)]
+    /// Keep the ROS environment already sourced in this shell instead of
+    /// replacing it with the one rosup.toml describes
+    #[arg(long, global = true, help_heading = "Global options")]
     inherit_env: bool,
 
     #[command(subcommand)]
@@ -47,16 +65,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum CacheAction {
-    /// List cached dependency builds with size and last use
+    /// List cached dependency builds with their size and last use
     List,
     /// Remove dependency builds not used recently
     Gc {
         /// Remove builds not used for this many days
         #[arg(long, default_value = "30")]
         older_than: u64,
-        /// Also remove source checkouts no project links to (and bare
-        /// clones left without checkouts) created more than
-        /// `--older-than` days ago
+        /// Also remove source checkouts that no project uses (and git clones
+        /// left without checkouts) created more than `--older-than` days ago
         #[arg(long)]
         sources: bool,
     },
@@ -71,92 +88,307 @@ enum EnvShell {
     Fish,
 }
 
+// Variants carry `display_order` so `rosup --help` lists them in workflow
+// order: project setup, dependencies, build and run, toolchain and
+// release, then inspection and shell helpers.
 #[derive(Subcommand)]
 enum Command {
-    /// Create a new ROS 2 package from a template
+    /// Create a new ROS 2 package
+    #[command(
+        display_order = 1,
+        after_help = "\
+Examples:
+  rosup new my_pkg --ros-distro humble
+  rosup new my_pkg --ros-distro humble --node talker --dep rclcpp --dep std_msgs
+  rosup new my_py_pkg --ros-distro jazzy --build-type ament_python --node listener"
+    )]
     New {
-        /// Package name (also the new directory name)
+        /// Package name (also the name of the new directory)
         name: String,
-        /// ROS distribution (e.g. humble, jazzy); prompted interactively if omitted
+        /// ROS distro, such as humble or jazzy [default: `rosup distro
+        /// default`, else asked interactively]
         #[arg(long)]
         ros_distro: Option<String>,
-        /// Build system (ament_cmake or ament_python); prompted interactively if omitted
+        /// Build system: ament_cmake or ament_python [default: asked
+        /// interactively]
         #[arg(long)]
         build_type: Option<BuildType>,
-        /// Add a <depend> entry (repeatable)
+        /// Add a <depend> on this package (repeatable)
         #[arg(long = "dep")]
         deps: Vec<String>,
         /// Generate a starter node with this name
         #[arg(long)]
         node: Option<String>,
-        /// Create the package in this directory [default: current dir]
+        /// Create the package inside this directory [default: current
+        /// directory]
         #[arg(long)]
         destination: Option<std::path::PathBuf>,
     },
-    /// Initialize a rosup.toml for an existing package or workspace
+    /// Set up rosup for an existing package or workspace
+    #[command(
+        display_order = 2,
+        long_about = "Set up rosup for an existing package or workspace.\n\n\
+            Writes rosup.toml in the current directory. A directory with \
+            package.xml becomes a package project; pass --workspace for a \
+            directory of packages (such as a colcon workspace with src/).",
+        after_help = "\
+Examples:
+  rosup init                              In a package directory
+  rosup init --workspace --ros-distro humble
+                                          At the root of a colcon workspace
+  rosup init --workspace --lock           Also write the package list explicitly"
+    )]
     Init {
-        /// Force workspace mode
+        /// Treat the directory as a workspace of several packages
         #[arg(long)]
         workspace: bool,
-        /// Write an explicit locked member list (only with --workspace)
+        /// Write the workspace packages as an explicit list instead of
+        /// finding them automatically (needs --workspace)
         #[arg(long)]
         lock: bool,
-        /// ROS distribution (e.g. humble, jazzy); auto-detected from ROS_DISTRO
-        /// env var or prompted interactively if not provided
+        /// ROS distro, such as humble or jazzy [default: $ROS_DISTRO, then
+        /// `rosup distro default`, else asked interactively]
         #[arg(long)]
         ros_distro: Option<String>,
         /// Overwrite an existing rosup.toml
         #[arg(long)]
         force: bool,
     },
-    /// Sync the member list in rosup.toml with the current workspace state
-    Sync {
-        /// Print what would change; do not write
-        #[arg(long)]
-        dry_run: bool,
-        /// Exit non-zero if the member list is out of date (CI mode)
-        #[arg(long)]
-        check: bool,
-        /// Convert auto-discovery workspace to an explicit member list
-        #[arg(long)]
-        lock: bool,
-    },
-    /// Clone a package from the ROS index
+    /// Download a released ROS package's source to work on it
+    #[command(display_order = 3)]
     Clone {
+        /// Package to clone, as named in the ROS index
         package_name: String,
+        /// ROS distro to take the release from [default: the project's or
+        /// $ROS_DISTRO]
         #[arg(long)]
         distro: Option<String>,
         /// Clone into this directory [default: current directory]
         #[arg(long)]
         destination: Option<std::path::PathBuf>,
     },
-    /// Build packages
+    /// Update the workspace package list in rosup.toml
+    #[command(display_order = 4)]
+    Sync {
+        /// Print what would change without writing rosup.toml
+        #[arg(long)]
+        dry_run: bool,
+        /// Exit non-zero if the package list is out of date, without
+        /// changing anything (for CI)
+        #[arg(long)]
+        check: bool,
+        /// Switch to an explicit package list instead of finding packages
+        /// automatically
+        #[arg(long)]
+        lock: bool,
+    },
+    /// Add a dependency to package.xml
+    #[command(
+        display_order = 10,
+        after_help = "\
+Examples:
+  rosup add rclcpp                        <depend>: needed to build and run
+  rosup add std_msgs --exec               <exec_depend>: needed at run time only
+  rosup add ament_lint_auto --test        <test_depend>: needed for tests only
+  rosup add nav2_core -p my_nav           In workspace member my_nav"
+    )]
+    Add {
+        /// Package to depend on (a ROS package or a rosdep key)
+        dep_name: String,
+        /// Workspace package whose package.xml to edit [default: the
+        /// package in the current directory]
+        #[arg(short, long, add = complete::packages())]
+        package: Option<String>,
+        /// Add as <build_depend> only (needed to build)
+        #[arg(long, conflicts_with_all = ["exec", "test", "dev"])]
+        build: bool,
+        /// Add as <exec_depend> only (needed at run time)
+        #[arg(long, conflicts_with_all = ["build", "test", "dev"])]
+        exec: bool,
+        /// Add as <test_depend> only (needed for tests)
+        #[arg(long, conflicts_with_all = ["build", "exec", "dev"])]
+        test: bool,
+        /// Add as <build_depend> and <test_depend>
+        #[arg(long, conflicts_with_all = ["build", "exec", "test"])]
+        dev: bool,
+    },
+    /// Remove a dependency from package.xml
+    #[command(display_order = 11)]
+    Remove {
+        /// Dependency to remove
+        dep_name: String,
+        /// Workspace package whose package.xml to edit [default: the
+        /// package in the current directory]
+        #[arg(short, long, add = complete::packages())]
+        package: Option<String>,
+    },
+    /// Install and fetch missing dependencies without building
+    #[command(
+        display_order = 12,
+        long_about = "Install and fetch missing dependencies without building.\n\n\
+            Works out where each dependency in package.xml comes from \
+            (workspace, your registered sources, installed ROS, apt/pip via \
+            rosdep, or a source release), installs or fetches only what is \
+            missing, and records the result in rosup.lock. Installing system \
+            packages may ask for sudo.",
+        after_help = "\
+Examples:
+  rosup resolve --dry-run                 Show the plan, change nothing
+  rosup resolve -y                        Install without prompting (CI, scripts)
+  rosup resolve --update rclcpp           Re-resolve one dependency, ignoring rosup.lock
+  rosup resolve --check                   Fail if rosup.lock is out of date (CI)"
+    )]
+    Resolve {
+        /// Show what would be installed and fetched without doing it
+        #[arg(long)]
+        dry_run: bool,
+        /// Build every external dependency from source instead of
+        /// installing apt/pip packages
+        #[arg(long)]
+        source_only: bool,
+        /// Download the ROS index again and update existing source checkouts
+        #[arg(long)]
+        refresh: bool,
+        #[command(flatten)]
+        install: ResolveArgs,
+        /// Clone source dependencies without history (faster, but switching
+        /// versions later needs a new fetch)
+        #[arg(long)]
+        shallow: bool,
+        /// Re-resolve ignoring rosup.lock: all dependencies, or only the
+        /// named ones
+        #[arg(long, num_args = 0.., value_name = "DEP", conflicts_with = "check")]
+        update: Option<Vec<String>>,
+        /// Exit non-zero if rosup.lock is missing or out of date, without
+        /// changing anything (for CI)
+        #[arg(long, conflicts_with = "dry_run")]
+        check: bool,
+    },
+    /// Show each package's dependencies and where each one comes from
+    #[command(
+        display_order = 13,
+        after_help = "\
+Examples:
+  rosup tree                              Every package and its direct dependencies
+  rosup tree -p my_pkg                    One package
+  rosup tree -i rclcpp                    Which packages depend on rclcpp
+  rosup tree -d                           Dependencies shared by several packages"
+    )]
+    Tree(inspect::TreeArgs),
+    /// Search the ROS package index by name and keyword
+    #[command(display_order = 14)]
+    Search {
+        /// Text to look for in package names and keywords
+        query: String,
+        /// ROS distro to search [default: the project's or $ROS_DISTRO]
+        #[arg(long)]
+        distro: Option<String>,
+        /// Show at most this many results
+        #[arg(long, default_value = "20")]
+        limit: usize,
+    },
+    /// Take dependencies from other repositories (.repos, ROS index, git)
+    #[command(display_order = 15)]
+    Source {
+        #[command(subcommand)]
+        action: SourceAction,
+    },
+    /// Skip a dependency named in package.xml
+    #[command(display_order = 16)]
+    Ignore {
+        /// Dependency to ignore; omit to list the ignored ones
+        dep: Option<String>,
+        /// List the ignored dependencies
+        #[arg(long)]
+        list: bool,
+    },
+    /// Stop skipping a dependency
+    #[command(display_order = 17)]
+    Unignore {
+        /// Dependency to stop ignoring
+        dep: String,
+    },
+    /// Leave packages out of the workspace by path or name
+    #[command(display_order = 18)]
+    Exclude {
+        /// Path to exclude; `*` is allowed in the last part (e.g.
+        /// "src/localization/autoware_isaac_*")
+        pattern: Option<String>,
+        /// Exclude a package by name
+        #[arg(long, conflicts_with = "pattern")]
+        pkg: Option<String>,
+        /// List the excluded paths
+        #[arg(long)]
+        list: bool,
+    },
+    /// Bring excluded packages back into the workspace
+    #[command(display_order = 19)]
+    Include {
+        /// Excluded path to bring back
+        pattern: Option<String>,
+        /// Bring a package back by name
+        #[arg(long, conflicts_with = "pattern")]
+        pkg: Option<String>,
+    },
+    /// Check locked dependencies for known security advisories
+    #[command(
+        display_order = 20,
+        long_about = "Check locked dependencies for known security advisories.\n\n\
+            Compares the versions in rosup.lock with the advisories published \
+            in the rosup package index and lists the affected packages. Exits \
+            non-zero when any are found.",
+        after_help = "\
+Examples:
+  rosup audit                             Check against the latest advisories
+  rosup audit --offline                   Use the advisories downloaded last time"
+    )]
+    Audit {
+        /// Use the advisories downloaded last time; no network
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Install missing dependencies, then build
+    #[command(
+        display_order = 30,
+        long_about = "Install missing dependencies, then build.\n\n\
+            Inside a workspace package's directory only that package is built \
+            (like Cargo); --workspace builds everything. Source dependencies \
+            are built once into a shared cache and reused by every project.",
+        after_help = "\
+Examples:
+  rosup build                             Build (installing missing deps first)
+  rosup build --release                   Optimized build
+  rosup build -p my_pkg -p my_msgs        Only these packages
+  rosup build --locked --no-install       CI: use rosup.lock as is, install nothing"
+    )]
     Build {
-        /// Build only the specified packages [default: the member containing
-        /// the current directory]
+        /// Build only these packages [default: the package containing the
+        /// current directory, else all]
         #[arg(short, long, num_args = 1.., add = complete::packages())]
         packages: Vec<String>,
-        /// Build the whole workspace, even from inside a member directory
+        /// Build the whole workspace, even from inside a package directory
         #[arg(long, conflicts_with = "packages")]
         workspace: bool,
-        /// Also build dependencies of selected packages
+        /// Also build the workspace packages the selected ones depend on
         #[arg(long)]
         deps: bool,
-        /// Additional CMake arguments (appended last; takes every following
-        /// argument that is not a rosup flag, like colcon)
+        /// Extra CMake arguments, added last (takes every following argument
+        /// that is not a rosup flag, like colcon)
         #[arg(long, num_args = 1.., allow_hyphen_values = true)]
         cmake_args: Vec<String>,
-        /// Packages built concurrently (overrides `parallel-jobs`)
+        /// Packages built at the same time [default: `parallel-jobs` in
+        /// rosup.toml]
         #[arg(short, long)]
         jobs: Option<usize>,
-        /// Compiler jobs within one package (overrides `compile-jobs`)
+        /// Compiler jobs within one package [default: `compile-jobs` in
+        /// rosup.toml]
         #[arg(long)]
         compile_jobs: Option<usize>,
-        /// Skip dependency resolution (no install, no fetch); still builds
-        /// already-fetched source deps
+        /// Skip the dependency step (no install, no fetch); source
+        /// dependencies already fetched are still built
         #[arg(long)]
         no_resolve: bool,
-        /// Force rebuild of the dep layer from source
+        /// Rebuild source dependencies even when a cached build exists
         #[arg(long)]
         rebuild_deps: bool,
         #[command(flatten)]
@@ -166,19 +398,20 @@ enum Command {
         #[command(flatten)]
         engine: EngineArgs,
     },
-    /// Run tests
+    /// Install missing dependencies, then run tests
+    #[command(display_order = 31)]
     Test {
-        /// Test only the specified packages [default: the member containing
-        /// the current directory]
+        /// Test only these packages [default: the package containing the
+        /// current directory, else all]
         #[arg(short, long, num_args = 1.., add = complete::packages())]
         packages: Vec<String>,
-        /// Test the whole workspace, even from inside a member directory
+        /// Test the whole workspace, even from inside a package directory
         #[arg(long, conflicts_with = "packages")]
         workspace: bool,
-        /// Retry failed tests up to N times
-        #[arg(long)]
+        /// Run failed tests again, up to N times
+        #[arg(long, value_name = "N")]
         retest_until_pass: Option<usize>,
-        /// Skip dependency resolution (no install, no fetch)
+        /// Skip the dependency step (no install, no fetch)
         #[arg(long)]
         no_resolve: bool,
         #[command(flatten)]
@@ -188,109 +421,45 @@ enum Command {
         #[command(flatten)]
         engine: EngineArgs,
     },
-    /// Add a dependency to package.xml
-    Add {
-        dep_name: String,
-        /// Target package (workspace mode)
-        #[arg(short, long, add = complete::packages())]
-        package: Option<String>,
-        /// Add as <build_depend> only
-        #[arg(long, conflicts_with_all = ["exec", "test", "dev"])]
-        build: bool,
-        /// Add as <exec_depend> only
-        #[arg(long, conflicts_with_all = ["build", "test", "dev"])]
-        exec: bool,
-        /// Add as <test_depend> only
-        #[arg(long, conflicts_with_all = ["build", "exec", "dev"])]
-        test: bool,
-        /// Add as <build_depend> + <test_depend>
-        #[arg(long, conflicts_with_all = ["build", "exec", "test"])]
-        dev: bool,
-    },
-    /// Remove a dependency from package.xml
-    Remove {
-        dep_name: String,
-        /// Target package (workspace mode)
-        #[arg(short, long, add = complete::packages())]
-        package: Option<String>,
-    },
-    /// Add a path glob or package name to the workspace exclude list
-    Exclude {
-        /// Path glob to exclude (e.g. "src/localization/autoware_isaac_*")
-        pattern: Option<String>,
-        /// Exclude a package by name (looks up its directory path)
-        #[arg(long, conflicts_with = "pattern")]
-        pkg: Option<String>,
-        /// List current exclude patterns
-        #[arg(long)]
-        list: bool,
-    },
-    /// Re-include a package or path in the workspace (remove from exclude list)
-    Include {
-        /// Path to remove from the exclude list
-        pattern: Option<String>,
-        /// Re-include by package name
-        #[arg(long, conflicts_with = "pattern")]
-        pkg: Option<String>,
-    },
-    /// Ignore an external dependency during resolution
-    Ignore {
-        /// Dependency name to ignore (or omit to list current ignores)
-        dep: Option<String>,
-        /// List currently ignored deps
-        #[arg(long)]
-        list: bool,
-    },
-    /// Stop ignoring an external dependency
-    Unignore {
-        /// Dependency name to stop ignoring
-        dep: String,
-    },
-    /// Manage source registries (.repos files and git repos)
-    Source {
-        #[command(subcommand)]
-        action: SourceAction,
-    },
-    /// Check rosup.lock against the registry overlay's security advisories
-    Audit {
-        /// Use the cached overlay only
-        #[arg(long)]
-        offline: bool,
-    },
-    /// Search the ROS package index
-    Search {
-        query: String,
-        #[arg(long)]
-        distro: Option<String>,
-        #[arg(long, default_value = "20")]
-        limit: usize,
-    },
-    /// Run a ROS node
+    /// Run a node from the build
+    #[command(
+        display_order = 32,
+        after_help = "\
+Examples:
+  rosup run my_pkg talker
+  rosup run my_pkg talker -- --ros-args -p rate:=10
+  rosup run --release my_pkg talker       From the release profile's build"
+    )]
     Run {
         #[command(flatten)]
         profile: ProfileArgs,
+        /// Package that provides the node
         #[arg(add = complete::packages())]
         package_name: String,
+        /// Node executable to run
         #[arg(add = complete::nodes())]
         executable_name: String,
-        /// Arguments passed to the node
+        /// Arguments for the node (after `--`)
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Launch a ROS launch file
+    /// Start a launch file from the build
+    #[command(display_order = 33)]
     Launch {
         #[command(flatten)]
         profile: ProfileArgs,
+        /// Package that provides the launch file
         #[arg(add = complete::packages())]
         package_name: String,
+        /// Launch file to start
         #[arg(add = complete::launches())]
         launch_file: String,
-        /// Arguments passed to ros2 launch
+        /// Arguments for ros2 launch (after `--`)
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Print the project's ROS environment as shell commands, for
-    /// `eval "$(rosup env)"`
+    /// Print the project's ROS environment, for `eval "$(rosup env)"`
+    #[command(display_order = 34)]
     Env {
         /// Shell syntax to print
         #[arg(long, value_enum, default_value = "bash")]
@@ -298,86 +467,77 @@ enum Command {
         #[command(flatten)]
         profile: ProfileArgs,
     },
-    /// List, install, and select ROS distros
-    Distro {
-        #[command(subcommand)]
-        action: toolchain::DistroAction,
-    },
-    /// Check a release and publish it with bloom-release
-    Publish(toolchain::PublishArgs),
-    /// Build Debian packages of workspace members with bloom
-    Package(toolchain::PackageArgs),
-    /// Inspect and prune the shared cache of built dependencies
-    Cache {
-        #[command(subcommand)]
-        action: CacheAction,
-    },
-    /// Start a shell ($SHELL) with the project's ROS environment
+    /// Open a shell ($SHELL) with the project's ROS environment
+    #[command(display_order = 35)]
     Shell {
         #[command(flatten)]
         profile: ProfileArgs,
     },
-    /// Resolve dependencies without building
-    Resolve {
-        /// Show what would be installed without doing it
+    /// Remove build output
+    #[command(display_order = 36)]
+    Clean {
+        /// Also remove install/
         #[arg(long)]
-        dry_run: bool,
-        /// Force source pull for all deps (skip rosdep)
+        all: bool,
+        /// Also forget this project's builds of source dependencies (the
+        /// shared cache keeps them)
         #[arg(long)]
-        source_only: bool,
-        /// Force re-download of the rosdistro cache and re-fetch existing
-        /// source checkouts
-        #[arg(long)]
-        refresh: bool,
-        #[command(flatten)]
-        install: ResolveArgs,
-        /// Use shallow clones (--depth=1) for source deps — faster but
-        /// cannot switch branches without re-fetching
-        #[arg(long)]
-        shallow: bool,
-        /// Re-resolve ignoring rosup.lock (all deps, or only the named ones)
-        #[arg(long, num_args = 0.., value_name = "DEP", conflicts_with = "check")]
-        update: Option<Vec<String>>,
-        /// Exit non-zero if rosup.lock is missing or out of date; change nothing
-        #[arg(long, conflicts_with = "dry_run")]
-        check: bool,
+        deps: bool,
+        /// Also remove the links to source dependency checkouts in
+        /// .rosup/src/ (needs --deps)
+        #[arg(long, requires = "deps")]
+        src: bool,
+        /// Clean only these packages
+        #[arg(short, long, num_args = 1.., add = complete::packages())]
+        packages: Vec<String>,
     },
-    /// Generate shell completions
-    Completions {
-        /// Shell to generate completions for (bash, zsh, fish, elvish, powershell)
-        shell: clap_complete::Shell,
-        /// Write the completion script to the shell's conventional directory
-        #[arg(long, conflicts_with = "print")]
-        install: bool,
-        /// Print raw completion script to stdout (for custom piping)
-        #[arg(long, conflicts_with = "install")]
-        print: bool,
-        /// Static script (commands and flags only) instead of one that asks
-        /// rosup for package, node, launch file, and profile names
-        #[arg(long = "static")]
-        static_script: bool,
+    /// List, install and choose ROS distros
+    #[command(
+        display_order = 40,
+        after_help = "\
+Examples:
+  rosup distro list                       Distros with their status and what is installed
+  rosup distro install jazzy              Install with apt
+  rosup distro install jazzy --archive    Unpack the binary release, no root needed
+  rosup distro default jazzy              Use jazzy when `new` / `init` get no distro"
+    )]
+    Distro {
+        #[command(subcommand)]
+        action: toolchain::DistroAction,
     },
-    /// Show packages and their direct dependencies with how each resolves
-    Tree(inspect::TreeArgs),
-    /// List packages, nodes, or launch files without building
+    /// Show and prune the shared cache of dependency builds
+    #[command(display_order = 41)]
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
+    },
+    /// Build Debian packages of your packages with bloom
+    #[command(display_order = 42)]
+    Package(toolchain::PackageArgs),
+    /// Check a release, then publish it with bloom-release
+    #[command(display_order = 43)]
+    Publish(toolchain::PublishArgs),
+    /// List packages, nodes or launch files without building
+    #[command(display_order = 50)]
     List {
         #[command(subcommand)]
         what: inspect::ListWhat,
     },
-    /// Remove build artifacts
-    Clean {
-        /// Also remove install/ (user workspace)
-        #[arg(long)]
-        all: bool,
-        /// Remove .rosup/build/ and .rosup/install/ (dep layer artifacts)
-        #[arg(long)]
-        deps: bool,
-        /// Also remove the .rosup/src/ links to source deps (requires --deps)
-        #[arg(long, requires = "deps")]
-        src: bool,
-        /// Clean only the specified packages
-        #[arg(short, long, num_args = 1.., add = complete::packages())]
-        packages: Vec<String>,
+    /// Set up shell tab completion
+    #[command(display_order = 51)]
+    Completions {
+        /// Shell: bash, zsh, fish, elvish or powershell
+        shell: clap_complete::Shell,
+        /// Write the completion script where the shell loads it from
+        #[arg(long, conflicts_with = "print")]
+        install: bool,
+        /// Print the completion script to stdout
+        #[arg(long, conflicts_with = "install")]
+        print: bool,
+        /// Complete commands and flags only, without asking rosup for
+        /// package, node, launch file and profile names
+        #[arg(long = "static")]
+        static_script: bool,
     },
 }
 
@@ -398,17 +558,19 @@ fn engine_from_env() -> Option<rosup_core::config::BuildEngine> {
 /// Which build engine runs `build` / `test`, and its options.
 #[derive(clap::Args, Debug, Clone, Default)]
 struct EngineArgs {
-    /// Use rosup's native build engine (the default unless
-    /// `[build] engine = "colcon"`)
+    /// Build with rosup's own engine [default, unless `[build] engine =
+    /// "colcon"` or ROSUP_BUILD_ENGINE=colcon]
     #[arg(long, conflicts_with = "colcon")]
     native: bool,
-    /// Use colcon for the whole workspace instead of the native engine
+    /// Build the whole workspace with colcon instead of rosup's own engine
     #[arg(long)]
     colcon: bool,
-    /// Keep going with packages that do not depend on a failed one
+    /// After a failure, keep building the packages that do not depend on
+    /// the failed one
     #[arg(long)]
     continue_on_error: bool,
-    /// Install all packages into one prefix instead of install/<pkg>
+    /// Install all packages into one install/ prefix instead of
+    /// install/<pkg>
     #[arg(long)]
     merge_install: bool,
 }
@@ -443,14 +605,14 @@ impl EngineArgs {
 /// Build profile selection (`[profile.<name>]`, see `profile.rs`).
 #[derive(clap::Args, Debug, Clone, Default)]
 struct ProfileArgs {
-    /// Build profile: a `[profile.<name>]` of rosup.toml, or `dev`,
-    /// `release`, `deps`
+    /// Build profile: dev, release, deps, or a `[profile.<name>]` of
+    /// rosup.toml [default: dev]
     #[arg(long, conflicts_with_all = ["release", "debug"], add = complete::profiles())]
     profile: Option<String>,
-    /// Same as `--profile release`
+    /// Optimized build; same as `--profile release`
     #[arg(long, conflicts_with = "debug")]
     release: bool,
-    /// Same as `--profile dev`
+    /// Debug build; same as `--profile dev`
     #[arg(long)]
     debug: bool,
 }
@@ -470,29 +632,34 @@ impl ProfileArgs {
 /// Flags controlling dependency resolution: installing, fetching, checks.
 #[derive(clap::Args, Debug, Clone, Copy, Default)]
 struct ResolveArgs {
-    /// Report REP-140 version constraint violations as warnings, not errors
+    /// Warn instead of failing when a dependency's version does not meet
+    /// a version_gte / version_lt constraint in package.xml
     #[arg(long)]
     ignore_version_constraints: bool,
-    /// Install system packages without prompting (required without a TTY)
+    /// Install apt/pip packages without asking (needed when there is no
+    /// terminal to ask on, as in CI)
     #[arg(short = 'y', long)]
     yes: bool,
-    /// Never run a system installer; fail if system packages are missing
+    /// Never install apt/pip packages; fail and print the install commands
+    /// if any are missing
     #[arg(long)]
     no_install: bool,
-    /// Never touch the network: no index refresh, no fetch, no install
+    /// Use only what is already downloaded: no index update, no fetch, no
+    /// install
     #[arg(long)]
     offline: bool,
-    /// Require rosup.lock to be up to date; fail instead of updating it
+    /// Fail if rosup.lock would change instead of updating it (for
+    /// reproducible CI builds)
     #[arg(long)]
     locked: bool,
-    /// --locked and --offline together
+    /// Same as --locked --offline
     #[arg(long)]
     frozen: bool,
-    /// Accept versions the registry overlay yanks
+    /// Allow versions the rosup package index marks as withdrawn (yanked)
     #[arg(long)]
     allow_yanked: bool,
-    /// Accept a release tag whose commit differs from rosup.lock or the
-    /// registry overlay's record
+    /// Allow a release tag that now points to a different commit than
+    /// rosup.lock or the rosup package index recorded
     #[arg(long)]
     allow_moved_tag: bool,
 }
@@ -536,7 +703,7 @@ fn resolver_error(err: ResolverError, install: &ResolveArgs) -> color_eyre::eyre
         ResolverError::Unresolved(_) => {
             "hint: rosup resolve --dry-run    # see the full resolution plan\n\
              hint: rosup exclude --pkg <name> # exclude the package that needs them\n\
-             hint: add to [resolve] ignore-deps in rosup.toml to suppress"
+             hint: rosup ignore <dep>         # skip a dependency you do not need"
         }
         _ => return color_eyre::eyre::eyre!("{err}"),
     };
@@ -545,43 +712,59 @@ fn resolver_error(err: ResolverError, install: &ResolveArgs) -> color_eyre::eyre
 
 #[derive(Subcommand)]
 enum SourceAction {
-    /// Register a repository (.repos file, rosdistro index, or git repo) as
-    /// a dependency source, after the ones already listed
+    /// Take dependencies from a repository, tried after the ones already
+    /// added and before stock ROS
+    #[command(
+        long_about = "Take dependencies from a repository, tried after the ones \
+            already added and before stock ROS.\n\n\
+            When several repositories provide a package, the first one listed \
+            wins. Use --packages to limit what a repository may provide, and \
+            `[resolve.overrides] <pkg> = { source = \"<name>\" }` in rosup.toml \
+            to pin one package to one repository.",
+        after_help = "\
+Examples:
+  rosup source add --name autoware --repos autoware.repos
+  rosup source add --name ports --repos https://example.org/ports.repos --packages 'tf2*'
+  rosup source add --name my-nav2 --git https://github.com/me/navigation2.git --branch humble
+  rosup source add --name private --index https://example.org/index-v4.yaml --distro humble"
+    )]
     Add {
-        /// .repos file: path relative to the project root, or URL
+        /// .repos file (vcstool format): path relative to the project root,
+        /// or http(s):// URL
         #[arg(long, conflicts_with_all = ["git", "index"])]
         repos: Option<String>,
-        /// rosdistro index (index-v4.yaml): path or URL
+        /// ROS index of another distribution (index-v4.yaml): path or URL
         #[arg(long, conflicts_with_all = ["git", "repos"])]
         index: Option<String>,
-        /// Distribution of --index (default: the project's distro)
+        /// Distribution in --index to use [default: the project's distro]
         #[arg(long, requires = "index")]
         distro: Option<String>,
-        /// Git clone URL
+        /// Git repository URL; its packages are found by scanning it
         #[arg(long, conflicts_with_all = ["repos", "index"])]
         git: Option<String>,
-        /// Branch (with --git)
+        /// Branch to check out (with --git)
         #[arg(long, requires = "git")]
         branch: Option<String>,
-        /// Tag (with --git)
+        /// Tag to check out (with --git)
         #[arg(long, requires = "git")]
         tag: Option<String>,
-        /// Commit SHA (with --git)
+        /// Commit to check out (with --git)
         #[arg(long, requires = "git")]
         rev: Option<String>,
-        /// Only take these packages from the repository (`*` patterns;
-        /// repeat or separate with commas)
+        /// Take only these packages from the repository [default: all]; `*`
+        /// matches any text; repeat or separate with commas
         #[arg(long, value_delimiter = ',')]
         packages: Vec<String>,
-        /// Name for this source
+        /// Name for this repository (used by `source remove` and by
+        /// `[resolve.overrides]` pins)
         #[arg(long)]
         name: String,
     },
-    /// List registered sources
+    /// List the repositories in the order they are tried
     List,
-    /// Remove a source by name
+    /// Stop taking dependencies from a repository
     Remove {
-        /// Name of the source to remove
+        /// Name given to `source add`
         name: String,
     },
 }
@@ -591,7 +774,13 @@ fn main() -> Result<()> {
     clap_complete::CompleteEnv::with_factory(Cli::command)
         .var(complete::VAR)
         .complete();
-    color_eyre::install()?;
+    // Errors are for users: show the message and hints only. The source
+    // location and backtrace hint come back with RUST_BACKTRACE set.
+    let debug_report = std::env::var_os("RUST_BACKTRACE").is_some();
+    color_eyre::config::HookBuilder::default()
+        .display_location_section(debug_report)
+        .display_env_section(debug_report)
+        .install()?;
 
     let cli = Cli::parse();
 
@@ -902,7 +1091,7 @@ Add to your PowerShell profile ($PROFILE):
 static INHERIT_ENV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Which layers of the project environment a command needs
-/// (`docs/design/build-environment.md`).
+/// (`docs/dev/design/build-environment.md`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EnvLayers {
     /// Base distro, overlays, and `.rosup/install` (resolve, build).
@@ -1222,7 +1411,7 @@ fn cmd_init(
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     if cwd.join("rosup.toml").exists() && !force {
         color_eyre::eyre::bail!(
-            "rosup.toml already exists at {}. Use --force to overwrite.",
+            "rosup.toml already exists at {}\nhint: pass --force to overwrite it",
             cwd.join("rosup.toml").display()
         );
     }
@@ -1260,7 +1449,7 @@ fn cmd_sync(dry_run: bool, check: bool, lock: bool) -> Result<()> {
         .config
         .workspace
         .as_ref()
-        .ok_or_else(|| color_eyre::eyre::eyre!("`rosup sync` requires a workspace project"))?;
+        .ok_or_else(|| color_eyre::eyre::eyre!("`rosup sync` works on workspaces, and this project is a single package\nhint: run `rosup init --workspace --force` to turn it into a workspace"))?;
 
     // If auto-discovery and no --lock, nothing to do.
     if ws.members.is_none() && !lock {
@@ -1297,7 +1486,9 @@ fn cmd_sync(dry_run: bool, check: bool, lock: bool) -> Result<()> {
         for m in &removed {
             println!("- {m}");
         }
-        color_eyre::eyre::bail!("member list is out of date");
+        color_eyre::eyre::bail!(
+            "the package list in rosup.toml is out of date\nhint: run `rosup sync` to update it"
+        );
     }
 
     if dry_run {
@@ -1343,8 +1534,9 @@ fn resolve_pkg_to_path(root: &std::path::Path, pkg_name: &str) -> Result<String>
         }
     }
     color_eyre::eyre::bail!(
-        "package `{pkg_name}` not found in workspace source tree.\n\
-         Only workspace member packages can be excluded."
+        "package `{pkg_name}` not found in the workspace\n\
+         hint: only workspace packages can be excluded; to skip an external \
+         dependency, use `rosup ignore {pkg_name}`"
     )
 }
 
@@ -1467,11 +1659,11 @@ fn exclude_remove(
 fn cmd_exclude(pattern: Option<String>, pkg: Option<String>, list: bool) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    let ws = project
-        .config
-        .workspace
-        .as_ref()
-        .ok_or_else(|| color_eyre::eyre::eyre!("`exclude` requires a workspace project"))?;
+    let ws = project.config.workspace.as_ref().ok_or_else(|| {
+        color_eyre::eyre::eyre!(
+            "`rosup exclude` works on workspaces, and this project is a single package"
+        )
+    })?;
 
     if list || (pattern.is_none() && pkg.is_none()) {
         if ws.exclude.is_empty() {
@@ -1533,14 +1725,16 @@ fn cmd_exclude(pattern: Option<String>, pkg: Option<String>, list: bool) -> Resu
 fn cmd_include(pattern: Option<String>, pkg: Option<String>) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    let ws = project
-        .config
-        .workspace
-        .as_ref()
-        .ok_or_else(|| color_eyre::eyre::eyre!("`include` requires a workspace project"))?;
+    let ws = project.config.workspace.as_ref().ok_or_else(|| {
+        color_eyre::eyre::eyre!(
+            "`rosup include` works on workspaces, and this project is a single package"
+        )
+    })?;
 
     if pattern.is_none() && pkg.is_none() {
-        color_eyre::eyre::bail!("provide a path or --pkg <name> to re-include");
+        color_eyre::eyre::bail!(
+            "nothing to include\nhint: pass a path or --pkg <name>; `rosup exclude --list` shows what is excluded"
+        );
     }
 
     let target = if let Some(pkg_name) = pkg {
@@ -1630,7 +1824,9 @@ fn cmd_unignore(dep: String) -> Result<()> {
     new_deps.retain(|d| d != &dep);
 
     if new_deps.len() == before {
-        color_eyre::eyre::bail!("dependency `{dep}` is not in ignore-deps list");
+        color_eyre::eyre::bail!(
+            "dependency `{dep}` is not ignored\nhint: `rosup ignore --list` shows the ignored dependencies"
+        );
     }
 
     let toml_path = project.root.join("rosup.toml");
@@ -1708,10 +1904,14 @@ fn cmd_source(action: SourceAction) -> Result<()> {
                 .iter()
                 .any(|s| s.name == name)
             {
-                color_eyre::eyre::bail!("source `{name}` already registered");
+                color_eyre::eyre::bail!(
+                    "a source named `{name}` already exists\nhint: choose another --name, or run `rosup source remove {name}` first"
+                );
             }
             if repos.is_none() && index.is_none() && git.is_none() {
-                color_eyre::eyre::bail!("pass one of --repos, --index, --git");
+                color_eyre::eyre::bail!(
+                    "say where the packages come from: pass one of --repos, --index or --git"
+                );
             }
 
             let mut doc = toml_text
@@ -1770,7 +1970,9 @@ fn cmd_source(action: SourceAction) -> Result<()> {
                 .iter()
                 .any(|s| s.name == name)
             {
-                color_eyre::eyre::bail!("source `{name}` not found");
+                color_eyre::eyre::bail!(
+                    "source `{name}` not found\nhint: `rosup source list` shows the registered sources"
+                );
             }
 
             let mut doc = toml_text
@@ -2417,7 +2619,9 @@ fn cmd_audit(offline: bool) -> Result<()> {
         &project.root,
         offline,
     ) else {
-        color_eyre::eyre::bail!("the registry overlay could not be loaded");
+        color_eyre::eyre::bail!(
+            "the rosup package index (registry overlay) could not be loaded; see the warning above\nhint: run again when online, or pass --offline to use the copy downloaded last time"
+        );
     };
     let findings = rosup_core::registry::checks::audit(&registry, &lock);
     if findings.is_empty() {
@@ -2495,7 +2699,8 @@ fn cmd_clone(
 
     let src = cache.lookup(&package_name).ok_or_else(|| {
         color_eyre::eyre::eyre!(
-            "package `{package_name}` not found in rosdistro cache for {distro}"
+            "package `{package_name}` not found in the {distro} ROS index\n\
+             hint: `rosup search {package_name} --distro {distro}` finds similar names"
         )
     })?;
 
@@ -2966,7 +3171,7 @@ fn resolve_package_xml(package: Option<String>) -> Result<std::path::PathBuf> {
     let pkg_xml = cwd.join("package.xml");
     if !pkg_xml.exists() {
         eyre::bail!(
-            "no package.xml found in {}. Use -p <name> to specify a package.",
+            "no package.xml in {}\nhint: run this in a package directory, or pass -p <name> to pick a workspace package",
             cwd.display()
         );
     }
@@ -3023,7 +3228,7 @@ fn count_package_xmls(dir: &std::path::Path) -> usize {
 fn find_member_xml(root: &std::path::Path, name: &str) -> Result<std::path::PathBuf> {
     let project = Project::load_at(root)?;
     if project.config.workspace.is_none() {
-        eyre::bail!("not a workspace project");
+        eyre::bail!("-p <name> needs a workspace, and this project is a single package");
     }
 
     // project.members() handles both auto-discovery and glob mode.
