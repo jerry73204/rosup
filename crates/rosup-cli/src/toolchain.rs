@@ -139,11 +139,13 @@ pub fn cmd_distro(action: DistroAction) -> Result<()> {
             Ok(())
         }
         DistroAction::Remove { distro: d } => match distro::install_state(&d) {
-            InstallState::System(path) => bail!(
-                "{d} at {} was not installed by rosup; remove it with \
+            InstallState::System(path) => {
+                bail!(
+                    "{d} at {} was not installed by rosup; remove it with \
                  `sudo apt remove ros-{d}-*`",
-                path.display()
-            ),
+                    path.display()
+                );
+            }
             _ => {
                 let prefix = distro::remove(&d)?;
                 println!("Removed {d} ({}).", prefix.display());
@@ -187,7 +189,9 @@ fn distro_install(d: &str, archive: bool, yes: bool) -> Result<()> {
         false,
     ) {
         match list.iter().find(|x| x.name == d) {
-            None => bail!("{}", distro::DistroError::Unknown(d.to_owned())),
+            None => {
+                bail!("{}", distro::DistroError::Unknown(d.to_owned()));
+            }
             Some(info) if info.is_eol() => {
                 eprintln!("warning: {d} is end-of-life");
             }
@@ -302,10 +306,12 @@ pub fn cmd_publish(args: PublishArgs) -> Result<()> {
     }
     let repo = match (args.repo, released_repo) {
         (Some(r), _) | (None, Some(r)) => r,
-        (None, None) => bail!(
-            "the packages are not in the {distro} index yet; pass --repo <name> \
+        (None, None) => {
+            bail!(
+                "the packages are not in the {distro} index yet; pass --repo <name> \
              --new-track for the first release"
-        ),
+            );
+        }
     };
     let mut cmd = release::bloom_release_command(&repo, &distro, args.new_track, index.as_deref());
     if args.dry_run {

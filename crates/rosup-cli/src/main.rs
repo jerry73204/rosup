@@ -1450,9 +1450,11 @@ fn prompt_build_type() -> Result<BuildType> {
     match input.trim() {
         "" | "1" | "ament_cmake" => Ok(BuildType::AmentCmake),
         "2" | "ament_python" => Ok(BuildType::AmentPython),
-        other => color_eyre::eyre::bail!(
-            "unknown build type `{other}`; expected 1, 2, ament_cmake, or ament_python"
-        ),
+        other => {
+            color_eyre::eyre::bail!(
+                "unknown build type `{other}`; expected 1, 2, ament_cmake, or ament_python"
+            );
+        }
     }
 }
 
