@@ -1656,7 +1656,7 @@ fn resolve_pkg_to_path(project: &Project, pkg_name: &str) -> Result<String> {
         "package `{pkg_name}` not found in the workspace\n\
          hint: only workspace packages can be excluded; to skip an external \
          dependency, use `rosup ignore {pkg_name}`"
-    )
+    );
 }
 
 /// Expand a CLI pattern (may contain `*` in the last path segment) to
@@ -3137,7 +3137,7 @@ fn verify_lock(project: &Project, expected: Option<&Lockfile>) -> Result<()> {
         "{} is out of date:\n{}\nhint: run `rosup resolve` to update it",
         lockfile::FILE_NAME,
         list.join("\n")
-    )
+    );
 }
 
 /// `rosup resolve --check`: compare `rosup.lock` with the current plan;
@@ -3354,7 +3354,7 @@ fn check_version_constraints(
          hint: or pass --ignore-version-constraints to continue anyway",
         violations.len(),
         list.join("\n")
-    )
+    );
 }
 
 /// Shadowed packages, dependents switched to release-tag builds, and
@@ -3472,7 +3472,7 @@ fn resolve_distro(distro: Option<String>) -> Result<String> {
     }
     color_eyre::eyre::bail!(
         "no ROS distro specified — pass --distro, set ROS_DISTRO, or add ros-distro to [resolve] in rosup.toml"
-    )
+    );
 }
 
 /// Count package.xml files under a directory (non-recursive depth-1 scan of
@@ -3520,5 +3520,5 @@ fn find_member_xml(root: &std::path::Path, name: &str) -> Result<std::path::Path
         }
     }
 
-    eyre::bail!("could not find package.xml for `{name}`")
+    eyre::bail!("could not find package.xml for `{name}`");
 }

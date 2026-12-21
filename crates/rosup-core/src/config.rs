@@ -25,10 +25,10 @@ impl RosupConfig {
             (Some(_), None) => Ok(ProjectMode::Package),
             (None, Some(_)) => Ok(ProjectMode::Workspace),
             (Some(_), Some(_)) => {
-                eyre::bail!("`[package]` and `[workspace]` cannot both be set in rosup.toml")
+                eyre::bail!("`[package]` and `[workspace]` cannot both be set in rosup.toml");
             }
             (None, None) => {
-                eyre::bail!("rosup.toml must contain either `[package]` or `[workspace]`")
+                eyre::bail!("rosup.toml must contain either `[package]` or `[workspace]`");
             }
         }
     }
@@ -249,7 +249,9 @@ impl ResolveConfig {
                     }
                 }
                 _ => {
-                    eyre::bail!("[resolve.overrides.{pkg}] must set exactly one of `git`, `source`")
+                    eyre::bail!(
+                        "[resolve.overrides.{pkg}] must set exactly one of `git`, `source`"
+                    );
                 }
             }
         }
