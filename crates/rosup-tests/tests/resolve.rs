@@ -22,7 +22,7 @@ fn dry_run_binary_resolution() {
         .assert()
         .success()
         .stdout(predicates::str::contains("would resolve solo_pkg"))
-        .stdout(predicates::str::contains("binary"));
+        .stdout(predicates::str::contains("apt: ros-humble-solo-pkg"));
 }
 
 #[test]

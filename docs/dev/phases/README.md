@@ -14,12 +14,17 @@ orders the open items across phases.
 | [6](6-toolchain-and-registry.md) | Toolchain and registry: `rosup distro`, private rosdep keys, publish, private debs, metadata overlay | Done |
 | [7](7-testing.md) | Testing: harness, edge cases, native compatibility suite | Done |
 | [8](8-repositories.md) | Repositories: several package sources with priority, scope, pins, shadowing | Done |
+| [9](9-real-world.md) | Real-world fixes: findings from Autoware, AutoSDV, a golf-cart stack and nav2 | Open |
 
 ## Roadmap
 
 Open items in suggested order. Items on the same line are independent.
 
-No open work items.
+1. 9.1 rosdep resolution, 9.2 conditions, 9.3 scope (unblock resolve on
+   Autoware and vehicle stacks).
+2. 9.4 discovery, 9.5 Rust packages, 9.7 test profile.
+3. 9.6 build output, 9.8 commands.
+4. 9.9 re-run.
 
 Decided 2026-12-14:
 

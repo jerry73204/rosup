@@ -2,7 +2,8 @@
 //!
 //! Records invocations to `$SHIM_LOG_DIR/rosdep-<pid>.json`.
 //!
-//! `resolve <pkg> --rosdistro <distro>`:
+//! `resolve <pkg>... --rosdistro <distro>` (several keys print one
+//! `#ROSDEP[key]` block each, like rosdep):
 //!   - If `FAKE_ROSDEP_PACKAGES` is unset or empty → succeeds for any package.
 //!   - If `FAKE_ROSDEP_PACKAGES=a,b,c` → succeeds only for those packages.
 //!
@@ -37,7 +38,12 @@ fn main() {
 
     match subcommand {
         "resolve" => {
-            let pkg = args_ref.get(1).copied().unwrap_or("");
+            // Keys are the arguments before the first option.
+            let keys: Vec<&str> = args_ref[1..]
+                .iter()
+                .copied()
+                .take_while(|a| !a.starts_with("--"))
+                .collect();
             let distro = args_ref
                 .iter()
                 .position(|a| *a == "--rosdistro")
@@ -50,17 +56,30 @@ fn main() {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .collect();
+            let resolves = |pkg: &str| resolvable.is_empty() || resolvable.contains(&pkg);
 
-            let resolves = resolvable.is_empty() || resolvable.contains(&pkg);
-
-            if resolves {
-                let dashed = pkg.replace('_', "-");
-                println!("#apt\nros-{distro}-{dashed}");
-                std::process::exit(0);
-            } else {
+            if let [pkg] = keys.as_slice() {
+                if resolves(pkg) {
+                    let dashed = pkg.replace('_', "-");
+                    println!("#apt\nros-{distro}-{dashed}");
+                    std::process::exit(0);
+                }
                 eprintln!("ERROR: No definition for [{pkg}]");
                 std::process::exit(1);
             }
+            // Several keys: one #ROSDEP[key] block each, like rosdep.
+            let mut failed = false;
+            for pkg in &keys {
+                println!("#ROSDEP[{pkg}]");
+                if resolves(pkg) {
+                    let dashed = pkg.replace('_', "-");
+                    println!("#apt\nros-{distro}-{dashed}");
+                } else {
+                    eprintln!("ERROR: no rosdep rule for '{pkg}'");
+                    failed = true;
+                }
+            }
+            std::process::exit(i32::from(failed));
         }
         "update" => {
             println!(

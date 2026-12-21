@@ -127,10 +127,12 @@ term       := $VARIABLE | "literal" | 'literal' | bare_literal
 - In `catkin_pkg`, variables come from the environment and unknown ones
   resolve to `""`.
 
-**rosup's evaluation** (`condition.rs`): only `$ROS_VERSION` is bound (to
-`"2"`). A comparison involving any other variable — including
-`$ROS_DISTRO` — evaluates to `true`, so the dependency is kept
-(conservative). Malformed expressions also keep the dependency.
+**rosup's evaluation** (`condition.rs`): `$ROS_VERSION` is bound to
+`"2"` and `$ROS_DISTRO` to the project's `ros-distro` (else the
+`ROS_DISTRO` environment variable), compared as strings like rosdep does,
+so `condition="$ROS_DISTRO >= jazzy"` is false on humble. A comparison
+involving any other variable evaluates to `true`, so the dependency is
+kept (conservative). Malformed expressions also keep the dependency.
 
 ### Standard ROS 2 condition variables
 

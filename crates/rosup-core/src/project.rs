@@ -98,6 +98,9 @@ impl Project {
         })?;
 
         config.resolve.validate()?;
+        if let Some(distro) = &config.resolve.ros_distro {
+            crate::condition::set_ros_distro(distro);
+        }
         if let Some(ws) = &config.workspace {
             warn_overlapping_excludes(&ws.exclude);
         }

@@ -257,15 +257,37 @@ impl Parser {
 
 // ── Evaluator ────────────────────────────────────────────────────────────────
 
+/// The distro `$ROS_DISTRO` is bound to (the loaded project's).
+static ROS_DISTRO: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Bind `$ROS_DISTRO` in later conditions to `distro`. Loading a project
+/// with `ros-distro` set calls this.
+pub fn set_ros_distro(distro: &str) {
+    if let Ok(mut d) = ROS_DISTRO.write() {
+        *d = Some(distro.to_owned());
+    }
+}
+
 /// Evaluate a REP-149 condition expression.
 ///
 /// Variables are substituted from `vars`. If any variable remains unresolved
 /// after substitution, the expression evaluates to `true` (conservative).
 ///
-/// Default variables: `$ROS_VERSION` = `"2"`.
+/// Default variables: `$ROS_VERSION` = `"2"`, and `$ROS_DISTRO` = the
+/// project's distro ([`set_ros_distro`]), else the `ROS_DISTRO`
+/// environment variable. Distro names compare as strings, as rosdep and
+/// catkin_pkg do (`"humble" < "jazzy"`).
 pub fn eval_condition(condition: &str) -> bool {
     let mut vars = HashMap::new();
     vars.insert("ROS_VERSION".to_owned(), "2".to_owned());
+    let distro = ROS_DISTRO
+        .read()
+        .ok()
+        .and_then(|d| d.clone())
+        .or_else(|| std::env::var("ROS_DISTRO").ok().filter(|d| !d.is_empty()));
+    if let Some(distro) = distro {
+        vars.insert("ROS_DISTRO".to_owned(), distro);
+    }
     eval_condition_with_vars(condition, &vars)
 }
 
@@ -456,7 +478,15 @@ mod tests {
     fn unresolved_variable_is_conservative() {
         // Unknown variable → true (include the dep)
         assert!(eval_condition("$PLATFORM == jetson"));
-        assert!(eval_condition("$ROS_DISTRO == humble"));
+    }
+
+    #[test]
+    fn ros_distro_compares_as_a_string() {
+        let vars = HashMap::from([("ROS_DISTRO".to_owned(), "humble".to_owned())]);
+        assert!(!eval_condition_with_vars("$ROS_DISTRO >= jazzy", &vars));
+        assert!(eval_condition_with_vars("$ROS_DISTRO < jazzy", &vars));
+        assert!(eval_condition_with_vars("$ROS_DISTRO == humble", &vars));
+        assert!(!eval_condition_with_vars("$ROS_DISTRO != humble", &vars));
     }
 
     #[test]

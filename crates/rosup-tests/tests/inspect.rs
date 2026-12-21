@@ -361,3 +361,23 @@ fn clean_with_nothing_says_so() {
         .success()
         .stdout(predicate::str::contains("Nothing to clean.").not());
 }
+
+/// `$ROS_DISTRO` conditions are evaluated against the project's distro,
+/// whatever distro the shell has.
+#[test]
+fn tree_evaluates_ros_distro_conditions() {
+    let dir = TempDir::new().unwrap();
+    copy_dir(&core_fixture("workspaces/conditional_pkg"), dir.path());
+    let te = TestEnv::new().with_cache();
+    let out = stdout(
+        te.cmd(dir.path())
+            .env("ROS_DISTRO", "jazzy")
+            .env("FAKE_ROSDEP_PACKAGES", "rclcpp,humble_only_pkg")
+            .arg("tree")
+            .assert()
+            .success(),
+    );
+    assert!(out.contains("humble_only_pkg"), "{out}");
+    assert!(!out.contains("jazzy_only_pkg"), "{out}");
+    assert!(!out.contains("roscpp"), "{out}");
+}

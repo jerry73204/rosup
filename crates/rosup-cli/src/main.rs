@@ -3122,8 +3122,11 @@ fn format_method(method: &rosup_core::resolver::ResolutionMethod) -> String {
     match method {
         ResolutionMethod::WorkspaceMember => "workspace member".to_owned(),
         ResolutionMethod::Ament => "already installed".to_owned(),
-        ResolutionMethod::Binary { packages, .. } => {
-            format!("binary: {}", packages.join(", "))
+        ResolutionMethod::Binary {
+            installer,
+            packages,
+        } => {
+            format!("{installer}: {}", packages.join(", "))
         }
         ResolutionMethod::ReposSource {
             source_name,

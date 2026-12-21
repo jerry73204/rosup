@@ -1,0 +1,5 @@
+[package]
+name = "conditional_pkg"
+
+[resolve]
+ros-distro = "humble"

@@ -54,6 +54,233 @@ pub fn resolve(dep: &str, distro: &str) -> Result<RosdepResolution, RosdepError>
     parse_resolve_output(&stdout)
 }
 
+/// Resolve many rosdep keys at once.
+///
+/// `rosdep resolve` accepts several keys and prints one `#ROSDEP[key]`
+/// block per key; most of its run time is loading its database, so one
+/// call per chunk of keys (chunks run in parallel) is far faster than one
+/// call per key. Each key maps to its resolution, or `None` when rosdep
+/// has no rule for it. With `cache_dir`, results are kept between runs
+/// in `<cache_dir>/rosdep-resolve.json`, valid while rosdep's sources
+/// cache, the rosdep environment and the distro stay the same.
+pub fn resolve_many(
+    keys: &[&str],
+    distro: &str,
+    cache_dir: Option<&std::path::Path>,
+) -> Result<HashMap<String, Option<RosdepResolution>>, RosdepError> {
+    let fingerprint = cache_dir.and_then(|_| cache_fingerprint(distro));
+    let cache_file = cache_dir.map(|d| d.join("rosdep-resolve.json"));
+    let mut cached = match (&cache_file, &fingerprint) {
+        (Some(file), Some(fp)) => load_resolve_cache(file, fp),
+        _ => HashMap::new(),
+    };
+
+    let mut out: HashMap<String, Option<RosdepResolution>> = HashMap::new();
+    let mut todo: Vec<&str> = Vec::new();
+    for &key in keys {
+        match cached.get(key) {
+            Some(hit) => {
+                out.insert(key.to_owned(), hit.clone());
+            }
+            None if !todo.contains(&key) => todo.push(key),
+            None => {}
+        }
+    }
+    if todo.is_empty() {
+        return Ok(out);
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(16);
+    let chunk = todo.len().div_ceil(workers).max(16);
+    let results: Vec<Result<HashMap<String, Option<RosdepResolution>>, RosdepError>> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = todo
+                .chunks(chunk)
+                .map(|keys| scope.spawn(move || resolve_chunk(keys, distro)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(RosdepError::Other("rosdep thread panicked".into()))
+                    })
+                })
+                .collect()
+        });
+    let mut fresh = HashMap::new();
+    for r in results {
+        fresh.extend(r?);
+    }
+
+    if let (Some(file), Some(fp)) = (&cache_file, &fingerprint) {
+        cached.extend(fresh.clone());
+        save_resolve_cache(file, fp, &cached);
+    }
+    out.extend(fresh);
+    Ok(out)
+}
+
+/// One `rosdep resolve k1 k2 ...` call.
+fn resolve_chunk(
+    keys: &[&str],
+    distro: &str,
+) -> Result<HashMap<String, Option<RosdepResolution>>, RosdepError> {
+    if let [key] = keys {
+        return match resolve(key, distro) {
+            Ok(r) => Ok(HashMap::from([((*key).to_owned(), Some(r))])),
+            Err(RosdepError::Other(_)) => Ok(HashMap::from([((*key).to_owned(), None)])),
+            Err(e) => Err(e),
+        };
+    }
+    let out = rosdep_cmd()
+        .arg("resolve")
+        .args(keys)
+        .args(["--rosdistro", distro])
+        .env("ROS_PYTHON_VERSION", "3")
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                RosdepError::NotFound
+            } else {
+                RosdepError::Io(e)
+            }
+        })?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = parse_multi_resolve_output(&stdout);
+    if parsed.is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("rosdep update") || stderr.contains("not been initialized") {
+            return Err(RosdepError::NotInitialised);
+        }
+        // Not the multi-key format (an older rosdep, or a wrapper): fall
+        // back to one call per key.
+        let mut map = HashMap::new();
+        for &key in keys {
+            map.extend(resolve_chunk(&[key], distro)?);
+        }
+        return Ok(map);
+    }
+    let mut map: HashMap<String, Option<RosdepResolution>> =
+        keys.iter().map(|k| ((*k).to_owned(), None)).collect();
+    map.extend(parsed.into_iter().map(|(k, r)| (k, Some(r))));
+    Ok(map)
+}
+
+/// Parse `rosdep resolve k1 k2 ...` stdout: a `#ROSDEP[key]` line, then
+/// `#installer` and the packages for each key it resolved. Keys without
+/// a rule have a header and nothing else, so they are left out.
+fn parse_multi_resolve_output(stdout: &str) -> HashMap<String, RosdepResolution> {
+    let mut map = HashMap::new();
+    let mut key: Option<String> = None;
+    let mut installer: Option<String> = None;
+    for line in stdout.lines() {
+        let line = line.trim();
+        if let Some(k) = line
+            .strip_prefix("#ROSDEP[")
+            .and_then(|l| l.strip_suffix(']'))
+        {
+            key = Some(k.to_owned());
+            installer = None;
+        } else if let Some(inst) = line.strip_prefix('#') {
+            installer = Some(inst.trim().to_owned());
+        } else if !line.is_empty()
+            && let (Some(k), Some(inst)) = (&key, &installer)
+        {
+            map.entry(k.clone())
+                .or_insert_with(|| RosdepResolution {
+                    installer: inst.clone(),
+                    packages: Vec::new(),
+                })
+                .packages
+                .extend(line.split_whitespace().map(str::to_owned));
+        }
+    }
+    map
+}
+
+/// What the cached resolutions depend on: the distro, the rosdep
+/// environment (private sources) and the modification time of rosdep's
+/// sources cache, which `rosdep update` rewrites. `None` when that cache
+/// cannot be found, so nothing is cached.
+fn cache_fingerprint(distro: &str) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let env: Vec<(String, String)> = ROSDEP_ENV.lock().map(|e| e.clone()).unwrap_or_default();
+    let ros_home = env
+        .iter()
+        .find(|(k, _)| k == "ROS_HOME")
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .or_else(|| std::env::var_os("ROS_HOME").map(std::path::PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".ros")))?;
+    let index = ros_home.join("rosdep/sources.cache/index");
+    let mtime = std::fs::metadata(&index).and_then(|m| m.modified()).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    distro.hash(&mut h);
+    env.hash(&mut h);
+    mtime.hash(&mut h);
+    std::env::var("ROS_OS_OVERRIDE").ok().hash(&mut h);
+    Some(format!("{:016x}", h.finish()))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ResolveCache {
+    fingerprint: String,
+    keys: HashMap<String, Option<(String, Vec<String>)>>,
+}
+
+fn load_resolve_cache(
+    file: &std::path::Path,
+    fingerprint: &str,
+) -> HashMap<String, Option<RosdepResolution>> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return HashMap::new();
+    };
+    match serde_json::from_str::<ResolveCache>(&text) {
+        Ok(c) if c.fingerprint == fingerprint => c
+            .keys
+            .into_iter()
+            .map(|(k, v)| {
+                let r = v.map(|(installer, packages)| RosdepResolution {
+                    installer,
+                    packages,
+                });
+                (k, r)
+            })
+            .collect(),
+        _ => HashMap::new(),
+    }
+}
+
+fn save_resolve_cache(
+    file: &std::path::Path,
+    fingerprint: &str,
+    map: &HashMap<String, Option<RosdepResolution>>,
+) {
+    let cache = ResolveCache {
+        fingerprint: fingerprint.to_owned(),
+        keys: map
+            .iter()
+            .map(|(k, v)| {
+                let v = v
+                    .as_ref()
+                    .map(|r| (r.installer.clone(), r.packages.clone()));
+                (k.clone(), v)
+            })
+            .collect(),
+    };
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = file.with_extension("json.tmp");
+    if let Ok(text) = serde_json::to_string(&cache)
+        && std::fs::write(&tmp, text).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, file);
+    }
+}
+
 /// Install rosdep keys via the system package manager.
 ///
 /// Writes a minimal `package.xml` to a temp directory and runs
@@ -346,7 +573,10 @@ fn parse_resolve_output(stdout: &str) -> Result<RosdepResolution, RosdepError> {
     }
 
     let installer = installer_line.trim_start_matches('#').trim().to_owned();
-    let packages: Vec<String> = lines.filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    let packages: Vec<String> = lines
+        .flat_map(str::split_whitespace)
+        .map(str::to_owned)
+        .collect();
 
     Ok(RosdepResolution {
         installer,
@@ -364,6 +594,31 @@ mod tests {
         let r = parse_resolve_output(out).unwrap();
         assert_eq!(r.installer, "apt");
         assert_eq!(r.packages, vec!["ros-humble-rclcpp"]);
+    }
+
+    #[test]
+    fn parse_splits_a_key_with_several_packages() {
+        let out = "#apt\nlibprotobuf-dev protobuf-compiler libprotoc-dev\n";
+        let r = parse_resolve_output(out).unwrap();
+        assert_eq!(
+            r.packages,
+            vec!["libprotobuf-dev", "protobuf-compiler", "libprotoc-dev"]
+        );
+    }
+
+    #[test]
+    fn parse_multi_key_output() {
+        let out = "#ROSDEP[protobuf-dev]\n#apt\nlibprotobuf-dev protobuf-compiler\n\
+                   #ROSDEP[missing_key]\n#ROSDEP[xmlschema]\n#pip\nxmlschema\n";
+        let m = parse_multi_resolve_output(out);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["protobuf-dev"].installer, "apt");
+        assert_eq!(
+            m["protobuf-dev"].packages,
+            vec!["libprotobuf-dev", "protobuf-compiler"]
+        );
+        assert_eq!(m["xmlschema"].installer, "pip");
+        assert!(!m.contains_key("missing_key"));
     }
 
     #[test]

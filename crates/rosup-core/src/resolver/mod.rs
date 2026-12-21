@@ -247,6 +247,9 @@ pub struct Resolver {
     project_root: std::path::PathBuf,
     offline: bool,
     rosdep_ready: std::cell::OnceCell<()>,
+    /// rosdep resolutions fetched in one batch before classification
+    /// (`None`: rosdep has no rule for the key).
+    rosdep_memo: std::cell::RefCell<HashMap<String, Option<rosdep::RosdepResolution>>>,
     /// Registry metadata overlay (tag records, source mirror).
     registry: Option<crate::registry::Registry>,
     /// Accept a release tag whose commit differs from the lock or the
@@ -278,6 +281,7 @@ impl Resolver {
             project_root: project_root.to_owned(),
             offline: false,
             rosdep_ready: std::cell::OnceCell::new(),
+            rosdep_memo: std::cell::RefCell::new(HashMap::new()),
             registry: None,
             allow_moved_tag: false,
         })
@@ -674,6 +678,12 @@ impl Resolver {
         let cache = self.load_cache(force_refresh)?;
         let sources = self.load_sources(&cache, force_refresh)?;
         let mut plan = ResolutionPlan::default();
+        let external: Vec<&str> = deps
+            .iter()
+            .map(String::as_str)
+            .filter(|d| !workspace_members.contains(d))
+            .collect();
+        self.prefetch_rosdep(&external, &sources, source_only);
 
         for dep in deps {
             if workspace_members.contains(dep.as_str()) {
@@ -712,6 +722,8 @@ impl Resolver {
         let cache = self.load_cache(force_refresh)?;
         let sources = self.load_sources(&cache, force_refresh)?;
         let mut plan = ResolutionPlan::default();
+        let external: Vec<&str> = deps.iter().map(String::as_str).collect();
+        self.prefetch_rosdep(&external, &sources, source_only);
 
         for dep in deps {
             match self.resolve_one(dep, &cache, &sources, source_only) {
@@ -940,7 +952,13 @@ impl Resolver {
 
         // 4. rosdep binary (unless source-only).
         if allow_binary {
-            match rosdep::resolve(dep, &self.distro) {
+            let memo = self.rosdep_memo.borrow().get(dep).cloned();
+            let looked_up = match memo {
+                Some(Some(r)) => Ok(r),
+                Some(None) => Err(RosdepError::Other(format!("no rosdep rule for '{dep}'"))),
+                None => rosdep::resolve(dep, &self.distro),
+            };
+            match looked_up {
                 Ok(r) => {
                     debug!("{dep}: rosdep → {:?}", r.packages);
                     return Some((
@@ -966,6 +984,33 @@ impl Resolver {
         }
 
         None
+    }
+
+    /// Resolve with rosdep, in one batch, every key that classification
+    /// may ask rosdep about: those no override or repository decides and
+    /// that are not installed. Classification then reads the results
+    /// instead of starting rosdep once per key.
+    fn prefetch_rosdep(&self, deps: &[&str], sources: &[sources::LoadedSource], source_only: bool) {
+        if source_only || self.config.source_preference == SourcePreference::Source {
+            return;
+        }
+        let keys: Vec<&str> = deps
+            .iter()
+            .copied()
+            .filter(|d| !self.rosdep_memo.borrow().contains_key(*d))
+            .filter(|d| {
+                !self.config.overrides.contains_key(*d) && !sources.iter().any(|s| s.provides(d))
+            })
+            .filter(|d| !ament::is_installed(d))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let cache_dir = self.global.root.join("rosdep");
+        match rosdep::resolve_many(&keys, &self.distro, Some(&cache_dir)) {
+            Ok(map) => self.rosdep_memo.borrow_mut().extend(map),
+            Err(e) => debug!("batched rosdep resolve failed, resolving per key: {e}"),
+        }
     }
 
     /// How a listed repository supplies `dep` (which it provides).

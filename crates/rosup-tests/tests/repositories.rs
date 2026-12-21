@@ -101,7 +101,7 @@ fn pins_choose_a_repository_or_stock_ros() {
     let dir = project(&["std_msgs", "sensor_msgs"], &extra);
     let (stdout, stderr) = dry_run(&env, dir.path());
     assert!(
-        stdout.contains("would resolve std_msgs: binary"),
+        stdout.contains("would resolve std_msgs: apt: ros-humble-std-msgs"),
         "{stdout}"
     );
     assert!(
@@ -194,7 +194,7 @@ fn index_repository_supplies_its_releases() {
     );
     // Not in the index: stock ROS.
     assert!(
-        stdout.contains("would resolve std_msgs: binary"),
+        stdout.contains("would resolve std_msgs: apt: ros-humble-std-msgs"),
         "{stdout}"
     );
     assert!(!stderr.contains("shadowing"), "{stderr}");

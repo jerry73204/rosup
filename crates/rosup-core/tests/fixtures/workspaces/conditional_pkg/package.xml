@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>conditional_pkg</name>
+  <version>0.1.0</version>
+  <description>Dependencies with REP-149 conditions on the distro</description>
+  <maintainer email="test@example.com">Test</maintainer>
+  <license>MIT</license>
+
+  <depend>rclcpp</depend>
+  <exec_depend condition="$ROS_DISTRO >= jazzy">jazzy_only_pkg</exec_depend>
+  <exec_depend condition="$ROS_DISTRO == humble">humble_only_pkg</exec_depend>
+  <exec_depend condition="$ROS_VERSION == 1">roscpp</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

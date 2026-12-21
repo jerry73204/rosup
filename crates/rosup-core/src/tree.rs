@@ -111,8 +111,16 @@ pub fn label_of(dep: &ResolvedDep, member_versions: &HashMap<String, String>) ->
             Label::new("workspace", member_versions.get(&dep.name).cloned())
         }
         ResolutionMethod::Ament => Label::new("ament", version),
-        ResolutionMethod::Binary { packages, .. } => {
-            Label::new(format!("rosdep: {}", packages.join(", ")), version)
+        ResolutionMethod::Binary {
+            installer,
+            packages,
+        } => {
+            let via = if installer == "apt" {
+                "rosdep".to_owned()
+            } else {
+                format!("rosdep ({installer})")
+            };
+            Label::new(format!("{via}: {}", packages.join(", ")), version)
         }
         ResolutionMethod::ReposSource {
             source_name,
