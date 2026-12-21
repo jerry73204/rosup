@@ -58,6 +58,10 @@ fn native_build_follows_dependency_order() {
     assert_eq!(b["install_base"], format!("{root}/install/b"));
     assert_eq!(b["dependency_prefixes"][0], format!("{root}/install/a"));
     assert_eq!(b["build_type"], "echo");
+    assert!(
+        runs.iter().all(|(_, r)| r["outputs_ignored"] == true),
+        "build and install are marked before the first package builds"
+    );
 
     let install = ws.path().join("install");
     assert!(install.join("setup.bash").exists());

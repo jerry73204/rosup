@@ -15,8 +15,18 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
-    let request: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
+    let mut request: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
     let package = request["package"].as_str().unwrap_or("").to_owned();
+
+    // Whether package scans skip the output directories while this runs.
+    let ignored = ["build_base", "install_base"].iter().all(|key| {
+        let dir = PathBuf::from(request[*key].as_str().unwrap_or(""));
+        dir.parent()
+            .is_some_and(|p| p.join("COLCON_IGNORE").exists())
+    });
+    if request.is_object() {
+        request["outputs_ignored"] = ignored.into();
+    }
 
     let log_dir = env::var("SHIM_LOG_DIR").unwrap_or_default();
     if !log_dir.is_empty() {

@@ -182,6 +182,9 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
     let executor = Executor::new(workers.max(1), opts.on_error);
     let python_version = OnceLock::new();
     let logs = RunLogs::new(opts.project_root, verb);
+    if verb == Verb::Build {
+        mark_output_dirs(opts)?;
+    }
 
     let build_fn = |node: &PackageNode| -> Result<BuildOutcome, String> {
         let deps = closure(&node.name, &by_name, &order);
@@ -492,10 +495,20 @@ fn write_install_scripts(opts: &EngineOptions<'_>) -> Result<(), EngineError> {
     chained.reverse();
     install_scripts::generate_install_scripts_with_layout(&install, &chained, opts.merge_install)
         .map_err(|e| EngineError::InstallScripts(e.to_string()))?;
-    let build = opts.build_base();
-    std::fs::create_dir_all(&build)
-        .and_then(|()| std::fs::write(build.join("COLCON_IGNORE"), ""))
-        .map_err(|e| EngineError::InstallScripts(e.to_string()))
+    Ok(())
+}
+
+/// Keep package scans (colcon's and rosdep's) out of the output
+/// directories. Done before anything is built, so that it also holds during
+/// a build and after an interrupted one: installed `package.xml` files would
+/// otherwise count as second copies of the packages.
+fn mark_output_dirs(opts: &EngineOptions<'_>) -> Result<(), EngineError> {
+    for dir in [opts.build_base(), opts.install_base()] {
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join("COLCON_IGNORE"), ""))
+            .map_err(|e| EngineError::InstallScripts(e.to_string()))?;
+    }
+    Ok(())
 }
 
 fn detect_python_version() -> Option<String> {
