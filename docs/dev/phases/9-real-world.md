@@ -61,30 +61,34 @@ kept in `docs/dev/testing/real-world-edge-cases.md`.
   `rosup init --workspace` writes `base-paths = ["src"]` when `src/` holds
   packages and other directories hold more.
 
-## 9.5 Rust packages
+## 9.5 Rust packages — DONE
 
 **Files:** `build/task/colcon_fallback.rs`, `profile.rs`
 
-- [ ] B4: `ament_cargo` packages build with `profile-dirs = true`.
-- [ ] B5: `--release` (any profile with a Release-like build type) reaches
+- [x] B4: `ament_cargo` packages build with `profile-dirs = true`.
+  colcon-cargo-ros2 0.5.3 takes `<install>/<pkg>/../..` as the workspace
+  root, which is `install/` here, so it skipped writing the crates'
+  `.cargo/config.toml`. rosup runs colcon through a small wrapper that
+  passes the plugin the real root; the plugin should learn it itself.
+- [x] B5: `--release` (any profile with a Release-like build type) reaches
   cargo; `cargo-args` in `[build]` and profiles passes further arguments.
 
-## 9.6 Build output and summary
+## 9.6 Build output and summary — DONE
 
-**Files:** `build/task/mod.rs`, `build/engine.rs`
+**Files:** `build/task/output.rs`, `build/engine.rs`
 
-- [ ] F2: each package's output goes to
+- [x] F2: each package's output goes to
   `log/latest_build/<pkg>/stdout_stderr.log` (colcon's layout); the
   console shows Starting / Finished / Failed lines, and a failure prints
   the tail of the package's log and its path. `-v` streams output live.
-- [ ] F3: the summary counts packages that never started because a
+- [x] F3: the summary counts packages that never started because a
   dependency failed or the build stopped.
 
-## 9.7 Test profile
+## 9.7 Test profile — DONE
 
 **Files:** `rosup-cli/src/main.rs`, `build/task/ament_cmake.rs`
 
-- [ ] B7: `rosup test` without a profile flag uses the last profile built,
+- [x] B7: `rosup test` without a profile flag uses the last profile built,
   like `run`; a package with no build directory gets "not built for
   profile P", not an ENOENT from `ctest`.
 

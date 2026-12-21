@@ -83,6 +83,8 @@ pub struct BuildRecord {
     pub target: String,
     pub build_type: String,
     pub cmake_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cargo_args: Vec<String>,
     pub env: BTreeMap<String, String>,
     /// Build dependency → build hash (source deps) or installed version
     /// (system deps; empty when not installed).
@@ -371,7 +373,10 @@ pub fn build_deps(opts: &DepBuildOptions<'_>) -> Result<DepLayer, CacheError> {
                 "Built dependency {name} into the cache [{:.1}s]",
                 duration.as_secs_f64()
             ),
-            ProgressEvent::Failed { name, error } => eprintln!("Failed   <<< {name} [{error}]"),
+            ProgressEvent::Failed { name, error } => eprintln!(
+                "Failed   <<< {name} [{}]",
+                crate::build::engine::brief(error)
+            ),
         });
     if summary.has_failures() {
         return Err(CacheError::Failed {
@@ -441,6 +446,7 @@ fn build_record(
         dependencies.insert(dep.clone(), value);
     }
     let build_type = node.build_type.clone().unwrap_or_default();
+    let cargo_args = crate::build::engine::cargo_args(node, settings);
     let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
 
     let mut h = Sha256::new();
@@ -449,6 +455,11 @@ fn build_record(
         h.update(b"\0");
     }
     for a in &cmake_args {
+        h.update(a.as_bytes());
+        h.update(b"\0");
+    }
+    for a in &cargo_args {
+        h.update(b"cargo:");
         h.update(a.as_bytes());
         h.update(b"\0");
     }
@@ -473,6 +484,7 @@ fn build_record(
         target,
         build_type,
         cmake_args,
+        cargo_args,
         env,
         dependencies,
     }
@@ -537,6 +549,8 @@ fn build_one(
         // A cached prefix must not link into a temporary build directory.
         symlink_install: false,
         cmake_args: record.cmake_args.clone(),
+        cargo_args: record.cargo_args.clone(),
+        workspace_root: Some(node.path.clone()),
         parallel_jobs: settings.compile_jobs,
         dep_install_paths: dep_paths,
         env: env.into_iter().collect(),
@@ -561,9 +575,14 @@ fn build_one(
                 });
             }
         };
-    task.build(&ctx).map_err(|e| CacheError::Io {
+    // The log stays with the build directory, which only a failure keeps.
+    let log = task::output::PackageLog::create(&build_base.join("rosup-log")).ok();
+    crate::build::engine::run_logged(&node.name, log, true, || {
+        task.build(&ctx).map_err(|e| e.to_string())
+    })
+    .map_err(|e| CacheError::Io {
         path: node.path.clone(),
-        source: std::io::Error::other(e.to_string()),
+        source: std::io::Error::other(e),
     })?;
 
     let text = toml::to_string(record).unwrap_or_default();

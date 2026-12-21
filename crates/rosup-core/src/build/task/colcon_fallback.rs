@@ -71,7 +71,34 @@ impl ColconFallbackTask {
                 args.extend(ctx.cmake_args.iter().cloned());
             }
         }
+        if self.is_cargo() && !ctx.cargo_args.is_empty() {
+            args.push("--cargo-args".to_owned());
+            // A leading space keeps colcon from reading them as its own
+            // options; it strips the space.
+            args.extend(ctx.cargo_args.iter().map(|a| format!(" {a}")));
+        }
         args
+    }
+
+    fn is_cargo(&self) -> bool {
+        is_cargo(&self.build_type)
+    }
+
+    /// The program to run and the arguments before colcon's own. For a
+    /// Rust package colcon runs inside [`CARGO_WRAPPER`], with colcon's
+    /// own interpreter; otherwise (or when `colcon` is not a Python
+    /// script) it runs directly.
+    fn command(&self, ctx: &BuildContext) -> (String, Vec<String>) {
+        let program = self.program.display().to_string();
+        if self.is_cargo()
+            && ctx.workspace_root.is_some()
+            && let Some(mut python) = python_interpreter(&self.program)
+        {
+            let interpreter = python.remove(0);
+            python.extend(["-c".to_owned(), CARGO_WRAPPER.to_owned(), program]);
+            return (interpreter, python);
+        }
+        (program, Vec::new())
     }
 
     fn run(&self, ctx: &BuildContext, verb: &str) -> Result<(), TaskError> {
@@ -79,11 +106,58 @@ impl ColconFallbackTask {
             cmd: format!("mkdir {}", ctx.build_base.display()),
             source: e,
         })?;
-        let args = self.args(ctx, verb);
+        let (program, mut args) = self.command(ctx);
+        args.extend(self.args(ctx, verb));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let program = self.program.display().to_string();
-        run_command(&program, &refs, &ctx.build_base, &ctx.env)
+        let mut env = ctx.env.clone();
+        if let Some(root) = &ctx.workspace_root {
+            env.insert(
+                "ROSUP_WORKSPACE_ROOT".to_owned(),
+                root.display().to_string(),
+            );
+        }
+        run_command(&program, &refs, &ctx.build_base, &env)
     }
+}
+
+/// colcon-cargo-ros2 takes `<install>/<pkg>/../..` as the workspace root.
+/// With `install/<profile>/<pkg>` that is `install/`, every crate looks
+/// like it lies outside the workspace, and the `.cargo/config.toml` that
+/// points cargo at the generated message crates is not written. This runs
+/// colcon with the real root passed to the plugin; other versions of the
+/// plugin, or none, are left alone.
+const CARGO_WRAPPER: &str = r#"
+import os, runpy, sys
+sys.argv = sys.argv[1:]
+sys.path = [p for p in sys.path if p]
+try:
+    from pathlib import Path
+    from colcon_cargo_ros2.task.ament_cargo import build as plugin
+    generate = plugin.generate_workspace_bindings
+    root = Path(os.environ['ROSUP_WORKSPACE_ROOT'])
+    plugin.generate_workspace_bindings = lambda _root, *a, **k: generate(root, *a, **k)
+except (ImportError, AttributeError):
+    pass
+runpy.run_path(sys.argv[0], run_name='__main__')
+"#;
+
+/// Whether a build type is built by cargo (`ament_cargo`, `cargo`).
+pub fn is_cargo(build_type: &str) -> bool {
+    build_type.contains("cargo")
+}
+
+/// The interpreter of a Python script, from its `#!` line.
+fn python_interpreter(script: &Path) -> Option<Vec<String>> {
+    use std::io::{BufRead, BufReader};
+    let mut line = Vec::new();
+    BufReader::new(std::fs::File::open(script).ok()?)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    let line = String::from_utf8(line).ok()?;
+    let command = line.strip_prefix("#!")?;
+    command
+        .contains("python")
+        .then(|| command.split_whitespace().map(str::to_owned).collect())
 }
 
 fn parent(p: &Path) -> PathBuf {
@@ -126,6 +200,8 @@ mod tests {
             install_base,
             symlink_install: true,
             cmake_args: vec!["-DX=1".into()],
+            cargo_args: vec![],
+            workspace_root: None,
             parallel_jobs: None,
             dep_install_paths: vec![],
             env: HashMap::new(),
@@ -161,6 +237,35 @@ mod tests {
         assert!(joined.contains("--install-base /ws/install"));
         assert!(joined.contains("--merge-install"));
         assert!(!joined.contains("--cmake-args"), "test takes no cmake args");
+    }
+
+    #[test]
+    fn cargo_packages_get_cargo_args_and_the_workspace_root() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let colcon = tmp.path().join("colcon");
+        std::fs::write(&colcon, "#!/usr/bin/python3 -s\nimport colcon\n").unwrap();
+        let mut ctx = ctx(tmp.path(), tmp.path().join("install/release/demo"));
+        ctx.cargo_args = vec!["--release".into()];
+        ctx.workspace_root = Some(tmp.path().to_path_buf());
+        let mut task = ColconFallbackTask {
+            program: colcon.clone(),
+            build_type: "ament_cargo".into(),
+        };
+        let args = task.args(&ctx, "build");
+        assert_eq!(args[args.len() - 2..], ["--cargo-args", " --release"]);
+        let (program, before) = task.command(&ctx);
+        assert_eq!(program, "/usr/bin/python3");
+        assert_eq!(before[..2], ["-s", "-c"]);
+        assert_eq!(before.last(), Some(&colcon.display().to_string()));
+
+        // Other build types run colcon as it is.
+        task.build_type = "zig".into();
+        assert!(
+            !task
+                .args(&ctx, "build")
+                .contains(&"--cargo-args".to_owned())
+        );
+        assert_eq!(task.command(&ctx).0, colcon.display().to_string());
     }
 
     #[test]

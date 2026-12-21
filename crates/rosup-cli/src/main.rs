@@ -376,6 +376,10 @@ Examples:
         /// that is not a rosup flag, like colcon)
         #[arg(long, num_args = 1.., allow_hyphen_values = true)]
         cmake_args: Vec<String>,
+        /// Extra cargo arguments for Rust packages (takes every following
+        /// argument; release profiles already pass --release)
+        #[arg(long, num_args = 1.., allow_hyphen_values = true)]
+        cargo_args: Vec<String>,
         /// Packages built at the same time [default: `parallel-jobs` in
         /// rosup.toml]
         #[arg(short, long)]
@@ -784,6 +788,9 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
+    // -v shows the output of build commands as it comes.
+    rosup_core::build::task::output::set_stream(cli.verbose > 0);
+
     let log_level = match cli.verbose {
         0 => tracing::Level::WARN,
         1 => tracing::Level::INFO,
@@ -875,6 +882,7 @@ fn main() -> Result<()> {
             workspace,
             deps,
             cmake_args,
+            cargo_args,
             jobs,
             compile_jobs,
             no_resolve,
@@ -888,6 +896,7 @@ fn main() -> Result<()> {
             profile::Selection {
                 profile: profile.name(),
                 cmake_args,
+                cargo_args,
                 jobs,
                 compile_jobs,
             },
@@ -2330,6 +2339,15 @@ fn cmd_build(
             .workspace
             .as_ref()
             .map_or(&[][..], |ws| &ws.base_paths),
+        rust: project
+            .package_dirs()
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
+            .iter()
+            .any(|(_, m)| {
+                m.build_type
+                    .as_deref()
+                    .is_some_and(rosup_core::build::task::colcon_fallback::is_cargo)
+            }),
         merge_install: engine.merge_install,
         continue_on_error: engine.continue_on_error,
     };
@@ -2472,7 +2490,12 @@ fn cmd_test(
     let build_profile = resolve_profile(
         &project,
         &profile::Selection {
-            profile: profile_args.name(),
+            // Without a flag, test what was built last, as `run` does.
+            profile: profile_args.name().or_else(|| {
+                (project.config.build.profile_dirs == Some(true))
+                    .then(|| profile::current_profile(&project.root))
+                    .flatten()
+            }),
             ..profile::Selection::default()
         },
     )?;

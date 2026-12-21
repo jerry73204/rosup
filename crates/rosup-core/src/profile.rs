@@ -52,6 +52,7 @@ pub enum ProfileError {
 pub struct Settings {
     pub build_type: Option<String>,
     pub cmake_args: Vec<String>,
+    pub cargo_args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub mixins: Vec<String>,
     pub compile_jobs: Option<usize>,
@@ -65,6 +66,7 @@ impl Settings {
             self.build_type.clone_from(&other.build_type);
         }
         self.cmake_args.extend(other.cmake_args.iter().cloned());
+        self.cargo_args.extend(other.cargo_args.iter().cloned());
         self.env.extend(other.env.clone());
         self.mixins.extend(other.mixins.iter().cloned());
         if other.compile_jobs.is_some() {
@@ -87,6 +89,25 @@ impl Settings {
         args
     }
 
+    /// The cargo arguments of a Rust package: the configured ones, after
+    /// `--release` when the build type is an optimised one and they do not
+    /// choose a cargo profile themselves.
+    pub fn final_cargo_args(&self) -> Vec<String> {
+        let chosen = self.cargo_args.iter().any(|a| {
+            matches!(a.as_str(), "--release" | "-r" | "--profile") || a.starts_with("--profile=")
+        });
+        let optimised = matches!(
+            self.build_type.as_deref(),
+            Some("Release" | "RelWithDebInfo" | "MinSizeRel")
+        );
+        let mut args = Vec::new();
+        if optimised && !chosen {
+            args.push("--release".to_owned());
+        }
+        args.extend(self.cargo_args.iter().cloned());
+        args
+    }
+
     /// Environment for the build, including `CMAKE_BUILD_PARALLEL_LEVEL`.
     pub fn final_env(&self) -> BTreeMap<String, String> {
         let mut env = self.env.clone();
@@ -103,6 +124,7 @@ pub struct Selection {
     /// `--profile`, `--release` (= release), `--debug` (= dev).
     pub profile: Option<String>,
     pub cmake_args: Vec<String>,
+    pub cargo_args: Vec<String>,
     /// `-j`: packages built concurrently.
     pub jobs: Option<usize>,
     pub compile_jobs: Option<usize>,
@@ -196,6 +218,7 @@ pub fn resolve_named(
         base: Settings {
             build_type: build.build_type.clone(),
             cmake_args: build.cmake_args.clone(),
+            cargo_args: build.cargo_args.clone(),
             env: build.env.clone(),
             mixins: build.mixins.clone(),
             compile_jobs: build.compile_jobs,
@@ -255,6 +278,7 @@ pub fn resolve_named(
     }
     for s in std::iter::once(&mut out.base).chain(out.packages.values_mut()) {
         s.cli_cmake_args.clone_from(&sel.cmake_args);
+        s.cargo_args.extend(sel.cargo_args.iter().cloned());
         if sel.compile_jobs.is_some() {
             s.compile_jobs = sel.compile_jobs;
         }
@@ -286,6 +310,7 @@ fn as_package_profile(p: &ProfileConfig) -> PackageProfile {
     PackageProfile {
         build_type: p.build_type.clone(),
         cmake_args: p.cmake_args.clone(),
+        cargo_args: p.cargo_args.clone(),
         env: p.env.clone(),
         mixins: p.mixins.clone(),
         compile_jobs: p.compile_jobs,
@@ -495,6 +520,23 @@ mod tests {
 
     fn args(p: &ResolvedProfile, pkg: &str) -> Vec<String> {
         p.for_package(pkg).final_cmake_args(&p.mixins)
+    }
+
+    #[test]
+    fn release_profiles_build_rust_packages_optimised() {
+        let cfg = config(
+            "[build]\ncargo-args = [\"--locked\"]\n[profile.fast]\ninherits = \"release\"\n\
+             cargo-args = [\"--profile=bench\"]\n",
+        );
+        let args = |name: &str| {
+            resolve_named(&cfg, Some(name), &Selection::default(), Mixins::default())
+                .unwrap()
+                .base
+                .final_cargo_args()
+        };
+        assert_eq!(args("dev"), ["--locked"]);
+        assert_eq!(args("release"), ["--release", "--locked"]);
+        assert_eq!(args("fast"), ["--locked", "--profile=bench"]);
     }
 
     #[test]

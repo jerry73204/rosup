@@ -298,6 +298,8 @@ pub struct DepOverride {
 pub struct BuildConfig {
     #[serde(default)]
     pub cmake_args: Vec<String>,
+    /// Arguments for cargo in Rust packages (`ament_cargo`).
+    pub cargo_args: Vec<String>,
     /// Packages built concurrently.
     pub parallel_jobs: Option<usize>,
     pub symlink_install: bool,
@@ -323,6 +325,7 @@ impl Default for BuildConfig {
     fn default() -> Self {
         Self {
             cmake_args: Vec::new(),
+            cargo_args: Vec::new(),
             parallel_jobs: None,
             symlink_install: true,
             build_type: None,
@@ -358,6 +361,8 @@ pub struct ProfileConfig {
     #[serde(default)]
     pub cmake_args: Vec<String>,
     #[serde(default)]
+    pub cargo_args: Vec<String>,
+    #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub mixins: Vec<String>,
@@ -376,6 +381,8 @@ pub struct PackageProfile {
     pub build_type: Option<String>,
     #[serde(default)]
     pub cmake_args: Vec<String>,
+    #[serde(default)]
+    pub cargo_args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]

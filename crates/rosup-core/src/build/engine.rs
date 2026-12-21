@@ -17,10 +17,11 @@ use std::sync::OnceLock;
 
 use thiserror::Error;
 
-use super::executor::{BuildOutcome, BuildSummary, Executor, OnError, ProgressEvent};
+use super::executor::{BuildOutcome, BuildResult, BuildSummary, Executor, OnError, ProgressEvent};
 use super::fingerprint::{self, Fingerprint, FingerprintInputs};
 use super::install_scripts;
 use super::selection::{SelectionFilter, apply_selection};
+use super::task::output::{self, PackageLog};
 use super::task::{self, BuildContext, BuildTask};
 use super::topo::{BuildGraph, PackageNode, TopoError};
 use crate::package_xml::{Dependency, PackageManifest};
@@ -170,6 +171,7 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
     if selected.is_empty() {
         return Err(EngineError::NothingSelected);
     }
+    let selected_names: Vec<String> = selected.iter().map(|n| n.name.clone()).collect();
     let mut graph = BuildGraph::new(selected)?;
 
     let workers = opts.profile.parallel_jobs.unwrap_or_else(|| {
@@ -179,6 +181,7 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
     });
     let executor = Executor::new(workers.max(1), opts.on_error);
     let python_version = OnceLock::new();
+    let logs = RunLogs::new(opts.project_root, verb);
 
     let build_fn = |node: &PackageNode| -> Result<BuildOutcome, String> {
         let deps = closure(&node.name, &by_name, &order);
@@ -189,15 +192,20 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
         )
         .map_err(|e| e.to_string())?;
         match verb {
-            Verb::Build => build_one(opts, node, &deps, &ctx, task.as_ref()),
-            Verb::Test => task
-                .test(&ctx)
+            Verb::Build => build_one(opts, node, &deps, &ctx, task.as_ref(), &logs),
+            Verb::Test => {
+                if !ctx.build_base.is_dir() {
+                    return Err(not_built(opts, &node.name));
+                }
+                run_logged(&node.name, logs.package(&node.name), false, || {
+                    task.test(&ctx).map_err(|e| e.to_string())
+                })
                 .map(|()| BuildOutcome::Built)
-                .map_err(|e| e.to_string()),
+            }
         }
     };
     let summary = executor.execute(&mut graph, build_fn, |e| progress(e, verb));
-    print_summary(&summary, verb);
+    print_summary(&summary, verb, &selected_names);
 
     if verb == Verb::Build {
         write_install_scripts(opts)?;
@@ -273,6 +281,8 @@ fn context(
         install_base: opts.pkg_prefix(&node.name),
         symlink_install: opts.profile.symlink_install,
         cmake_args: settings.final_cmake_args(&opts.profile.mixins),
+        cargo_args: cargo_args(node, settings),
+        workspace_root: Some(opts.project_root.to_path_buf()),
         parallel_jobs: settings.compile_jobs,
         dep_install_paths: prefixes,
         env: env.into_iter().collect(),
@@ -288,12 +298,128 @@ fn context(
     }
 }
 
+/// cargo arguments for a Rust package, none for the others.
+pub(crate) fn cargo_args(node: &PackageNode, settings: &crate::profile::Settings) -> Vec<String> {
+    if node
+        .build_type
+        .as_deref()
+        .is_some_and(task::colcon_fallback::is_cargo)
+    {
+        settings.final_cargo_args()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The log directory of one run, in colcon's layout:
+/// `log/<verb>_<time>/<pkg>/`, with `log/latest_<verb>` and `log/latest`
+/// pointing at it. Created when the first package runs a command, so a
+/// build with nothing to do leaves no directory behind.
+struct RunLogs {
+    root: PathBuf,
+    verb: &'static str,
+    dir: OnceLock<Option<PathBuf>>,
+}
+
+impl RunLogs {
+    fn new(project_root: &Path, verb: Verb) -> Self {
+        Self {
+            root: project_root.join("log"),
+            verb: match verb {
+                Verb::Build => "build",
+                Verb::Test => "test",
+            },
+            dir: OnceLock::new(),
+        }
+    }
+
+    fn package(&self, pkg: &str) -> Option<PackageLog> {
+        let dir = self.dir.get_or_init(|| match self.create() {
+            Ok(dir) => Some(dir),
+            Err(e) => {
+                tracing::warn!("cannot write logs to {}: {e}", self.root.display());
+                None
+            }
+        });
+        PackageLog::create(&dir.as_ref()?.join(pkg)).ok()
+    }
+
+    fn create(&self) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(&self.root)?;
+        std::fs::write(self.root.join("COLCON_IGNORE"), "")?;
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let name = format!("{}_{millis}", self.verb);
+        let dir = self.root.join(&name);
+        std::fs::create_dir_all(&dir)?;
+        let latest = format!("latest_{}", self.verb);
+        for (link, target) in [(latest.as_str(), name.as_str()), ("latest", &latest)] {
+            let link = self.root.join(link);
+            let _ = std::fs::remove_file(&link);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, &link)?;
+        }
+        Ok(dir)
+    }
+}
+
+/// Lines of output shown when a package fails.
+const FAILURE_LINES: usize = 60;
+
+/// Run `f` with the package's commands writing to its log. A failure shows
+/// the end of the output and where the rest is; a success shows what the
+/// commands wrote to stderr (warnings), as colcon does.
+pub(crate) fn run_logged<T>(
+    name: &str,
+    log: Option<PackageLog>,
+    show_warnings: bool,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let Some(log) = log else {
+        return f();
+    };
+    let result = output::with_log(&log, f);
+    match &result {
+        Ok(_) => {
+            let stderr = log.stderr_text();
+            if show_warnings && !output::streaming() && !stderr.trim().is_empty() {
+                eprint!(
+                    "--- stderr: {name}\n{}---\n",
+                    PackageLog::tail(&stderr, 200)
+                );
+            }
+        }
+        Err(_) => {
+            let shown = if output::streaming() {
+                String::new()
+            } else {
+                // Compilers and cmake report on stderr, where the errors of
+                // a parallel make are not mixed with its progress lines;
+                // test runners report on stdout.
+                let stderr = log.stderr_text();
+                if show_warnings && !stderr.trim().is_empty() {
+                    PackageLog::tail(&stderr, FAILURE_LINES)
+                } else {
+                    log.combined_tail(FAILURE_LINES)
+                }
+            };
+            eprint!(
+                "--- output: {name}\n{shown}--- full log: {}\n",
+                log.combined_path().display()
+            );
+        }
+    }
+    result
+}
+
 fn build_one(
     opts: &EngineOptions<'_>,
     node: &PackageNode,
     deps: &[String],
     ctx: &BuildContext,
     task: &dyn BuildTask,
+    logs: &RunLogs,
 ) -> Result<BuildOutcome, String> {
     // The fingerprint covers sources, configuration, and the fingerprints
     // of workspace dependencies.
@@ -316,6 +442,7 @@ fn build_one(
         node.build_type.as_deref().unwrap_or("")
     ));
     config.push(format!("merge_install:{}", opts.merge_install));
+    config.extend(ctx.cargo_args.iter().map(|a| format!("cargo:{a}")));
     let inputs = FingerprintInputs {
         source_path: &node.path,
         cmake_args: &config,
@@ -327,7 +454,9 @@ fn build_one(
         return Ok(BuildOutcome::Cached);
     }
 
-    task.build(ctx).map_err(|e| e.to_string())?;
+    run_logged(&node.name, logs.package(&node.name), true, || {
+        task.build(ctx).map_err(|e| e.to_string())
+    })?;
     Fingerprint::compute(&inputs)
         .save(&ctx.build_base)
         .map_err(|e| format!("failed to save fingerprint: {e}"))?;
@@ -381,6 +510,22 @@ fn detect_python_version() -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
+/// An error for a progress line: the first line, cut when a command line
+/// makes it long (the log directory has all of it).
+pub(crate) fn brief(error: &str) -> String {
+    const MAX: usize = 200;
+    let line = error.lines().next().unwrap_or_default();
+    if let Some((command, code)) = line
+        .strip_prefix("command `")
+        .and_then(|l| l.rsplit_once("` failed with exit code "))
+        && line.len() > MAX
+    {
+        let start: String = command.chars().take(MAX / 2).collect();
+        return format!("command `{start}...` failed with exit code {code}");
+    }
+    line.to_owned()
+}
+
 fn progress(event: &ProgressEvent<'_>, verb: Verb) {
     let action = match verb {
         Verb::Build => "Building",
@@ -394,11 +539,24 @@ fn progress(event: &ProgressEvent<'_>, verb: Verb) {
         ProgressEvent::Finished { name, duration, .. } => {
             eprintln!("Finished <<< {name} [{:.1}s]", duration.as_secs_f64());
         }
-        ProgressEvent::Failed { name, error } => eprintln!("Failed   <<< {name} [{error}]"),
+        ProgressEvent::Failed { name, error } => {
+            eprintln!("Failed   <<< {name} [{}]", brief(error))
+        }
     }
 }
 
-fn print_summary(s: &BuildSummary, verb: Verb) {
+/// Error of testing a package that has no build directory.
+fn not_built(opts: &EngineOptions<'_>, pkg: &str) -> String {
+    match (&opts.profile.name, opts.profile.profile_dirs) {
+        (Some(p), true) => format!(
+            "not built for profile {p}: run `rosup build -p {pkg} --profile {p}` first, \
+             or choose the profile it was built with"
+        ),
+        _ => format!("not built: run `rosup build -p {pkg}` first"),
+    }
+}
+
+fn print_summary(s: &BuildSummary, verb: Verb, selected: &[String]) {
     let noun = match verb {
         Verb::Build => "built",
         Verb::Test => "tested",
@@ -411,6 +569,39 @@ fn print_summary(s: &BuildSummary, verb: Verb) {
         s.skipped(),
         s.total_duration.as_secs_f64()
     );
+    // Packages by outcome, for those a failure kept from being built.
+    let list = |label: &str, names: &[&str]| {
+        if !names.is_empty() {
+            eprintln!("  {label}: {}", names.join(", "));
+        }
+    };
+    let failed: Vec<&str> = s
+        .results
+        .iter()
+        .filter(|r| r.is_failure())
+        .map(BuildResult::name)
+        .collect();
+    let skipped: Vec<&str> = s
+        .results
+        .iter()
+        .filter(|r| matches!(r, BuildResult::Skipped { .. }))
+        .map(BuildResult::name)
+        .collect();
+    let done: HashSet<&str> = s.results.iter().map(BuildResult::name).collect();
+    let not_started: Vec<&str> = selected
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !done.contains(n))
+        .collect();
+    list("failed", &failed);
+    list("skipped, a dependency failed", &skipped);
+    if !not_started.is_empty() {
+        list(
+            &format!("{} not started after the failure", not_started.len()),
+            &not_started,
+        );
+        eprintln!("  hint: --continue-on-error builds the packages that do not depend on it");
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,16 @@ workspace packages they depend on need. It uses `rosup.lock` but does
 not rewrite it; a build or `rosup resolve` of the whole workspace does. Output goes to the
 usual `build/`, `install/` and `log/`, with symlink install on by default.
 
+## Output and logs
+
+Each package gets a `Starting` and a `Finished` or `Failed` line. What
+its commands print goes to `log/latest_build/<pkg>/` in colcon's layout
+(`stdout_stderr.log`, `command.log`, …; `log/latest_test/` for tests).
+Compiler warnings are shown when the package finishes. When a package
+fails, the end of its output and the path of its log are shown, and the
+summary lists the packages that were not built because of it. `-v` shows
+all output as it comes.
+
 ## Profiles
 
 A profile is a named set of build settings.
@@ -54,6 +64,19 @@ profile built unless you pass `--profile`.
 Source dependencies are always built with the `deps` profile (Release),
 whatever profile you choose for your own packages.
 
+## Rust packages
+
+`ament_cargo` packages are built through colcon with
+[colcon-cargo-ros2](https://pypi.org/project/colcon-cargo-ros2/), which
+must be installed. Release-like profiles pass `--release` to cargo.
+Further cargo arguments go in `cargo-args`, under `[build]` or a profile,
+or on the command line after `--cargo-args`:
+
+```toml
+[profile.release]
+cargo-args = ["--features", "cuda"]
+```
+
 ## Engines
 
 rosup builds `ament_cmake`, `cmake` and `ament_python` packages itself,
@@ -76,8 +99,9 @@ rosup test -p my_nav
 rosup test --retest-until-pass 3
 ```
 
-`rosup test` runs the tests of what is already built; run `rosup build`
-first. Results are summarised at the end, like `colcon test-result`.
+`rosup test` runs the tests of what is already built, in the profile
+built last unless you pass one; run `rosup build` first. The output of
+failing tests is shown, and the full logs are in `log/latest_test/`.
 
 ## Cleaning
 

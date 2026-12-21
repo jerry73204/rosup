@@ -273,6 +273,8 @@ mod tests {
             install_base: install.to_owned(),
             symlink_install: true,
             cmake_args: vec![],
+            cargo_args: vec![],
+            workspace_root: None,
             parallel_jobs: Some(4),
             dep_install_paths: vec![],
             env,

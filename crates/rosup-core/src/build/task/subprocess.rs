@@ -14,9 +14,8 @@
 //! it does for built-in tasks. The protocol is documented in
 //! `docs/dev/design/task-plugins.md`.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -89,24 +88,13 @@ impl SubprocessTask {
         let cmd_name = format!("{} {verb}", self.program.display());
         let body = serde_json::to_vec(&self.request(ctx, verb))
             .map_err(|e| TaskError::Other(e.to_string()))?;
-        let mut child = Command::new(&self.program)
-            .arg(verb)
-            .current_dir(&ctx.source_path)
-            .envs(&ctx.env)
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|source| TaskError::Io {
+        let mut cmd = Command::new(&self.program);
+        cmd.arg(verb).current_dir(&ctx.source_path).envs(&ctx.env);
+        let status = super::output::status(&mut cmd, &cmd_name, Some(&body)).map_err(|source| {
+            TaskError::Io {
                 cmd: cmd_name.clone(),
                 source,
-            })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // A plugin that does not read stdin closes the pipe; that is
-            // fine, its exit code decides.
-            let _ = stdin.write_all(&body);
-        }
-        let status = child.wait().map_err(|source| TaskError::Io {
-            cmd: cmd_name.clone(),
-            source,
+            }
         })?;
         if status.success() {
             Ok(())
@@ -156,6 +144,8 @@ mod tests {
             install_base: tmp.join("install/demo"),
             symlink_install: false,
             cmake_args: vec!["-DX=1".into()],
+            cargo_args: vec![],
+            workspace_root: None,
             parallel_jobs: Some(2),
             dep_install_paths: vec![],
             env: HashMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),

@@ -65,6 +65,9 @@ pub struct BuildOptions<'a> {
     pub exclude_packages: &'a [String],
     /// `[workspace] base-paths`, passed as `--base-paths`.
     pub base_paths: &'a [String],
+    /// The workspace has Rust packages. colcon knows `--cargo-args` only
+    /// with a cargo extension installed, so they are not passed otherwise.
+    pub rust: bool,
     /// `colcon build --merge-install`.
     pub merge_install: bool,
     /// `colcon build --continue-on-error`.
@@ -125,6 +128,7 @@ pub fn build_workspace(
             profile,
             &profile.base,
             overlay_env,
+            opts.rust,
         );
         if opts.merge_install {
             cmd.arg("--merge-install");
@@ -156,11 +160,15 @@ pub fn build_workspace(
             profile,
             &profile.packages[pkg],
             overlay_env,
+            opts.rust,
         );
         if opts.merge_install {
             cmd.arg("--merge-install");
         }
         cmd.arg("--packages-select").arg(pkg);
+        if !opts.base_paths.is_empty() {
+            cmd.arg("--base-paths").args(opts.base_paths);
+        }
         run_colcon(&mut cmd)?;
     }
 
@@ -173,6 +181,7 @@ fn colcon_build_cmd(
     profile: &ResolvedProfile,
     settings: &Settings,
     overlay_env: &HashMap<String, String>,
+    rust: bool,
 ) -> Command {
     let _ = project_store;
     let mut cmd = Command::new("colcon");
@@ -195,6 +204,12 @@ fn colcon_build_cmd(
     let cmake_args = settings.final_cmake_args(&profile.mixins);
     if !cmake_args.is_empty() {
         cmd.arg("--cmake-args").args(cmake_args);
+    }
+    let cargo_args = settings.final_cargo_args();
+    if rust && !cargo_args.is_empty() {
+        // The leading space keeps colcon from reading them as its options.
+        cmd.arg("--cargo-args")
+            .args(cargo_args.iter().map(|a| format!(" {a}")));
     }
     cmd
 }

@@ -17,7 +17,7 @@ If no `rosup.toml` is found, most commands will error with a hint to run
 | Flag | Description |
 |------|-------------|
 | `--manifest-path <path>` | Path to `rosup.toml`; bypasses the upward directory search. The parent directory of the file is used as the project root. |
-| `-v`, `--verbose` | Increase verbosity (`-v` info, `-vv` debug, `-vvv` trace). |
+| `-v`, `--verbose` | Increase verbosity (`-v` info, `-vv` debug, `-vvv` trace). With `build` and `test`, also shows the output of every package as it comes. |
 | `--inherit-env` | Keep a ROS environment already sourced in the shell instead of replacing it. Fails if it is a different distro than the project's. |
 
 `build` and `test` install missing binary deps and fetch missing source deps
@@ -197,6 +197,7 @@ rosup build [options]
 | `--workspace`     | Build every member, even from inside a member directory |
 | `--deps`          | Also build dependencies of selected packages         |
 | `--cmake-args`    | Additional CMake arguments, appended last; takes every following argument (put it last) |
+| `--cargo-args`    | Additional cargo arguments for Rust packages; takes every following argument (put it last) |
 | `--profile <name>` | Build profile (`[profile.<name>]`, or `dev`, `release`, `deps`) |
 | `--release`       | Same as `--profile release`                          |
 | `--debug`         | Same as `--profile dev`                              |
@@ -276,7 +277,7 @@ rosup test [options]
 | `-p, --packages`      | Test only the specified packages (default: the member containing the current directory, as for `rosup build`) |
 | `--workspace`         | Test every member, even from inside a member directory |
 | `--retest-until-pass` | Retry failed tests up to N times           |
-| `--profile`, `--release`, `--debug` | Which profile's build and install trees to test |
+| `--profile`, `--release`, `--debug` | Which profile's build and install trees to test (default with `profile-dirs`: the last one built) |
 | `--native`, `--colcon`, `--merge-install` | As for `rosup build` |
 | `--no-resolve`        | Skip dependency resolution                 |
 | `-y, --yes`           | Install system packages without prompting  |

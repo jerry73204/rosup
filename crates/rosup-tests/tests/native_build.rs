@@ -174,10 +174,79 @@ fn native_test_runs_the_plugin_test_verb() {
     te.cmd(ws.path())
         .args(["test", "--native", "--no-resolve", "-p", "a"])
         .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "not built: run `rosup build -p a` first",
+        ));
+    assert!(echo_task_runs(te.log.path()).is_empty());
+
+    te.cmd(ws.path())
+        .args(["build", "--native", "--no-resolve", "-p", "a"])
+        .assert()
+        .success();
+    clear_log(&te);
+    te.cmd(ws.path())
+        .args(["test", "--native", "--no-resolve", "-p", "a"])
+        .assert()
         .success();
     let runs = echo_task_runs(te.log.path());
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].0, "test");
+}
+
+/// Without a profile flag, `test` uses the last profile built, like `run`.
+#[test]
+fn test_uses_the_last_built_profile() {
+    let ws = workspace();
+    std::fs::write(
+        ws.path().join("rosup.toml"),
+        "[workspace]\n\n[build]\nprofile-dirs = true\n",
+    )
+    .unwrap();
+    let te = TestEnv::new();
+    let run = |args: &[&str]| {
+        te.cmd(ws.path())
+            .args(args)
+            .args(["--native", "--no-resolve", "-p", "a"])
+            .assert()
+    };
+    run(&["build", "--release"]).success();
+    clear_log(&te);
+    run(&["test"]).success();
+    let runs = echo_task_runs(te.log.path());
+    let base = runs[0].1["build_base"].as_str().unwrap();
+    assert!(base.ends_with("build/release/a"), "{base}");
+    run(&["test", "--debug"])
+        .failure()
+        .stderr(predicate::str::contains("not built for profile dev"));
+}
+
+/// Command output goes to colcon-style logs; a failure shows its end and
+/// the summary names what was not built.
+#[test]
+fn package_output_is_logged_and_shown_on_failure() {
+    let ws = workspace();
+    let te = TestEnv::new();
+    let failing = |extra: &[&str]| {
+        te.cmd(ws.path())
+            .env("FAKE_TASK_FAIL", "b")
+            .args(["build", "--native", "--no-resolve", "-j", "1"])
+            .args(extra)
+            .assert()
+            .failure()
+    };
+    failing(&[])
+        .stderr(predicate::str::contains("--- output: b"))
+        .stderr(predicate::str::contains("failing b on request"))
+        .stderr(predicate::str::contains("failed: b"))
+        .stderr(predicate::str::contains("not started after the failure"));
+    let log = ws.path().join("log/latest_build/b/stdout_stderr.log");
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(text.contains("failing b on request"), "{text}");
+    assert!(ws.path().join("log/COLCON_IGNORE").exists());
+
+    failing(&["--continue-on-error"])
+        .stderr(predicate::str::contains("skipped, a dependency failed: c"));
 }
 
 #[test]

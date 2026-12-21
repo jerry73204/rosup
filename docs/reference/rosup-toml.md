@@ -258,6 +258,7 @@ env = { CCACHE_DIR = "/tmp/ccache" }
 |--------------------|----------|---------|------------------------------------------|
 | `build-type`       | string   | none    | `CMAKE_BUILD_TYPE` (`Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`) |
 | `cmake-args`       | string[] | `[]`    | Additional CMake arguments               |
+| `cargo-args`       | string[] | `[]`    | Additional cargo arguments for Rust packages (`ament_cargo`). `--release` is added when `build-type` is `Release`, `RelWithDebInfo` or `MinSizeRel`, unless they choose a cargo profile themselves |
 | `env`              | table    | `{}`    | Extra environment variables for the build |
 | `mixins`           | string[] | `[]`    | colcon mixins from `~/.colcon/mixin` (`colcon mixin add/update`); their `cmake-args`, `symlink-install`, and `parallel-workers` are applied |
 | `parallel-jobs`    | integer  | auto    | Packages built concurrently (`colcon --parallel-workers`) |
@@ -287,7 +288,7 @@ build-type = "RelWithDebInfo"
 
 Fields: all of `[build]` except `profile-dirs`, plus `inherits` (base
 profile). `[profile.<name>.package.<pkg>]` accepts `build-type`,
-`cmake-args`, `env`, `mixins`, `compile-jobs`; such a package is built in
+`cmake-args`, `cargo-args`, `env`, `mixins`, `compile-jobs`; such a package is built in
 its own `colcon build --packages-select` call.
 
 **Which profile.** `--profile <name>`, `--release` (= `release`), or
@@ -297,8 +298,8 @@ applies no profile and injects no build type.
 
 **Merge order**, lowest to highest: `[build]` → the `inherits` chain →
 `[profile.<name>]` → `[profile.<name>.package.<pkg>]` → command line
-(`--cmake-args`, `-j`, `--compile-jobs`). Scalars replace; `cmake-args`
-and `mixins` append; `env` merges by key. `build-type` becomes
+(`--cmake-args`, `-j`, `--compile-jobs`). Scalars replace; `cmake-args`,
+`cargo-args` and `mixins` append; `env` merges by key. `build-type` becomes
 `-DCMAKE_BUILD_TYPE=<value>` placed before all `cmake-args`, so an explicit
 `-DCMAKE_BUILD_TYPE` in `cmake-args` still wins.
 

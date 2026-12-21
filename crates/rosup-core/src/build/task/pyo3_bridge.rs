@@ -326,6 +326,8 @@ mod tests {
             install_base: tmp.join("install").join(name),
             symlink_install: false,
             cmake_args: Vec::new(),
+            cargo_args: vec![],
+            workspace_root: None,
             parallel_jobs: None,
             dep_install_paths: vec![dep],
             env: std::env::vars().collect(),

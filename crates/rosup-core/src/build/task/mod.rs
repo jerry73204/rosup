@@ -7,6 +7,7 @@
 pub mod ament_cmake;
 pub mod ament_python;
 pub mod colcon_fallback;
+pub mod output;
 #[cfg(feature = "pyo3")]
 pub mod pyo3_bridge;
 pub mod subprocess;
@@ -54,6 +55,10 @@ pub struct BuildContext {
     pub symlink_install: bool,
     /// Additional CMake arguments.
     pub cmake_args: Vec<String>,
+    /// Arguments for cargo (Rust packages only; empty for others).
+    pub cargo_args: Vec<String>,
+    /// Root of the workspace the package belongs to.
+    pub workspace_root: Option<PathBuf>,
     /// Maximum parallel jobs (for `cmake --build --parallel`).
     pub parallel_jobs: Option<usize>,
     /// Install paths of resolved dependencies, keyed by dep name.
@@ -103,7 +108,8 @@ pub trait BuildTask: Send + Sync {
     fn test(&self, ctx: &BuildContext) -> Result<(), TaskError>;
 }
 
-/// Run a command, inheriting stdio, and return an error on non-zero exit.
+/// Run a command and return an error on non-zero exit. Its output goes to
+/// the package log when one is active ([`output::with_log`]).
 pub fn run_command(
     program: &str,
     args: &[&str],
@@ -115,13 +121,14 @@ pub fn run_command(
     if !env.is_empty() {
         cmd.envs(env);
     }
-    let status = cmd.status().map_err(|e| TaskError::Io {
-        cmd: format!("{program} {}", args.join(" ")),
+    let label = format!("{program} {}", args.join(" "));
+    let status = output::status(&mut cmd, &label, None).map_err(|e| TaskError::Io {
+        cmd: label.clone(),
         source: e,
     })?;
     if !status.success() {
         return Err(TaskError::CommandFailed {
-            cmd: format!("{program} {}", args.join(" ")),
+            cmd: label,
             code: status.code().unwrap_or(1),
         });
     }
