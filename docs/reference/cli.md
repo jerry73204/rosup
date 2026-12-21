@@ -230,6 +230,10 @@ directory; --workspace for all packages)`, `Scope: workspace`, or the `-p`
 list). From the workspace root, or in a single-package project, the whole
 project is used.
 
+With a package scope, only the dependencies of those packages and of the
+workspace packages they depend on are resolved; `rosup.lock` is applied
+but not rewritten (`--locked` then checks only their entries).
+
 **Build order:**
 
 1. Warn if base ROS environment (`AMENT_PREFIX_PATH`) is not set.

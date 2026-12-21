@@ -136,3 +136,69 @@ fn init_existence_check_before_distro_prompt() {
         .failure()
         .stderr(predicates::str::contains("already exists"));
 }
+
+/// Package trees outside `src/` (scratch copies, firmware) are left out by
+/// `base-paths = ["src"]`, as with `colcon build --base-paths src`.
+#[test]
+fn init_workspace_limits_discovery_to_src_when_other_trees_exist() {
+    let te = rosup_tests::TestEnv::new();
+    let dir = tempfile::TempDir::new().unwrap();
+    for (path, name) in [("src/a", "a"), ("src/b", "b"), ("scratch/copy_of_a", "a")] {
+        let pkg = dir.path().join(path);
+        std::fs::create_dir_all(&pkg).unwrap();
+        rosup_tests::project::write_package_xml(&pkg, name, &[]);
+    }
+    te.cmd(dir.path())
+        .args(["init", "--workspace", "--ros-distro", "humble"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("only under src"));
+    let toml = std::fs::read_to_string(dir.path().join("rosup.toml")).unwrap();
+    assert!(toml.contains("base-paths = [\"src\"]"), "{toml}");
+    te.cmd(dir.path())
+        .args(["list", "pkgs", "-q"])
+        .assert()
+        .success()
+        .stdout("a\nb\n");
+
+    // Without base-paths the copy collides, and excluding it resolves that.
+    std::fs::write(
+        dir.path().join("rosup.toml"),
+        "[workspace]\n\n[resolve]\nros-distro = \"humble\"\n",
+    )
+    .unwrap();
+    te.cmd(dir.path())
+        .args(["list", "pkgs", "-q"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("a: scratch/copy_of_a, src/a"));
+    te.cmd(dir.path())
+        .args(["exclude", "scratch/copy_of_a"])
+        .assert()
+        .success();
+    te.cmd(dir.path())
+        .args(["list", "pkgs", "-q"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn init_checks_the_directory_before_asking_for_a_distro() {
+    let te = rosup_tests::TestEnv::new();
+    let dir = tempfile::TempDir::new().unwrap();
+    let pkg = dir.path().join("src/a");
+    std::fs::create_dir_all(&pkg).unwrap();
+    rosup_tests::project::write_package_xml(&pkg, "a", &[]);
+    te.cmd(dir.path())
+        .env_remove("ROS_DISTRO")
+        .arg("init")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("rosup init --workspace"));
+    te.cmd(&pkg)
+        .env_remove("ROS_DISTRO")
+        .arg("init")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("--ros-distro"));
+}

@@ -861,6 +861,7 @@ fn main() -> Result<()> {
                 dry_run,
                 check,
                 ResolveOpts {
+                    scope: None,
                     source_only,
                     refresh,
                     shallow,
@@ -1318,18 +1319,23 @@ fn cmd_shell(profile: ProfileArgs) -> Result<()> {
 // ── new ───────────────────────────────────────────────────────────────────────
 
 fn prompt_ros_distro() -> Result<String> {
-    use std::io::Write;
-    print!("ROS distro (e.g. humble, jazzy): ");
-    std::io::stdout()
-        .flush()
-        .wrap_err("failed to flush stdout")?;
+    use std::io::{IsTerminal, Write};
+    if std::io::stdin().is_terminal() {
+        print!("ROS distro (e.g. humble, jazzy): ");
+        std::io::stdout()
+            .flush()
+            .wrap_err("failed to flush stdout")?;
+    }
     let mut input = String::new();
     std::io::stdin()
         .read_line(&mut input)
         .wrap_err("failed to read input")?;
     let distro = input.trim().to_owned();
     if distro.is_empty() {
-        color_eyre::eyre::bail!("ROS distro must not be empty");
+        color_eyre::eyre::bail!(
+            "no ROS distro given\nhint: pass --ros-distro <name>, set ROS_DISTRO, \
+             or choose a default with `rosup distro default <name>`"
+        );
     }
     Ok(distro)
 }
@@ -1415,6 +1421,14 @@ fn cmd_init(
             cwd.join("rosup.toml").display()
         );
     }
+    if !force_workspace && !cwd.join("package.xml").exists() {
+        let hint = if init::colcon_scan(&cwd, &[]).is_ok_and(|m| !m.is_empty()) {
+            "this directory contains packages: run `rosup init --workspace`"
+        } else {
+            "run it in a package's directory, or `rosup init --workspace` at the root of a workspace"
+        };
+        color_eyre::eyre::bail!("no package.xml found in {}\nhint: {hint}", cwd.display());
+    }
     let ros_distro = match ros_distro {
         Some(d) => Some(d),
         None => match std::env::var("ROS_DISTRO") {
@@ -1436,6 +1450,13 @@ fn cmd_init(
         mode_label,
         result.rosup_toml_path.display()
     );
+    if !result.base_paths.is_empty() {
+        println!(
+            "Packages are searched only under {} (base-paths in rosup.toml); \
+             the project root holds other package trees outside it.",
+            result.base_paths.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -1459,7 +1480,8 @@ fn cmd_sync(dry_run: bool, check: bool, lock: bool) -> Result<()> {
         return Ok(());
     }
 
-    let current: Vec<String> = init::colcon_scan(&project.root, &ws.exclude)
+    let current: Vec<String> = project
+        .scan(true)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     let existing: Vec<String> = ws.members.clone().unwrap_or_default();
@@ -1522,8 +1544,11 @@ fn cmd_sync(dry_run: bool, check: bool, lock: bool) -> Result<()> {
 // ── exclude / include ─────────────────────────────────────────────────────────
 
 /// Resolve a --pkg name to its relative directory path within the workspace.
-fn resolve_pkg_to_path(root: &std::path::Path, pkg_name: &str) -> Result<String> {
-    let all_members = init::colcon_scan(root, &[]).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+fn resolve_pkg_to_path(project: &Project, pkg_name: &str) -> Result<String> {
+    let root = &project.root;
+    let all_members = project
+        .scan(false)
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     for rel in &all_members {
         let pkg_xml = root.join(rel).join("package.xml");
         if pkg_xml.exists()
@@ -1678,12 +1703,13 @@ fn cmd_exclude(pattern: Option<String>, pkg: Option<String>, list: bool) -> Resu
 
     // Resolve to concrete paths.
     let new_paths = if let Some(pkg_name) = pkg {
-        vec![resolve_pkg_to_path(&project.root, &pkg_name)?]
+        vec![resolve_pkg_to_path(&project, &pkg_name)?]
     } else {
         let pat = pattern.unwrap();
         // Guard: if the pattern has no '/' it's likely a package name, not a path.
         if !pat.contains('/') {
-            let all_members = init::colcon_scan(&project.root, &[])
+            let all_members = project
+                .scan(false)
                 .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
             for rel in &all_members {
                 let pkg_xml = project.root.join(rel).join("package.xml");
@@ -1738,7 +1764,7 @@ fn cmd_include(pattern: Option<String>, pkg: Option<String>) -> Result<()> {
     }
 
     let target = if let Some(pkg_name) = pkg {
-        resolve_pkg_to_path(&project.root, &pkg_name)?
+        resolve_pkg_to_path(&project, &pkg_name)?
     } else {
         pattern.unwrap()
     };
@@ -2059,6 +2085,10 @@ fn cmd_remove(dep: String, package: Option<String>) -> Result<()> {
 /// Options of `rosup resolve` that `build` and `test` leave at their defaults.
 #[derive(Debug, Default)]
 struct ResolveOpts {
+    /// Only these packages and the workspace packages they depend on.
+    /// The rest of the project is left alone: rosup.lock is applied but
+    /// not rewritten, and nothing of other packages is pruned.
+    scope: Option<Vec<String>>,
     source_only: bool,
     refresh: bool,
     shallow: bool,
@@ -2226,8 +2256,13 @@ fn cmd_build(
     let project_store = ProjectStore::open(&project.root);
     let build_profile = resolve_profile(&project, &selection)?;
 
+    // Building a selection resolves only its dependencies.
+    let scope = (!packages.is_empty()).then(|| packages.clone());
+
     // Dependency prefixes are recomputed below; build them in an
-    // environment without the previous ones.
+    // environment without the previous ones. A partial build keeps those
+    // of the other packages' dependencies.
+    let previous_layer = rosup_core::cache::DepLayer::load(&project_store.root);
     rosup_core::cache::DepLayer::remove(&project_store.root);
     let overlay_env = activate_env(EnvLayers::Deps)?;
 
@@ -2243,16 +2278,26 @@ fn cmd_build(
     let source_dep_names: Vec<String> = if no_resolve {
         // No plan: fall back to deps that already have a worktree.
         let (dep_names, _) = project
-            .external_deps()
+            .external_deps_of(scope.as_deref())
             .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
         dep_names
             .into_iter()
             .filter(|name| project_store.src.join(name).exists())
             .collect()
     } else {
-        resolve_deps(&project, &install, &ResolveOpts::default())?.source_dep_names()
+        let opts = ResolveOpts {
+            scope: scope.clone(),
+            ..ResolveOpts::default()
+        };
+        resolve_deps(&project, &install, &opts)?.source_dep_names()
     };
     build_dep_cache(&project, &project_store, &source_dep_names, rebuild_deps)?;
+    if scope.is_some() {
+        rosup_core::cache::DepLayer::load(&project_store.root)
+            .with_missing_from(previous_layer)
+            .save(&project_store.root)
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    }
     // The environment now includes the dependency prefixes.
     let overlay_env = activate_env(EnvLayers::Deps)?;
 
@@ -2280,6 +2325,11 @@ fn cmd_build(
         include_deps,
         profile: &build_profile,
         exclude_packages: &exclude_packages,
+        base_paths: project
+            .config
+            .workspace
+            .as_ref()
+            .map_or(&[][..], |ws| &ws.base_paths),
         merge_install: engine.merge_install,
         continue_on_error: engine.continue_on_error,
     };
@@ -2435,7 +2485,11 @@ fn cmd_test(
     );
 
     if !no_resolve {
-        resolve_deps(&project, &install, &ResolveOpts::default())?;
+        let opts = ResolveOpts {
+            scope: (!packages.is_empty()).then(|| packages.clone()),
+            ..ResolveOpts::default()
+        };
+        resolve_deps(&project, &install, &opts)?;
     }
 
     let exclude_packages = project
@@ -2459,6 +2513,11 @@ fn cmd_test(
         // CLI flag wins over `[test] retest-until-pass` in rosup.toml.
         retest_until_pass: retest_until_pass.or(project.config.test.retest_until_pass),
         exclude_packages: &exclude_packages,
+        base_paths: project
+            .config
+            .workspace
+            .as_ref()
+            .map_or(&[][..], |ws| &ws.base_paths),
     };
     builder::test_workspace(
         &project.root,
@@ -2758,7 +2817,7 @@ fn plan_project(
     install: &ResolveArgs,
 ) -> Result<Option<(Resolver, ResolutionPlan)>> {
     let (dep_names, _members) = project
-        .external_deps()
+        .external_deps_of(opts.scope.as_deref())
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if dep_names.is_empty() {
         return Ok(None);
@@ -2956,6 +3015,9 @@ fn resolve_deps(
         // the lock still records the members.
         let plan = ResolutionPlan::default();
         check_version_constraints(project, None, &plan, fatal_constraints)?;
+        if opts.scope.is_some() {
+            return Ok(plan);
+        }
         let expected = expected_lock(project, None)?;
         if install.locked() {
             verify_lock(project, expected.as_ref())?;
@@ -2976,7 +3038,18 @@ fn resolve_deps(
     }
 
     let mut plan = plan;
-    if install.locked() {
+    if install.locked() && opts.scope.is_some() {
+        let lock = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        verify_locked_scope(&plan, lock.as_ref())?;
+        if let Some(lock) = &lock {
+            let switched = resolver
+                .pin_locked_binaries(&mut plan, lock)
+                .map_err(|e| resolver_error(e, install))?;
+            for (name, version, reason) in switched {
+                eprintln!("building {name} {version} from its release tag: {reason}");
+            }
+        }
+    } else if install.locked() {
         let expected = expected_lock(project, Some((&resolver, &plan)))?;
         verify_lock(project, expected.as_ref())?;
         if let Some(lock) =
@@ -2993,6 +3066,30 @@ fn resolve_deps(
     execute_plan(project, resolver, plan, install, opts)
 }
 
+/// `--locked` for a partial build: every dependency of the selected
+/// packages must be in `rosup.lock`. The lock of the other packages is
+/// not looked at.
+fn verify_locked_scope(plan: &ResolutionPlan, lock: Option<&Lockfile>) -> Result<()> {
+    let Some(lock) = lock else {
+        color_eyre::eyre::bail!(
+            "rosup.lock does not exist (--locked)\nhint: run `rosup resolve` to create it"
+        );
+    };
+    let missing: Vec<&str> = plan
+        .resolved
+        .iter()
+        .map(|d| d.name.as_str())
+        .filter(|n| !lock.dependencies.iter().any(|d| d.name == *n))
+        .collect();
+    if !missing.is_empty() {
+        color_eyre::eyre::bail!(
+            "rosup.lock is out of date: {} not locked\nhint: run `rosup resolve` to update it",
+            missing.join(", ")
+        );
+    }
+    Ok(())
+}
+
 fn execute_plan(
     project: &Project,
     resolver: Resolver,
@@ -3000,7 +3097,7 @@ fn execute_plan(
     install: &ResolveArgs,
     opts: &ResolveOpts,
 ) -> Result<ResolutionPlan> {
-    if !install.offline() {
+    if !install.offline() && opts.scope.is_none() {
         resolver
             .prune(&plan)
             .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
@@ -3030,14 +3127,16 @@ fn execute_plan(
         !install.ignore_version_constraints,
     )?;
 
-    let lock = Lockfile::from_plan(
-        resolver.distro(),
-        project_packages(project)?,
-        &plan,
-        |d| resolver.checkout_commit(d),
-        |d| resolver.provided_version(d),
-    );
-    write_lock(project, &lock, install)?;
+    if opts.scope.is_none() {
+        let lock = Lockfile::from_plan(
+            resolver.distro(),
+            project_packages(project)?,
+            &plan,
+            |d| resolver.checkout_commit(d),
+            |d| resolver.provided_version(d),
+        );
+        write_lock(project, &lock, install)?;
+    }
     advisory_notice(project, resolver.registry());
     Ok(plan)
 }
@@ -3237,10 +3336,7 @@ fn find_member_xml(root: &std::path::Path, name: &str) -> Result<std::path::Path
     // project.members() handles both auto-discovery and glob mode.
     // It returns parsed manifests, but we need the file path. Re-scan to
     // locate the directory by package name.
-    let ws = project.config.workspace.as_ref().unwrap();
-
-    let discovered =
-        rosup_core::init::colcon_scan(root, &ws.exclude).map_err(|e| eyre::eyre!("{e}"))?;
+    let discovered = project.scan(true).map_err(|e| eyre::eyre!("{e}"))?;
     for rel in &discovered {
         let pkg_xml = root.join(rel).join("package.xml");
         if pkg_xml.exists() {

@@ -46,6 +46,7 @@ exclude = ["src/experimental"]
 | Field     | Type     | Required | Description                                      |
 |-----------|----------|----------|--------------------------------------------------|
 | `members` | string[] | no       | Glob patterns for member package dirs. When absent, rosup discovers packages using Colcon's rules. |
+| `base-paths` | string[] | no    | Directories auto-discovery searches, relative to the workspace root (colcon's `--base-paths`). Default: the whole root. |
 | `exclude` | string[] | no       | Directory paths (relative to the workspace root) to exclude from member discovery; everything under an entry is excluded. Entries are plain paths, not globs — `rosup exclude` expands a `*` in the last segment into concrete paths. Only affects workspace members — external packages cannot be excluded. |
 
 ### Auto-discovery (no `members`)
@@ -60,10 +61,20 @@ Colcon's package discovery rules:
 - `build/`, `install/`, `log/`, `.rosup/`, and hidden directories (`.git`, etc.)
   are always skipped.
 - `exclude` entries prune their directory and everything below it.
+- With `base-paths`, only those directories are scanned.
+
+Two packages of the same name are an error, as in colcon: leave the copy
+out with `rosup exclude`, or limit discovery with `base-paths`.
 
 ```toml
 # Minimal workspace manifest — auto-discovers all packages.
 [workspace]
+
+# Only src/, for a repository with other package trees (scratch copies,
+# firmware) next to it. `rosup init --workspace` writes this when src/
+# has packages and other directories hold more.
+# [workspace]
+# base-paths = ["src"]
 ```
 
 ### Glob mode (`members` present)
@@ -115,7 +126,7 @@ source-ref = "release"         # "release" | "dev"
 |---------------------|----------|----------|------------------------------------------------|
 | `ros-distro`        | string   | auto     | ROS distribution to resolve against and to activate. Auto-detected from `ROS_DISTRO` env var if omitted. |
 | `distro-prefix`     | path     | `/opt/ros/<ros-distro>` | Install prefix of the base distro, for a distro installed elsewhere (e.g. a source build). Default: `$ROSUP_DISTRO_ROOT/<ros-distro>` (`/opt/ros/<ros-distro>`), else the copy `rosup distro install --archive` unpacked. |
-| `overlays`          | string[] | `[]`     | Extra install prefixes on top of the base distro, in underlay→overlay order. rosup sources `setup.bash` from each (with `bash`, result cached) and applies the resulting environment to `resolve`, `build`, `test`, `run`, `launch`, `env`, and `shell`. The base distro does not need to be listed. |
+| `overlays`          | string[] | `[]`     | Extra install prefixes on top of the base distro, in underlay→overlay order. rosup sources `setup.bash` from each (with `bash`, result cached) and applies the resulting environment to `resolve`, `tree`, `build`, `test`, `run`, `launch`, `env`, and `shell`. The base distro does not need to be listed. |
 | `source-preference` | enum     | `"auto"` | `"auto"`: rosdep binary first, rosdistro source as fallback. `"binary"`: rosdep binary only — never pull rosdistro source. `"source"`: skip rosdep, always pull source. Overrides and `[[resolve.sources]]` apply in every mode. |
 | `source-ref`        | enum     | `"release"` | Which ref of a rosdistro source dep to check out. `"release"`: the bloom release repository at the release tag of the distro's version (`release/<distro>/<pkg>/<version>`) — the same code as the binary package; repos without a release fall back to the development branch with a warning. `"dev"`: the development repository at its branch (`source.url` @ `source.version`). |
 | `index`             | string   | —        | rosdistro `index.yaml` to resolve against: an `https://` URL, `file://` URL, or path. Falls back to the `ROSDISTRO_INDEX_URL` environment variable, then the public index. The distro's `distribution_cache` is read from it (relative entries are resolved against the index location; `.gz` is decompressed). Each index has its own cache under `~/.cache/rosup/index/index-<hash>/`. Used for private registries (a fork of ros/rosdistro). |

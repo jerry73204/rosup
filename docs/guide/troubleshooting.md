@@ -36,6 +36,12 @@ No step could provide those dependencies. Check with
   listed in `[resolve] rosdep-sources`;
 - a stale index: `rosup resolve --refresh`.
 
+## `duplicate package names in the workspace`
+
+Two directories hold a package of the same name, often a scratch copy or
+a vendored tree. Leave one out with `rosup exclude <path>`, or search
+only `src/` with `base-paths = ["src"]` under `[workspace]`.
+
 ## `N system package(s) must be installed`
 
 rosup needs to run `sudo apt-get install` but has no terminal to ask on

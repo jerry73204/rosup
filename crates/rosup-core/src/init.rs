@@ -26,6 +26,8 @@ pub enum InitError {
 pub struct InitResult {
     pub rosup_toml_path: PathBuf,
     pub mode: InitMode,
+    /// `[workspace] base-paths` written ([`suggest_base_paths`]).
+    pub base_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,10 +79,14 @@ pub fn init(
         return Err(InitError::NoPackageXml(dir.to_owned()));
     };
 
+    let base_paths = match mode {
+        InitMode::Package => Vec::new(),
+        _ => suggest_base_paths(dir)?,
+    };
     let content = match mode {
         InitMode::Package => generate_package_toml(dir, ros_distro)?,
-        InitMode::Workspace => generate_workspace_toml(dir, ros_distro),
-        InitMode::WorkspaceLocked => generate_locked_workspace_toml(dir, ros_distro)?,
+        InitMode::Workspace => generate_workspace_toml(dir, ros_distro, &base_paths),
+        InitMode::WorkspaceLocked => generate_locked_workspace_toml(dir, ros_distro, &base_paths)?,
     };
 
     std::fs::write(&rosup_toml, content).map_err(|e| InitError::Io {
@@ -93,6 +99,7 @@ pub fn init(
     Ok(InitResult {
         rosup_toml_path: rosup_toml,
         mode,
+        base_paths,
     })
 }
 
@@ -103,8 +110,16 @@ fn generate_package_toml(dir: &Path, ros_distro: Option<&str>) -> Result<String,
     Ok(out)
 }
 
-fn generate_workspace_toml(dir: &Path, ros_distro: Option<&str>) -> String {
-    let mut out = "[workspace]\n".to_owned();
+fn base_paths_line(base_paths: &[String]) -> String {
+    if base_paths.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = base_paths.iter().map(|b| format!("\"{b}\"")).collect();
+    format!("base-paths = [{}]\n", list.join(", "))
+}
+
+fn generate_workspace_toml(dir: &Path, ros_distro: Option<&str>, base_paths: &[String]) -> String {
+    let mut out = format!("[workspace]\n{}", base_paths_line(base_paths));
     out.push_str(&common_sections(dir, ros_distro));
     out
 }
@@ -112,12 +127,18 @@ fn generate_workspace_toml(dir: &Path, ros_distro: Option<&str>) -> String {
 fn generate_locked_workspace_toml(
     dir: &Path,
     ros_distro: Option<&str>,
+    base_paths: &[String],
 ) -> Result<String, InitError> {
-    let members = colcon_scan(dir, &[])?;
+    let members = colcon_scan_in(dir, base_paths, &[])?;
     if members.is_empty() {
         return Err(InitError::NoMembers(dir.to_owned()));
     }
-    let mut out = format_workspace_toml(&members);
+    // `rosup sync` keeps to the base paths as well.
+    let mut out = format_workspace_toml(&members).replacen(
+        "[workspace]\n",
+        &format!("[workspace]\n{}", base_paths_line(base_paths)),
+        1,
+    );
     out.push_str(&common_sections(dir, ros_distro));
     Ok(out)
 }
@@ -156,10 +177,48 @@ const COLCON_IGNORE_MARKERS: &[&str] = &["COLCON_IGNORE", "AMENT_IGNORE", "CATKI
 /// The `exclude` slice contains directory path prefixes; any discovered
 /// package whose relative path starts with an exclude prefix is omitted.
 pub fn colcon_scan(workspace_root: &Path, exclude: &[String]) -> Result<Vec<String>, InitError> {
+    colcon_scan_in(workspace_root, &[], exclude)
+}
+
+/// [`colcon_scan`] limited to `base_paths` (directories relative to
+/// `workspace_root`, colcon's `--base-paths`; none: the whole workspace).
+pub fn colcon_scan_in(
+    workspace_root: &Path,
+    base_paths: &[String],
+    exclude: &[String],
+) -> Result<Vec<String>, InitError> {
     let mut members = Vec::new();
-    colcon_visit(workspace_root, workspace_root, exclude, &mut members)?;
+    if base_paths.is_empty() {
+        colcon_visit(workspace_root, workspace_root, exclude, &mut members)?;
+    }
+    for base in base_paths {
+        let base = base.trim_start_matches("./").trim_end_matches('/');
+        let dir = match base {
+            "" | "." => workspace_root.to_path_buf(),
+            _ => workspace_root.join(base),
+        };
+        colcon_visit(&dir, workspace_root, exclude, &mut members)?;
+    }
     members.sort();
+    members.dedup();
     Ok(members)
+}
+
+/// The `base-paths` a new workspace manifest should have: `src` when it
+/// holds packages and other directories hold more (scratch copies,
+/// firmware trees, vendored projects), as `colcon build --base-paths src`
+/// projects are laid out. Empty when the whole root is the workspace.
+pub fn suggest_base_paths(workspace_root: &Path) -> Result<Vec<String>, InitError> {
+    if !workspace_root.join("src").is_dir() {
+        return Ok(Vec::new());
+    }
+    let all = colcon_scan(workspace_root, &[])?;
+    let in_src = all.iter().filter(|m| m.starts_with("src/")).count();
+    if in_src > 0 && in_src < all.len() {
+        Ok(vec!["src".to_owned()])
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 /// Check whether `rel_path` is under any excluded prefix.

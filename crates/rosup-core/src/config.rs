@@ -58,6 +58,10 @@ pub struct WorkspaceConfig {
     /// `**` matches across directory boundaries.
     #[serde(default)]
     pub members: Option<Vec<String>>,
+    /// Directories auto-discovery searches (colcon's `--base-paths`),
+    /// relative to the project root. Default: the project root.
+    #[serde(default, rename = "base-paths")]
+    pub base_paths: Vec<String>,
     /// Glob patterns to exclude from member discovery (applied in both modes).
     #[serde(default)]
     pub exclude: Vec<String>,

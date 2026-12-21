@@ -42,21 +42,22 @@ kept in `docs/dev/testing/real-world-edge-cases.md`.
   `condition="$ROS_DISTRO >= jazzy"` is false on humble. Other unknown
   variables still evaluate to true.
 
-## 9.3 Scope
+## 9.3 Scope — DONE
 
 **Files:** `rosup-cli/src/main.rs` (`cmd_build`, `cmd_test`)
 
-- [ ] B2: `build -p X [--deps]` and `test -p X` resolve only the selected
+- [x] B2: `build -p X [--deps]` and `test -p X` resolve only the selected
   packages and the workspace packages they depend on, not the whole
-  workspace.
+  workspace. A partial build applies `rosup.lock` but does not rewrite
+  it, prunes nothing, and keeps the other packages' dependency prefixes.
 
-## 9.4 Discovery
+## 9.4 Discovery — DONE
 
 **Files:** `project.rs`, `init.rs`, `config.rs`
 
-- [ ] B3: duplicate package names are an error naming both paths, with an
+- [x] B3: duplicate package names are an error naming both paths, with an
   `exclude` hint (colcon: "Duplicate package names not supported").
-- [ ] F5: `[workspace] base-paths` (colcon `--base-paths`) limits discovery;
+- [x] F5: `[workspace] base-paths` (colcon `--base-paths`) limits discovery;
   `rosup init --workspace` writes `base-paths = ["src"]` when `src/` holds
   packages and other directories hold more.
 
@@ -106,14 +107,14 @@ kept in `docs/dev/testing/real-world-edge-cases.md`.
 - [ ] F10: a node's non-zero exit makes `run` / `launch` exit with the
   same status and no error report; colours only on a terminal and
   without `NO_COLOR`.
-- [ ] F11: `rosup init` checks the directory before asking for a distro,
+- [x] F11: `rosup init` checks the directory before asking for a distro,
   and without a terminal asks for `--ros-distro` instead of prompting.
 - [ ] F12: `rosup audit` without `rosup.lock` says how to create it (and
   works once B1 is fixed).
 - [ ] N2: `rosup list launch` is accepted as an alias of `launches`
   (likewise `pkg`, `node`).
 - [ ] N3: the `exclude` help says `*` works in the last path segment only.
-- [ ] N4: `docs/reference/rosup-toml.md` lists `tree` among the commands
+- [x] N4: `docs/reference/rosup-toml.md` lists `tree` among the commands
   that apply overlays.
 
 ## 9.9 Re-run

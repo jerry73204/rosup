@@ -250,3 +250,84 @@ fn offline_refresh_refuses_to_refetch() {
         "offline refresh must not fetch"
     );
 }
+
+// ── scope ─────────────────────────────────────────────────────────────────────
+
+/// Workspace: `app` depends on `base` (a member) and rosdep's `known_dep`;
+/// `other` needs `nowhere`, which nothing provides.
+fn scoped_workspace() -> (rosup_tests::WorkspaceProject, TestEnv) {
+    let ws = rosup_tests::WorkspaceProject::auto_discovery(&["app", "base", "other"]);
+    let src = ws.root().join("src");
+    rosup_tests::project::write_package_xml(&src.join("app"), "app", &["base"]);
+    rosup_tests::project::write_package_xml(&src.join("base"), "base", &["known_dep"]);
+    rosup_tests::project::write_package_xml(&src.join("other"), "other", &["nowhere"]);
+    rosup_tests::project::write_rosup_toml(
+        ws.root(),
+        "[workspace]\n\n[resolve]\nros-distro = \"humble\"\n",
+    );
+    (ws, TestEnv::new().with_cache())
+}
+
+#[test]
+fn building_a_selection_resolves_only_its_dependencies() {
+    let (ws, te) = scoped_workspace();
+    let run = |args: &[&str]| {
+        let mut c = te.cmd(ws.root());
+        c.env("FAKE_ROSDEP_PACKAGES", "known_dep").args(args);
+        c.assert()
+    };
+
+    // `other` cannot be resolved, but it is not selected. The member
+    // dependency `base` brings its own dependencies in.
+    run(&["build", "-p", "app", "--deps", "--yes"]).success();
+    let sudo = te.sudo_calls();
+    assert_eq!(sudo.len(), 1);
+    assert_args_contain(&sudo[0], &["ros-humble-known-dep"]);
+    // A partial build does not write a lock for the whole workspace.
+    assert!(!ws.root().join("rosup.lock").exists());
+
+    // Same for test, and from inside the member's directory.
+    run(&["test", "-p", "app", "--yes"]).success();
+    te.cmd(&ws.root().join("src/app"))
+        .env("FAKE_ROSDEP_PACKAGES", "known_dep")
+        .args(["build", "--yes"])
+        .assert()
+        .success();
+
+    // The whole workspace still needs `nowhere`.
+    run(&["build", "--yes"])
+        .failure()
+        .stderr(predicates::str::contains("nowhere"));
+}
+
+#[test]
+fn a_locked_partial_build_needs_only_its_own_entries() {
+    let (ws, te) = scoped_workspace();
+    let run = |args: &[&str]| {
+        let mut c = te.cmd(ws.root());
+        c.env("FAKE_ROSDEP_PACKAGES", "known_dep,nowhere")
+            .args(args);
+        c.assert()
+    };
+    run(&["build", "-p", "app", "--locked", "--yes"])
+        .failure()
+        .stderr(predicates::str::contains("rosup.lock does not exist"));
+
+    run(&["resolve", "--yes"]).success();
+    let lock = ws.root().join("rosup.lock");
+    let before = std::fs::read_to_string(&lock).unwrap();
+    run(&["build", "-p", "app", "--locked", "--yes"]).success();
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), before);
+
+    rosup_tests::project::write_package_xml(
+        &ws.root().join("src/base"),
+        "base",
+        &["known_dep", "new_dep"],
+    );
+    te.cmd(ws.root())
+        .env("FAKE_ROSDEP_PACKAGES", "known_dep,nowhere,new_dep")
+        .args(["build", "-p", "app", "--locked", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("new_dep not locked"));
+}

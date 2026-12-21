@@ -12,7 +12,10 @@ rosup build --compile-jobs 8    # 8 compiler jobs per package
 rosup build --continue-on-error
 ```
 
-The packages selected are printed first (`Scope: …`). Output goes to the
+The packages selected are printed first (`Scope: …`). Building a
+selection resolves and installs only what those packages and the
+workspace packages they depend on need. It uses `rosup.lock` but does
+not rewrite it; a build or `rosup resolve` of the whole workspace does. Output goes to the
 usual `build/`, `install/` and `log/`, with symlink install on by default.
 
 ## Profiles

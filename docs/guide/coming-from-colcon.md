@@ -16,6 +16,7 @@ same tree.
 | `colcon build --packages-select a b` | `rosup build -p a -p b` |
 | `colcon build --packages-up-to a` | `rosup build -p a --deps` |
 | `colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release` | `rosup build --release` |
+| `colcon build --base-paths src` | `base-paths = ["src"]` under `[workspace]` |
 | `colcon test --packages-select a && colcon test-result` | `rosup test -p a` |
 | `source install/setup.bash && ros2 run pkg node` | `rosup run pkg node` |
 | `ros2 launch pkg file.launch.py` | `rosup launch pkg file.launch.py` |

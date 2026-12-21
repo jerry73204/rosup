@@ -244,6 +244,17 @@ impl DepLayer {
         std::fs::write(&file, text).map_err(io(&file))
     }
 
+    /// Add the packages of `other` this layer lacks, when their prefix
+    /// still exists (after a partial build).
+    pub fn with_missing_from(mut self, other: DepLayer) -> Self {
+        for (pkg, prefix) in other.prefixes {
+            if !self.prefixes.iter().any(|(p, _)| *p == pkg) && prefix.is_dir() {
+                self.prefixes.push((pkg, prefix));
+            }
+        }
+        self
+    }
+
     /// Returns whether the file existed.
     pub fn remove(rosup_dir: &Path) -> bool {
         std::fs::remove_file(rosup_dir.join(Self::FILE)).is_ok()

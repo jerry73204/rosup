@@ -61,7 +61,9 @@ ros-distro = "humble"
 ```
 
 With no `members` list, rosup discovers packages the way colcon does
-(`COLCON_IGNORE`, `AMENT_IGNORE` and `CATKIN_IGNORE` are honoured). Large
+(`COLCON_IGNORE`, `AMENT_IGNORE` and `CATKIN_IGNORE` are honoured). When
+`src/` holds packages and other directories hold more, `rosup init` adds
+`base-paths = ["src"]`, like `colcon build --base-paths src`. Large
 workspaces where some packages do not build on your machine can leave
 them out:
 

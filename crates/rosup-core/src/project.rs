@@ -29,6 +29,12 @@ pub enum ProjectError {
     Glob(#[from] glob::PatternError),
     #[error(transparent)]
     Init(#[from] InitError),
+    #[error("duplicate package names in the workspace:\n{}\n\
+             hint: leave copies out with `rosup exclude <path>`, or limit discovery \
+             with [workspace] base-paths = [\"src\"] in rosup.toml",
+            .0.iter().map(|(name, paths)| format!("  {name}: {}", paths.join(", ")))
+              .collect::<Vec<_>>().join("\n"))]
+    DuplicatePackages(Vec<(String, Vec<String>)>),
 }
 
 /// Warn if any exclude entry is redundant (covered by a broader entry).
@@ -111,6 +117,18 @@ impl Project {
         })
     }
 
+    /// Package directories, relative to the root, that auto-discovery finds
+    /// under `[workspace] base-paths`; `apply_exclude` leaves out the
+    /// `[workspace] exclude` entries.
+    pub fn scan(&self, apply_exclude: bool) -> Result<Vec<String>, InitError> {
+        let (base_paths, exclude): (&[String], &[String]) = match &self.config.workspace {
+            Some(ws) if apply_exclude => (&ws.base_paths, &ws.exclude),
+            Some(ws) => (&ws.base_paths, &[]),
+            None => (&[], &[]),
+        };
+        init::colcon_scan_in(&self.root, base_paths, exclude)
+    }
+
     /// Discover member packages for a workspace project.
     pub fn members(&self) -> Result<Vec<PackageManifest>, ProjectError> {
         Ok(self.member_dirs()?.into_iter().map(|(_, m)| m).collect())
@@ -170,16 +188,46 @@ impl Project {
     pub fn external_deps(
         &self,
     ) -> Result<(Vec<String>, std::collections::HashSet<String>), ProjectError> {
+        self.external_deps_of(None)
+    }
+
+    /// [`external_deps`](Self::external_deps) of `packages` and of the
+    /// workspace packages they depend on, directly or not (`None`: every
+    /// package). Names that are not workspace packages are ignored.
+    pub fn external_deps_of(
+        &self,
+        packages: Option<&[String]>,
+    ) -> Result<(Vec<String>, std::collections::HashSet<String>), ProjectError> {
         let manifests = self.manifests()?;
 
         let member_names: std::collections::HashSet<String> =
             manifests.iter().map(|m| m.name.clone()).collect();
+        let selected: Option<std::collections::HashSet<&str>> = packages.map(|packages| {
+            let by_name: std::collections::HashMap<&str, &PackageManifest> =
+                manifests.iter().map(|m| (m.name.as_str(), m)).collect();
+            let mut selected = std::collections::HashSet::new();
+            let mut stack: Vec<&str> = packages.iter().map(String::as_str).collect();
+            while let Some(name) = stack.pop() {
+                if let Some((name, m)) = by_name.get_key_value(name)
+                    && selected.insert(*name)
+                {
+                    stack.extend(m.deps.all().into_iter().filter(|d| by_name.contains_key(d)));
+                }
+            }
+            selected
+        });
 
         let ignore_deps = &self.config.resolve.ignore_deps;
 
         let mut dep_names: Vec<String> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for pkg in &manifests {
+            if selected
+                .as_ref()
+                .is_some_and(|s| !s.contains(pkg.name.as_str()))
+            {
+                continue;
+            }
             for dep in pkg.deps.all() {
                 if member_names.contains(dep) {
                     continue;
@@ -270,7 +318,7 @@ impl Project {
 
         // Scan the workspace WITHOUT excludes to find all packages, then
         // filter to those that ARE excluded.
-        let all = init::colcon_scan(&self.root, &[])?;
+        let all = self.scan(false)?;
         let mut excluded_names = Vec::new();
         for rel in &all {
             if init::is_excluded(rel, &ws.exclude) {
@@ -380,7 +428,7 @@ fn discover_members(
 ) -> Result<Vec<(PathBuf, PackageManifest)>, ProjectError> {
     let rel_paths: Vec<String> = match &ws.members {
         // Auto-discovery: delegate to Colcon rules.
-        None => init::colcon_scan(root, &ws.exclude)?,
+        None => init::colcon_scan_in(root, &ws.base_paths, &ws.exclude)?,
 
         // Explicit glob patterns.
         Some(patterns) => {
@@ -413,7 +461,7 @@ fn discover_members(
         }
     };
 
-    rel_paths
+    let members: Vec<(PathBuf, PackageManifest)> = rel_paths
         .iter()
         .map(|rel| {
             let dir = root.join(rel);
@@ -421,7 +469,37 @@ fn discover_members(
             let manifest = package_xml::parse_file(&dir.join("package.xml"))?;
             Ok((dir, manifest))
         })
-        .collect()
+        .collect::<Result<_, ProjectError>>()?;
+    check_duplicates(root, &members)?;
+    Ok(members)
+}
+
+/// Two packages of one name would build into the same directory; colcon
+/// refuses them as well.
+fn check_duplicates(
+    root: &Path,
+    members: &[(PathBuf, PackageManifest)],
+) -> Result<(), ProjectError> {
+    let mut by_name: std::collections::BTreeMap<&str, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for (dir, m) in members {
+        let rel = dir.strip_prefix(root).unwrap_or(dir).display().to_string();
+        let paths = by_name.entry(&m.name).or_default();
+        // Overlapping `members` globs can list one directory twice.
+        if !paths.contains(&rel) {
+            paths.push(rel);
+        }
+    }
+    let duplicates: Vec<(String, Vec<String>)> = by_name
+        .into_iter()
+        .filter(|(_, paths)| paths.len() > 1)
+        .map(|(name, paths)| (name.to_owned(), paths))
+        .collect();
+    if duplicates.is_empty() {
+        Ok(())
+    } else {
+        Err(ProjectError::DuplicatePackages(duplicates))
+    }
 }
 
 #[cfg(test)]

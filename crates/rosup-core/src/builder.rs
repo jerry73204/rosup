@@ -63,6 +63,8 @@ pub struct BuildOptions<'a> {
     /// Workspace member packages to skip (from `[workspace] exclude`).
     /// Mapped to `colcon build --packages-skip`.
     pub exclude_packages: &'a [String],
+    /// `[workspace] base-paths`, passed as `--base-paths`.
+    pub base_paths: &'a [String],
     /// `colcon build --merge-install`.
     pub merge_install: bool,
     /// `colcon build --continue-on-error`.
@@ -141,6 +143,9 @@ pub fn build_workspace(
         if !opts.exclude_packages.is_empty() {
             cmd.arg("--packages-skip").args(opts.exclude_packages);
         }
+        if !opts.base_paths.is_empty() {
+            cmd.arg("--base-paths").args(opts.base_paths);
+        }
         run_colcon(&mut cmd)?;
     }
 
@@ -205,6 +210,8 @@ pub struct TestOptions<'a> {
     /// Workspace member packages to skip (from `[workspace] exclude`).
     /// Mapped to `colcon test --packages-skip`.
     pub exclude_packages: &'a [String],
+    /// `[workspace] base-paths`, passed as `--base-paths`.
+    pub base_paths: &'a [String],
 }
 
 /// Run `colcon test` then print a result summary.
@@ -285,6 +292,9 @@ fn build_test_cmd(
     }
     if !opts.exclude_packages.is_empty() {
         cmd.arg("--packages-skip").args(opts.exclude_packages);
+    }
+    if !opts.base_paths.is_empty() {
+        cmd.arg("--base-paths").args(opts.base_paths);
     }
     cmd
 }
