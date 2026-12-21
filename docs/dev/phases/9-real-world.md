@@ -69,7 +69,8 @@ kept in `docs/dev/testing/real-world-edge-cases.md`.
   colcon-cargo-ros2 0.5.3 takes `<install>/<pkg>/../..` as the workspace
   root, which is `install/` here, so it skipped writing the crates'
   `.cargo/config.toml`. rosup runs colcon through a small wrapper that
-  passes the plugin the real root; the plugin should learn it itself.
+  passes the plugin the real root. Fixed in the plugin in 0.5.6; the
+  wrapper stays for older versions.
 - [x] B5: `--release` (any profile with a Release-like build type) reaches
   cargo; `cargo-args` in `[build]` and profiles passes further arguments.
 
