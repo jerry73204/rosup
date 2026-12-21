@@ -1,3 +1,4 @@
+use predicates::prelude::PredicateBooleanExt;
 use rosup_tests::{PackageProject, TestEnv, assert_args_contain};
 
 fn env() -> TestEnv {
@@ -47,7 +48,6 @@ fn run_forwards_args_after_separator() {
             "run",
             "my_pkg",
             "my_node",
-            "--",
             "--ros-args",
             "-p",
             "param:=value",
@@ -76,7 +76,47 @@ fn run_propagates_exit_code() {
         .env("FAKE_ROS2_EXIT", "42")
         .args(["run", "my_pkg", "my_node"])
         .assert()
-        .failure();
+        .code(42)
+        .stderr(predicates::str::contains("rror").not());
+}
+
+/// `ros2 run` syntax works as it is: no `--` needed before node arguments.
+#[test]
+fn run_and_launch_arguments_need_no_separator() {
+    let proj = PackageProject::new("my_pkg").with_install_dir();
+    let te = env();
+    te.cmd(proj.root())
+        .args(["run", "my_pkg", "my_node", "--ros-args", "-r", "a:=b"])
+        .assert()
+        .success();
+    te.cmd(proj.root())
+        .args(["launch", "my_pkg", "launch.py", "--show-args"])
+        .assert()
+        .success();
+    let calls = te.ros2_calls();
+    let has = |args: &[&str]| calls.iter().any(|c| c.args == args);
+    assert!(has(&[
+        "run",
+        "my_pkg",
+        "my_node",
+        "--ros-args",
+        "-r",
+        "a:=b"
+    ]));
+    assert!(has(&["launch", "my_pkg", "launch.py", "--show-args"]));
+}
+
+#[test]
+fn shell_command_runs_in_the_environment() {
+    let proj = PackageProject::new("my_pkg").with_install_dir();
+    let te = env();
+    te.cmd(proj.root())
+        .env("SHELL", "/bin/sh")
+        .args(["shell", "-c", "echo in:$ROSUP_SHELL; exit 7"])
+        .assert()
+        .code(7)
+        .stdout(predicates::str::contains("in:/"))
+        .stderr("");
 }
 
 // ── rosup launch ──────────────────────────────────────────────────────────────
@@ -108,10 +148,7 @@ fn launch_forwards_args_after_separator() {
 
     let calls = te.ros2_calls();
     assert_eq!(calls.len(), 1);
-    assert_args_contain(
-        &calls[0],
-        &["launch", "my_pkg", "launch.py", "--", "arg:=value"],
-    );
+    assert_args_contain(&calls[0], &["launch", "my_pkg", "launch.py", "arg:=value"]);
 }
 
 #[test]

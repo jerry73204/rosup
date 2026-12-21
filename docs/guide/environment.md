@@ -7,10 +7,13 @@ build the environment themselves from `rosup.toml`.
 
 ```sh
 rosup run my_nav navigator
-rosup run my_nav navigator -- --ros-args -p use_sim_time:=true
+rosup run my_nav navigator --ros-args -p use_sim_time:=true
 rosup launch my_bringup robot.launch.py
-rosup launch my_bringup robot.launch.py -- use_sim_time:=true
+rosup launch my_bringup robot.launch.py use_sim_time:=true
 ```
+
+rosup's own flags (`--release`, `--profile`) go before the package name;
+everything after the executable or launch file is passed on.
 
 `rosup list nodes` and `rosup list launches` show what can be run, without
 building. Completions also offer them.
@@ -24,6 +27,7 @@ rosup:
 eval "$(rosup env)"              # bash, zsh
 rosup env --shell fish | source  # fish
 rosup shell                      # a new $SHELL with the environment; exit to leave
+rosup shell -c 'ros2 topic list'  # one command, for scripts
 ```
 
 ## What the environment contains

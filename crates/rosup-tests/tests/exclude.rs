@@ -446,3 +446,43 @@ fn exclude_pkg_then_include_pkg_roundtrip() {
         .clone();
     assert!(String::from_utf8(output).unwrap().contains("isaac_driver"));
 }
+
+#[test]
+fn several_names_at_once_and_excluded_packages_in_errors() {
+    let ws = rosup_tests::WorkspaceProject::auto_discovery(&["app", "drv_a", "drv_b"]);
+    rosup_tests::project::write_package_xml(
+        &ws.root().join("src/app"),
+        "app",
+        &["drv_a", "nowhere", "junk"],
+    );
+    let te = rosup_tests::TestEnv::new().with_cache();
+    let run = |args: &[&str]| {
+        te.cmd(ws.root())
+            .env("FAKE_ROSDEP_PACKAGES", "nothing")
+            .env("ROS_DISTRO", "humble")
+            .args(args)
+            .assert()
+    };
+    run(&["exclude", "--pkg", "drv_a", "drv_b"]).success();
+    run(&["exclude", "--list"])
+        .success()
+        .stdout("src/drv_a\nsrc/drv_b\n");
+    run(&["resolve", "--dry-run"])
+        .failure()
+        .stderr(predicates::str::contains(
+            "drv_a (excluded from the workspace): needed by app",
+        ))
+        .stderr(predicates::str::contains("rosup include --pkg drv_a"))
+        .stderr(predicates::str::contains("nowhere: needed by app"));
+
+    run(&["include", "--pkg", "drv_a", "drv_b"]).success();
+    run(&["ignore", "nowhere", "junk"]).success();
+    run(&["ignore", "--list"])
+        .success()
+        .stdout("junk\nnowhere\n");
+    run(&["resolve", "--dry-run"]).success();
+    run(&["unignore", "nowhere", "junk"]).success();
+    run(&["ignore", "--list"])
+        .success()
+        .stdout(predicates::str::contains("No ignored"));
+}

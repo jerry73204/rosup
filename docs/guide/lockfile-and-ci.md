@@ -69,8 +69,8 @@ mean changed code; `--allow-moved-tag` accepts it.
 Advisories, yanks, tag records, keywords for `rosup search` and the
 mirror locations come from the rosup index,
 [rosup-index/index](https://github.com/rosup-index/index), a git
-repository of static files refreshed once a day. rosup fetches it in the
-background (a few MB) and refreshes it at most daily. To use your
+repository of static files updated once a day. rosup downloads it on first
+use (a few MB) and refreshes it at most daily. To use your
 organisation's copy or turn it off:
 
 ```toml

@@ -39,17 +39,14 @@ pub fn run(
 
     let mut cmd = Command::new("ros2");
     cmd.arg("run").arg(package).arg(executable);
-    if !args.is_empty() {
-        cmd.arg("--");
-        cmd.args(args);
-    }
+    cmd.args(args);
     cmd.envs(env);
 
     let status = cmd.status()?;
     if !status.success() {
         return Err(RunError::SubprocessFailed {
             subcmd: "run".to_owned(),
-            code: status.code().unwrap_or(1),
+            code: exit_code(status),
         });
     }
     Ok(())
@@ -71,20 +68,27 @@ pub fn launch(
 
     let mut cmd = Command::new("ros2");
     cmd.arg("launch").arg(package).arg(launch_file);
-    if !args.is_empty() {
-        cmd.arg("--");
-        cmd.args(args);
-    }
+    cmd.args(args);
     cmd.envs(env);
 
     let status = cmd.status()?;
     if !status.success() {
         return Err(RunError::SubprocessFailed {
             subcmd: "launch".to_owned(),
-            code: status.code().unwrap_or(1),
+            code: exit_code(status),
         });
     }
     Ok(())
+}
+
+/// A child's exit status as a shell reports it: `128 + n` when signal `n`
+/// ended it.
+pub fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(1)
 }
 
 /// The workspace install tree must exist.

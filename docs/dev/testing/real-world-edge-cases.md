@@ -164,3 +164,23 @@ The repository is cloned into `$CWD/nav2_core/`. Colcon does not mandate
 
 **Expected:** Clone lands at `$CWD/<repo_name>`. This is correct behavior.
 Users who prefer `src/` use `--destination src/` (KI-005, fixed).
+
+---
+
+## 2026-12-21: four workspaces next to rosdep and colcon (phase 9)
+
+Humble host, no packages installed during the runs. The scenarios behind
+the findings, for the next round:
+
+| Workspace | Scenario | Before | After |
+|---|---|---|---|
+| Autoware 2025.02 (419 packages) | rosdep keys with several packages (`protobuf-dev`, `libnl-3-dev`) | `resolve` fails, installed packages reported missing | nothing to install, lock written |
+| Autoware | `rosup tree` | 36–44 s | 0.8 s, 0.1 s cached |
+| Autoware | `build -p autoware_vehicle_cmd_gate --deps`, no-op | resolves the whole workspace, about 40 s | 0.3 s |
+| Golf cart (39 packages, Rust) | `ament_cargo` with `profile-dirs = true` | 2 failed, 18 never started | 39 built in 190 s (colcon 189 s), cargo in release |
+| AutoSDV (49 packages in `src/`) | package copies under `tmp/`, MCU packages under `firmware/` | copies built into one directory | `init` writes `base-paths = ["src"]` |
+| AutoSDV, golf cart | `condition="$ROS_DISTRO >= jazzy"` | false unresolved dependency | condition is false on humble |
+| navigation2 | GraphicsMagick not installed | cause buried in interleaved output | 35 lines, cause shown, 5 packages listed as not started |
+
+Still unresolved on AutoSDV, as with rosdep: `blickfeld-scanner`, a vendor
+key (`rosup ignore`).

@@ -168,7 +168,9 @@ rosup clone <package_name> [--distro <distro>] [--destination <dir>]
 
 1. Looks up `<package_name>` in the rosdistro distribution cache.
 2. Clones the source repository into the destination directory.
-3. Generates `rosup.toml` via `rosup init`.
+3. Generates `rosup.toml` via `rosup init`, with that distro. Inside a
+   workspace the clone becomes part of it instead (run `rosup sync` if the
+   workspace lists its members).
 
 **Examples:**
 
@@ -359,7 +361,7 @@ built, and their dependencies are not resolved. Only workspace members (source
 packages in the source tree) can be excluded — external packages cannot.
 
 ```
-rosup exclude [<pattern>] [--pkg <name>] [--list]
+rosup exclude [<pattern>...] [--pkg <name>...] [--list]
 ```
 
 | Option       | Description                                          |
@@ -394,7 +396,7 @@ rosup exclude --list
 Re-include a path (or a package) that is currently excluded.
 
 ```
-rosup include <path> | --pkg <name>
+rosup include <path>... | --pkg <name>...
 ```
 
 - If `<path>` is an entry of the exclude list, the entry is removed.
@@ -419,7 +421,7 @@ erroneous in upstream `package.xml` files you cannot modify, or deps only
 available on other platforms.
 
 ```
-rosup ignore [<dep>] [--list]
+rosup ignore [<dep>...] [--list]
 ```
 
 | Option   | Description                         |
@@ -444,7 +446,7 @@ rosup ignore --list              # show ignored deps
 Stop ignoring an external dependency.
 
 ```
-rosup unignore <dep>
+rosup unignore <dep>...
 ```
 
 **Examples:**
@@ -617,8 +619,12 @@ layer, `install/`) with `ros2 run`. Fails with a hint when the workspace has
 not been built.
 
 ```
-rosup run [--profile <name> | --release | --debug] <package_name> <executable_name> [-- <args>...]
+rosup run [--profile <name> | --release | --debug] <package_name> <executable_name> [<args>...]
 ```
+
+Everything after the executable name goes to the node, as with `ros2 run`,
+so rosup's own flags come before the package name. rosup exits with the
+node's status (`128 + n` when signal `n` ended it).
 
 With `profile-dirs`, the install tree is `install/<profile>/`: the given
 profile, else the last one built. `launch`, `env`, and `shell` take the
@@ -628,7 +634,7 @@ same flags.
 
 ```bash
 rosup run my_robot_nav nav_node
-rosup run my_robot_nav nav_node -- --ros-args -p use_sim_time:=true
+rosup run my_robot_nav nav_node --ros-args -p use_sim_time:=true
 ```
 
 ---
@@ -638,14 +644,14 @@ rosup run my_robot_nav nav_node -- --ros-args -p use_sim_time:=true
 Launch a ROS launch file in the project environment with `ros2 launch`.
 
 ```
-rosup launch <package_name> <launch_file> [-- <args>...]
+rosup launch <package_name> <launch_file> [<args>...]
 ```
 
 **Examples:**
 
 ```bash
 rosup launch my_robot_bringup robot.launch.py
-rosup launch my_robot_bringup robot.launch.py -- use_sim_time:=true
+rosup launch my_robot_bringup robot.launch.py use_sim_time:=true
 ```
 
 ---
@@ -677,7 +683,8 @@ Start `$SHELL` (default `/bin/bash`) in the project's ROS environment.
 rosup's exit code.
 
 ```
-rosup shell
+rosup shell                  # interactive
+rosup shell -c <command>     # run one command and exit with its status
 ```
 
 ---
@@ -699,7 +706,7 @@ rosup resolve [options]
 
 | Option          | Description                                      |
 |-----------------|--------------------------------------------------|
-| `--dry-run`     | Show the resolution plan without installing       |
+| `--dry-run`     | Show the resolution plan, then the install command and the sources a real run would act on; changes nothing |
 | `-y, --yes`     | Install system packages without prompting (required without a TTY) |
 | `--no-install`  | Never run a system installer                      |
 | `--offline`     | No network: use the cached index, no fetch/install |

@@ -143,10 +143,13 @@ pub struct ListOpts {
 #[derive(Subcommand, Debug)]
 pub enum ListWhat {
     /// Packages with their version, build type and path
+    #[command(visible_alias = "packages", alias = "pkg")]
     Pkgs(ListOpts),
     /// Node executables declared in CMakeLists.txt and setup.py / setup.cfg
+    #[command(alias = "node")]
     Nodes(ListOpts),
     /// Launch files under each package's launch/ directory
+    #[command(alias = "launch")]
     Launches(ListOpts),
 }
 

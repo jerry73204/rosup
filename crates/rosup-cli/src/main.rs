@@ -14,7 +14,7 @@ use rosup_core::{
     overlay, profile,
     project::Project,
     resolver::{
-        ExecuteOptions, ResolutionPlan, Resolver, ResolverError,
+        ExecuteOptions, ResolutionMethod, ResolutionPlan, Resolver, ResolverError,
         rosdistro::DistroCache,
         store::{GlobalStore, ProjectStore},
     },
@@ -296,8 +296,9 @@ Examples:
     /// Skip a dependency named in package.xml
     #[command(display_order = 16)]
     Ignore {
-        /// Dependency to ignore; omit to list the ignored ones
-        dep: Option<String>,
+        /// Dependencies to ignore; omit to list the ignored ones
+        #[arg(value_name = "DEP")]
+        deps: Vec<String>,
         /// List the ignored dependencies
         #[arg(long)]
         list: bool,
@@ -305,18 +306,20 @@ Examples:
     /// Stop skipping a dependency
     #[command(display_order = 17)]
     Unignore {
-        /// Dependency to stop ignoring
-        dep: String,
+        /// Dependencies to stop ignoring
+        #[arg(value_name = "DEP", required = true)]
+        deps: Vec<String>,
     },
     /// Leave packages out of the workspace by path or name
     #[command(display_order = 18)]
     Exclude {
-        /// Path to exclude; `*` is allowed in the last part (e.g.
+        /// Paths to exclude; `*` is allowed in the last part (e.g.
         /// "src/localization/autoware_isaac_*")
-        pattern: Option<String>,
-        /// Exclude a package by name
-        #[arg(long, conflicts_with = "pattern")]
-        pkg: Option<String>,
+        #[arg(value_name = "PATTERN")]
+        patterns: Vec<String>,
+        /// Exclude packages by name
+        #[arg(long, num_args = 1.., conflicts_with = "patterns")]
+        pkg: Vec<String>,
         /// List the excluded paths
         #[arg(long)]
         list: bool,
@@ -324,11 +327,12 @@ Examples:
     /// Bring excluded packages back into the workspace
     #[command(display_order = 19)]
     Include {
-        /// Excluded path to bring back
-        pattern: Option<String>,
-        /// Bring a package back by name
-        #[arg(long, conflicts_with = "pattern")]
-        pkg: Option<String>,
+        /// Excluded paths to bring back
+        #[arg(value_name = "PATH")]
+        patterns: Vec<String>,
+        /// Bring packages back by name
+        #[arg(long, num_args = 1.., conflicts_with = "patterns")]
+        pkg: Vec<String>,
     },
     /// Check locked dependencies for known security advisories
     #[command(
@@ -431,7 +435,7 @@ Examples:
         after_help = "\
 Examples:
   rosup run my_pkg talker
-  rosup run my_pkg talker -- --ros-args -p rate:=10
+  rosup run my_pkg talker --ros-args -p rate:=10
   rosup run --release my_pkg talker       From the release profile's build"
     )]
     Run {
@@ -443,8 +447,8 @@ Examples:
         /// Node executable to run
         #[arg(add = complete::nodes())]
         executable_name: String,
-        /// Arguments for the node (after `--`)
-        #[arg(last = true)]
+        /// Arguments for the node: everything after the executable name
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
     /// Start a launch file from the build
@@ -458,8 +462,8 @@ Examples:
         /// Launch file to start
         #[arg(add = complete::launches())]
         launch_file: String,
-        /// Arguments for ros2 launch (after `--`)
-        #[arg(last = true)]
+        /// Launch arguments: everything after the launch file name
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
     /// Print the project's ROS environment, for `eval "$(rosup env)"`
@@ -474,6 +478,10 @@ Examples:
     /// Open a shell ($SHELL) with the project's ROS environment
     #[command(display_order = 35)]
     Shell {
+        /// Run this command in the environment and exit with its status,
+        /// instead of opening an interactive shell
+        #[arg(short, long, value_name = "COMMAND")]
+        command: Option<String>,
         #[command(flatten)]
         profile: ProfileArgs,
     },
@@ -714,6 +722,46 @@ fn resolver_error(err: ResolverError, install: &ResolveArgs) -> color_eyre::eyre
     color_eyre::eyre::eyre!("{err}\n{hint}")
 }
 
+/// What could not be resolved, which packages need it, and what to do.
+fn unresolved_error(project: &Project, unresolved: &[String]) -> Result<color_eyre::eyre::Report> {
+    let manifests = project
+        .manifests()
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let excluded = project
+        .excluded_package_names()
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let mut text = "unresolved dependencies:".to_owned();
+    let mut left_out: Vec<&str> = Vec::new();
+    for dep in unresolved {
+        let needed_by: Vec<&str> = manifests
+            .iter()
+            .filter(|m| m.deps.all().contains(&dep.as_str()))
+            .map(|m| m.name.as_str())
+            .collect();
+        let mut line = format!("\n  {dep}");
+        if excluded.contains(dep) {
+            left_out.push(dep);
+            line.push_str(" (excluded from the workspace)");
+        }
+        if !needed_by.is_empty() {
+            line.push_str(&format!(": needed by {}", needed_by.join(", ")));
+        }
+        text.push_str(&line);
+    }
+    if !left_out.is_empty() {
+        text.push_str(&format!(
+            "\nhint: rosup include --pkg {} # build the excluded package(s) after all",
+            left_out.join(" ")
+        ));
+    }
+    text.push_str(
+        "\nhint: rosup exclude --pkg <name> # leave out a package that needs them\n\
+         hint: rosup ignore <dep>         # skip a dependency you do not need\n\
+         hint: rosup source add           # add a repository that provides them",
+    );
+    Ok(color_eyre::eyre::eyre!("{text}"))
+}
+
 #[derive(Subcommand)]
 enum SourceAction {
     /// Take dependencies from a repository, tried after the ones already
@@ -773,7 +821,27 @@ Examples:
     },
 }
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    let Err(e) = try_main() else {
+        return std::process::ExitCode::SUCCESS;
+    };
+    if std::env::var_os("RUST_BACKTRACE").is_some() {
+        eprintln!("{e:?}");
+    } else if use_color() {
+        eprintln!("\x1b[1;31merror\x1b[0m: {e:#}");
+    } else {
+        eprintln!("error: {e:#}");
+    }
+    std::process::ExitCode::FAILURE
+}
+
+/// Colours on stderr: only on a terminal and without `NO_COLOR`.
+fn use_color() -> bool {
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+}
+
+fn try_main() -> Result<()> {
     // `COMPLETE=<shell> rosup -- <words>`: answer a completion request.
     clap_complete::CompleteEnv::with_factory(Cli::command)
         .var(complete::VAR)
@@ -781,7 +849,13 @@ fn main() -> Result<()> {
     // Errors are for users: show the message and hints only. The source
     // location and backtrace hint come back with RUST_BACKTRACE set.
     let debug_report = std::env::var_os("RUST_BACKTRACE").is_some();
+    let theme = if use_color() {
+        color_eyre::config::Theme::dark()
+    } else {
+        color_eyre::config::Theme::new()
+    };
     color_eyre::config::HookBuilder::default()
+        .theme(theme)
         .display_location_section(debug_report)
         .display_env_section(debug_report)
         .install()?;
@@ -799,6 +873,7 @@ fn main() -> Result<()> {
     };
     // Logs go to stderr so stdout carries only command output.
     tracing_subscriber::fmt()
+        .with_ansi(use_color())
         .with_max_level(log_level)
         .with_target(false)
         .with_writer(std::io::stderr)
@@ -845,10 +920,14 @@ fn main() -> Result<()> {
             dev,
         } => cmd_add(dep_name, package, build, exec, test, dev),
         Command::Remove { dep_name, package } => cmd_remove(dep_name, package),
-        Command::Exclude { pattern, pkg, list } => cmd_exclude(pattern, pkg, list),
-        Command::Include { pattern, pkg } => cmd_include(pattern, pkg),
-        Command::Ignore { dep, list } => cmd_ignore(dep, list),
-        Command::Unignore { dep } => cmd_unignore(dep),
+        Command::Exclude {
+            patterns,
+            pkg,
+            list,
+        } => cmd_exclude(patterns, pkg, list),
+        Command::Include { patterns, pkg } => cmd_include(patterns, pkg),
+        Command::Ignore { deps, list } => cmd_ignore(deps, list),
+        Command::Unignore { deps } => cmd_unignore(deps),
         Command::Source { action } => cmd_source(action),
         Command::Resolve {
             dry_run,
@@ -959,7 +1038,7 @@ fn main() -> Result<()> {
             args,
         } => cmd_launch(profile, package_name, launch_file, args),
         Command::Env { shell, profile } => cmd_env(shell, profile),
-        Command::Shell { profile } => cmd_shell(profile),
+        Command::Shell { command, profile } => cmd_shell(command, profile),
         Command::Cache { action } => cmd_cache(action),
         Command::Distro { action } => toolchain::cmd_distro(action),
         Command::Publish(args) => toolchain::cmd_publish(args),
@@ -1300,27 +1379,33 @@ fn cmd_cache(action: CacheAction) -> Result<()> {
 }
 
 /// `rosup shell`: run `$SHELL` in the project environment.
-fn cmd_shell(profile: ProfileArgs) -> Result<()> {
+fn cmd_shell(command: Option<String>, profile: ProfileArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
-    if std::env::var_os("ROSUP_SHELL").is_some() {
+    if command.is_none() && std::env::var_os("ROSUP_SHELL").is_some() {
         tracing::warn!("already inside a rosup shell; starting a nested one");
     }
     let env = project_env(&project, EnvLayers::Workspace(profile.name()))?.env;
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_owned());
-    eprintln!(
-        "Entering the ROS {} environment of {} (exit to leave)",
-        env.get("ROS_DISTRO").map_or("", String::as_str),
-        project.root.display()
-    );
-    let status = std::process::Command::new(&shell)
+    let mut cmd = std::process::Command::new(&shell);
+    match &command {
+        Some(command) => {
+            cmd.arg("-c").arg(command);
+        }
+        None => eprintln!(
+            "Entering the ROS {} environment of {} (exit to leave)",
+            env.get("ROS_DISTRO").map_or("", String::as_str),
+            project.root.display()
+        ),
+    }
+    let status = cmd
         .env_clear()
         .envs(&env)
         .env("ROSUP_SHELL", &project.root)
         .status()
         .wrap_err_with(|| format!("failed to start {shell}"))?;
     if !status.success() {
-        std::process::exit(status.code().unwrap_or(1));
+        std::process::exit(runner::exit_code(status));
     }
     Ok(())
 }
@@ -1690,7 +1775,7 @@ fn exclude_remove(
     Ok(())
 }
 
-fn cmd_exclude(pattern: Option<String>, pkg: Option<String>, list: bool) -> Result<()> {
+fn cmd_exclude(patterns: Vec<String>, pkg: Vec<String>, list: bool) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     let ws = project.config.workspace.as_ref().ok_or_else(|| {
@@ -1699,7 +1784,7 @@ fn cmd_exclude(pattern: Option<String>, pkg: Option<String>, list: bool) -> Resu
         )
     })?;
 
-    if list || (pattern.is_none() && pkg.is_none()) {
+    if list || (patterns.is_empty() && pkg.is_empty()) {
         if ws.exclude.is_empty() {
             println!("No exclude patterns configured.");
         } else {
@@ -1711,10 +1796,11 @@ fn cmd_exclude(pattern: Option<String>, pkg: Option<String>, list: bool) -> Resu
     }
 
     // Resolve to concrete paths.
-    let new_paths = if let Some(pkg_name) = pkg {
-        vec![resolve_pkg_to_path(&project, &pkg_name)?]
-    } else {
-        let pat = pattern.unwrap();
+    let mut new_paths = Vec::new();
+    for pkg_name in &pkg {
+        new_paths.push(resolve_pkg_to_path(&project, pkg_name)?);
+    }
+    for pat in patterns {
         // Guard: if the pattern has no '/' it's likely a package name, not a path.
         if !pat.contains('/') {
             let all_members = project
@@ -1735,8 +1821,8 @@ fn cmd_exclude(pattern: Option<String>, pkg: Option<String>, list: bool) -> Resu
                 }
             }
         }
-        expand_exclude_pattern(&project.root, &pat)?
-    };
+        new_paths.extend(expand_exclude_pattern(&project.root, &pat)?);
+    }
 
     let mut excludes = ws.exclude.clone();
     let before_len = excludes.len();
@@ -1757,7 +1843,7 @@ fn cmd_exclude(pattern: Option<String>, pkg: Option<String>, list: bool) -> Resu
     Ok(())
 }
 
-fn cmd_include(pattern: Option<String>, pkg: Option<String>) -> Result<()> {
+fn cmd_include(patterns: Vec<String>, pkg: Vec<String>) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     let ws = project.config.workspace.as_ref().ok_or_else(|| {
@@ -1766,26 +1852,29 @@ fn cmd_include(pattern: Option<String>, pkg: Option<String>) -> Result<()> {
         )
     })?;
 
-    if pattern.is_none() && pkg.is_none() {
+    if patterns.is_empty() && pkg.is_empty() {
         color_eyre::eyre::bail!(
             "nothing to include\nhint: pass a path or --pkg <name>; `rosup exclude --list` shows what is excluded"
         );
     }
 
-    let target = if let Some(pkg_name) = pkg {
-        resolve_pkg_to_path(&project, &pkg_name)?
-    } else {
-        pattern.unwrap()
-    };
+    let mut targets = patterns;
+    for pkg_name in &pkg {
+        targets.push(resolve_pkg_to_path(&project, pkg_name)?);
+    }
 
     let mut excludes = ws.exclude.clone();
-    exclude_remove(&mut excludes, &target, &project.root)?;
+    for target in &targets {
+        exclude_remove(&mut excludes, target, &project.root)?;
+    }
 
     let toml_path = project.root.join("rosup.toml");
     let toml_text = std::fs::read_to_string(&toml_path).wrap_err("failed to read rosup.toml")?;
     let patched = init::patch_exclude(&toml_text, &excludes);
     std::fs::write(&toml_path, &patched).wrap_err("failed to write rosup.toml")?;
-    println!("Included {target}");
+    for target in &targets {
+        println!("Included {target}");
+    }
     Ok(())
 }
 
@@ -1805,23 +1894,19 @@ fn patch_ignore_deps(toml_text: &str, deps: &[String]) -> String {
     if deps.is_empty() {
         resolve.remove("ignore-deps");
     } else {
-        let mut arr = toml_edit::Array::new();
-        for d in deps {
-            arr.push(d.as_str());
-        }
-        resolve.insert("ignore-deps", toml_edit::value(arr));
+        resolve.insert("ignore-deps", toml_edit::value(init::string_array(deps)));
     }
 
     doc.to_string()
 }
 
-fn cmd_ignore(dep: Option<String>, list: bool) -> Result<()> {
+fn cmd_ignore(deps: Vec<String>, list: bool) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     let current = &project.config.resolve.ignore_deps;
 
-    if list || dep.is_none() {
+    if list || deps.is_empty() {
         if current.is_empty() {
             println!("No ignored dependencies.");
         } else {
@@ -1832,43 +1917,44 @@ fn cmd_ignore(dep: Option<String>, list: bool) -> Result<()> {
         return Ok(());
     }
 
-    let dep = dep.unwrap();
-    if current.contains(&dep) {
-        println!("Already ignored: {dep}");
+    let mut new_deps = current.clone();
+    for dep in deps {
+        if new_deps.contains(&dep) {
+            println!("Already ignored: {dep}");
+        } else {
+            println!("Ignoring dependency: {dep}");
+            new_deps.push(dep);
+        }
+    }
+    if new_deps.len() == current.len() {
         return Ok(());
     }
-
-    let mut new_deps = current.clone();
-    new_deps.push(dep.clone());
     new_deps.sort();
 
     let toml_path = project.root.join("rosup.toml");
     let toml_text = std::fs::read_to_string(&toml_path).wrap_err("failed to read rosup.toml")?;
     let patched = patch_ignore_deps(&toml_text, &new_deps);
     std::fs::write(&toml_path, &patched).wrap_err("failed to write rosup.toml")?;
-    println!("Ignoring dependency: {dep}");
     Ok(())
 }
 
-fn cmd_unignore(dep: String) -> Result<()> {
+fn cmd_unignore(deps: Vec<String>) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     let mut new_deps = project.config.resolve.ignore_deps.clone();
-    let before = new_deps.len();
-    new_deps.retain(|d| d != &dep);
-
-    if new_deps.len() == before {
+    if let Some(dep) = deps.iter().find(|d| !new_deps.contains(d)) {
         color_eyre::eyre::bail!(
             "dependency `{dep}` is not ignored\nhint: `rosup ignore --list` shows the ignored dependencies"
         );
     }
+    new_deps.retain(|d| !deps.contains(d));
 
     let toml_path = project.root.join("rosup.toml");
     let toml_text = std::fs::read_to_string(&toml_path).wrap_err("failed to read rosup.toml")?;
     let patched = patch_ignore_deps(&toml_text, &new_deps);
     std::fs::write(&toml_path, &patched).wrap_err("failed to write rosup.toml")?;
-    println!("No longer ignoring: {dep}");
+    println!("No longer ignoring: {}", deps.join(", "));
     Ok(())
 }
 
@@ -2129,21 +2215,22 @@ fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveAr
         };
         // Show everything: resolved deps first, then unresolved. Exit
         // non-zero if any are unresolved, but always show the full picture.
+        let missing = resolver.missing(&plan);
         for dep in &plan.resolved {
-            println!("would resolve {}: {}", dep.name, format_dep(dep));
+            let state = match &dep.method {
+                ResolutionMethod::WorkspaceMember | ResolutionMethod::Ament => "",
+                _ if missing.resolved.iter().any(|d| d.name == dep.name) => "",
+                ResolutionMethod::Binary { .. } => " (installed)",
+                _ => " (fetched)",
+            };
+            println!("would resolve {}: {}{state}", dep.name, format_dep(dep));
         }
+        print_todo(&missing);
         // Source checkouts may not exist yet: only known versions are
         // checked, and violations are warnings in a dry run.
         check_version_constraints(&project, Some(&resolver), &plan, false)?;
         if !plan.unresolved.is_empty() {
-            eprintln!();
-            for name in &plan.unresolved {
-                eprintln!("warning: could not resolve `{name}`");
-            }
-            color_eyre::eyre::bail!(
-                "{} dependency(ies) could not be resolved",
-                plan.unresolved.len()
-            );
+            return Err(unresolved_error(&project, &plan.unresolved)?);
         }
         return Ok(());
     }
@@ -2156,6 +2243,31 @@ fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveAr
         println!("resolved {}: {}", dep.name, format_dep(dep));
     }
     Ok(())
+}
+
+/// What a real run would do: the installer commands and the sources to
+/// fetch.
+fn print_todo(missing: &ResolutionPlan) {
+    let (count, commands) = rosup_core::resolver::install_commands(missing);
+    let fetch: Vec<&str> = missing
+        .resolved
+        .iter()
+        .filter(|d| !matches!(d.method, ResolutionMethod::Binary { .. }))
+        .map(|d| d.name.as_str())
+        .collect();
+    println!();
+    if count == 0 && fetch.is_empty() {
+        println!("Nothing to install or fetch.");
+    }
+    if count > 0 {
+        println!("To install ({count} system package(s)):");
+        for c in commands {
+            println!("{c}");
+        }
+    }
+    if !fetch.is_empty() {
+        println!("To fetch ({}): {}", fetch.len(), fetch.join(", "));
+    }
 }
 
 /// `rosup resolve` in a directory with only a `package.xml` (no
@@ -2589,8 +2701,22 @@ fn cmd_run(
     let install = workspace_install_dir(&project, profile.name().as_deref())?;
     let env = activate_env(EnvLayers::Workspace(profile.name()))?;
 
-    runner::run(&install, &env, &package_name, &executable_name, &args)
-        .map_err(|e| color_eyre::eyre::eyre!("{e}"))
+    finish_run(runner::run(
+        &install,
+        &env,
+        &package_name,
+        &executable_name,
+        &args,
+    ))
+}
+
+/// A node or launch that ran and failed has reported that itself: exit
+/// with its status. Other errors are rosup's.
+fn finish_run(result: std::result::Result<(), runner::RunError>) -> Result<()> {
+    match result {
+        Err(runner::RunError::SubprocessFailed { code, .. }) => std::process::exit(code),
+        other => other.map_err(|e| color_eyre::eyre::eyre!("{e}")),
+    }
 }
 
 fn cmd_launch(
@@ -2604,8 +2730,13 @@ fn cmd_launch(
     let install = workspace_install_dir(&project, profile.name().as_deref())?;
     let env = activate_env(EnvLayers::Workspace(profile.name()))?;
 
-    runner::launch(&install, &env, &package_name, &launch_file, &args)
-        .map_err(|e| color_eyre::eyre::eyre!("{e}"))
+    finish_run(runner::launch(
+        &install,
+        &env,
+        &package_name,
+        &launch_file,
+        &args,
+    ))
 }
 
 // ── search ────────────────────────────────────────────────────────────────────
@@ -2810,11 +2941,36 @@ fn cmd_clone(
         );
     }
 
+    // Inside a workspace the clone is part of it: a manifest of its own
+    // would take over for commands run in it.
+    if let Ok(project) = Project::load_from(&parent)
+        && let Some(ws) = &project.config.workspace
+    {
+        println!("Cloned `{}` repository to {}", src.repo, dest.display());
+        let found = project.scan(true).unwrap_or_default().iter().any(|rel| {
+            std::path::absolute(&dest).is_ok_and(|d| project.root.join(rel).starts_with(d))
+        });
+        if !found {
+            eprintln!(
+                "warning: it is outside the directories the workspace {} searches",
+                project.root.display()
+            );
+        } else if ws.members.is_some() {
+            println!("Run `rosup sync` to add its packages to the workspace.");
+        } else {
+            println!(
+                "Its packages are now part of the workspace {}.",
+                project.root.display()
+            );
+        }
+        return Ok(());
+    }
+
     // Count package.xml files to choose init mode.
     let pkg_xml_count = count_package_xmls(&dest);
     let force_workspace = pkg_xml_count > 1;
 
-    init::init(&dest, force_workspace, false, None, false)
+    init::init(&dest, force_workspace, false, Some(&distro), false)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     println!("Cloned `{}` repository to {}", src.repo, dest.display());
@@ -3051,13 +3207,7 @@ fn resolve_deps(
     };
 
     if !plan.unresolved.is_empty() {
-        for name in &plan.unresolved {
-            eprintln!("unresolved: {name}");
-        }
-        return Err(resolver_error(
-            ResolverError::Unresolved(plan.unresolved.clone()),
-            install,
-        ));
+        return Err(unresolved_error(project, &plan.unresolved)?);
     }
 
     let mut plan = plan;

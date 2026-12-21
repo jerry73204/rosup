@@ -1634,6 +1634,26 @@ fn group_binary(binary: &[(&str, &str, &[String])]) -> rosdep::ResolveAllResult 
     }
 }
 
+/// The number of system packages in `plan` and the commands that install
+/// them.
+pub fn install_commands(plan: &ResolutionPlan) -> (usize, Vec<String>) {
+    let binary: Vec<(&str, &str, &[String])> = plan
+        .resolved
+        .iter()
+        .filter_map(|d| match &d.method {
+            ResolutionMethod::Binary {
+                installer,
+                packages,
+            } => Some((d.name.as_str(), installer.as_str(), packages.as_slice())),
+            _ => None,
+        })
+        .collect();
+    match install_required(&binary) {
+        ResolverError::InstallRequired { count, commands } => (count, commands),
+        _ => (0, Vec::new()),
+    }
+}
+
 /// Error listing the commands that would install `binary`.
 fn install_required(binary: &[(&str, &str, &[String])]) -> ResolverError {
     let grouped = group_binary(binary);

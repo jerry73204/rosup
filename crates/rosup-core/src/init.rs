@@ -348,14 +348,24 @@ pub fn patch_exclude(toml_text: &str, values: &[String]) -> String {
     if values.is_empty() {
         ws.remove("exclude");
     } else {
-        let mut arr = toml_edit::Array::new();
-        for v in values {
-            arr.push(v.as_str());
-        }
-        ws.insert("exclude", toml_edit::value(arr));
+        ws.insert("exclude", toml_edit::value(string_array(values)));
     }
 
     doc.to_string()
+}
+
+/// A TOML array of strings, one per line when they would not fit on one.
+pub fn string_array(values: &[String]) -> toml_edit::Array {
+    let mut arr: toml_edit::Array = values.iter().map(String::as_str).collect();
+    let width: usize = values.iter().map(|v| v.len() + 4).sum();
+    if width > 70 {
+        for item in arr.iter_mut() {
+            item.decor_mut().set_prefix("\n    ");
+        }
+        arr.set_trailing("\n");
+        arr.set_trailing_comma(true);
+    }
+    arr
 }
 
 // ── gitignore helper ───────────────────────────────────────────────────────────

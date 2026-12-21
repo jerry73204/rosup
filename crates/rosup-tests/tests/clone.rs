@@ -74,3 +74,28 @@ fn clone_workspace_mode_for_multi_package_repo() {
         "multi-package clone should produce workspace rosup.toml"
     );
 }
+
+/// The clone resolves against the distro it was looked up in, and inside a
+/// workspace it joins that workspace instead of getting its own manifest.
+#[test]
+fn clone_keeps_the_distro_and_joins_an_enclosing_workspace() {
+    let (te, dir) = env_with_cache();
+    te.cmd(dir.path())
+        .args(["clone", "solo_pkg", "--distro", "humble"])
+        .assert()
+        .success();
+    let toml = fs::read_to_string(dir.path().join("solo_pkg/rosup.toml")).unwrap();
+    assert!(toml.contains("ros-distro = \"humble\""), "{toml}");
+
+    let ws = TempDir::new().unwrap();
+    fs::create_dir(ws.path().join("src")).unwrap();
+    fs::write(ws.path().join("rosup.toml"), "[workspace]\n").unwrap();
+    te.cmd(ws.path())
+        .args(["clone", "solo_pkg", "--distro", "humble"])
+        .args(["--destination", "src"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("now part of the workspace"));
+    assert!(ws.path().join("src/solo_pkg/package.xml").exists());
+    assert!(!ws.path().join("src/solo_pkg/rosup.toml").exists());
+}

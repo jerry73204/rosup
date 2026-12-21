@@ -69,7 +69,7 @@ them out:
 
 ```sh
 rosup exclude 'src/universe/external/*_isaac_*'
-rosup exclude --pkg some_vendor_driver
+rosup exclude --pkg some_vendor_driver another_driver
 ```
 
 If you prefer an explicit member list, use `rosup init --workspace --lock`
@@ -98,7 +98,7 @@ rosup add sensor_msgs           # edit package.xml (formatting kept)
 rosup remove sensor_msgs
 rosup build -p my_robot_nav --release
 rosup test -p my_robot_nav
-rosup run my_robot_nav navigator -- --ros-args -p rate:=10
+rosup run my_robot_nav navigator --ros-args -p rate:=10
 rosup launch my_robot_bringup robot.launch.py
 rosup shell                     # a shell with everything sourced
 ```

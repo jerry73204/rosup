@@ -1,7 +1,7 @@
 # Troubleshooting
 
-Run any command with `-v` (or `-vv`) to see what rosup does, including
-the external commands it runs.
+Run any command with `-v` (or `-vv`) to see more of what rosup does. The
+output of each package's build is in `log/latest_build/<pkg>/`.
 
 ## `no rosup.toml found … run rosup init`
 
@@ -24,11 +24,13 @@ or set `ROS_DISTRO`. If the distro is not installed, see
 
 ## `unresolved dependencies: …`
 
-No step could provide those dependencies. Check with
-`rosup tree -i <dep>` which packages need them. Then:
+No step could provide those dependencies. The error lists the packages
+that need each one. Then:
 
 - a typo or ROS 1 leftover in an upstream `package.xml`:
   `rosup ignore <dep>`;
+- a dependency marked `excluded from the workspace`: bring it back with
+  `rosup include --pkg <dep>`, or exclude the packages that need it too;
 - a package only some machines can build: `rosup exclude --pkg <pkg>`;
 - a package from another project: add its repository
   ([Repositories](repositories.md));

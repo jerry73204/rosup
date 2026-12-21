@@ -126,7 +126,7 @@ fn pin_to_a_repository_without_the_package_leaves_it_unresolved() {
         .stderr(predicates::str::contains(
             "std_msgs is pinned to repository `second`, which does not provide it",
         ))
-        .stderr(predicates::str::contains("could not resolve `std_msgs`"));
+        .stderr(predicates::str::contains("std_msgs: needed by"));
 }
 
 #[test]

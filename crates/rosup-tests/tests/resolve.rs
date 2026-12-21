@@ -108,7 +108,9 @@ fn unresolved_dep_exits_nonzero() {
         .args(["resolve", "--dry-run"])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("could not resolve"));
+        .stderr(predicates::str::contains(
+            "totally_unknown_dep_xyz: needed by my_pkg",
+        ));
 }
 
 /// `--source-only` skips the binary step: rosdep is never called, the dep
@@ -127,4 +129,23 @@ fn source_only_skips_rosdep() {
         te.rosdep_calls()
     );
     assert!(!te.git_calls().is_empty(), "solo_pkg is fetched with git");
+}
+
+/// A dry run ends with what a real run would install.
+#[test]
+fn dry_run_prints_the_install_command() {
+    let proj = rosup_tests::PackageProject::with_toml(
+        "my_pkg",
+        "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n",
+    );
+    rosup_tests::project::write_package_xml(proj.root(), "my_pkg", &["solo_pkg"]);
+    let te = rosup_tests::TestEnv::new().with_cache();
+    te.cmd(proj.root())
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(
+            "To install (1 system package(s)):\n  sudo apt-get install ros-humble-solo-pkg",
+        ));
+    assert!(te.sudo_calls().is_empty());
 }

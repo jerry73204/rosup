@@ -1,4 +1,4 @@
-# Phase 9 — Real-world fixes — OPEN
+# Phase 9 — Real-world fixes — DONE
 
 Bugs and frictions found by running rosup next to `rosdep install` and
 `colcon build` on four real workspaces (2026-12-21): Autoware 2025.02
@@ -92,36 +92,36 @@ kept in `docs/dev/testing/real-world-edge-cases.md`.
   like `run`; a package with no build directory gets "not built for
   profile P", not an ENOENT from `ctest`.
 
-## 9.8 Commands
+## 9.8 Commands — DONE
 
 **Files:** `rosup-cli/src/main.rs`
 
-- [ ] B8: `rosup clone --distro D` writes `ros-distro = D`; inside an
+- [x] B8: `rosup clone --distro D` writes `ros-distro = D`; inside an
   existing project it does not write a nested `rosup.toml`.
-- [ ] F4: the unresolved-dependency error names the packages that need each
+- [x] F4: the unresolved-dependency error names the packages that need each
   dependency, and reports an excluded workspace package as excluded.
-- [ ] F6: `resolve --dry-run` separates installed system packages from the
+- [x] F6: `resolve --dry-run` separates installed system packages from the
   ones to install, prints the install command, and names unresolved
   dependencies like the real run.
-- [ ] F7: `exclude --pkg` and `ignore` / `unignore` take several names;
+- [x] F7: `exclude --pkg` and `ignore` / `unignore` take several names;
   long `exclude` lists are written one entry per line.
-- [ ] F8: `rosup run pkg exe --ros-args …` and `rosup launch … arg:=v`
+- [x] F8: `rosup run pkg exe --ros-args …` and `rosup launch … arg:=v`
   work without `--`.
-- [ ] F9: `rosup shell -c <command>`.
-- [ ] F10: a node's non-zero exit makes `run` / `launch` exit with the
+- [x] F9: `rosup shell -c <command>`.
+- [x] F10: a node's non-zero exit makes `run` / `launch` exit with the
   same status and no error report; colours only on a terminal and
   without `NO_COLOR`.
 - [x] F11: `rosup init` checks the directory before asking for a distro,
   and without a terminal asks for `--ros-distro` instead of prompting.
-- [ ] F12: `rosup audit` without `rosup.lock` says how to create it (and
+- [x] F12: `rosup audit` without `rosup.lock` says how to create it (and
   works once B1 is fixed).
-- [ ] N2: `rosup list launch` is accepted as an alias of `launches`
+- [x] N2: `rosup list launch` is accepted as an alias of `launches`
   (likewise `pkg`, `node`).
-- [ ] N3: the `exclude` help says `*` works in the last path segment only.
+- [x] N3: the `exclude` help says `*` works in the last path segment only.
 - [x] N4: `docs/reference/rosup-toml.md` lists `tree` among the commands
   that apply overlays.
 
-## 9.9 Re-run
+## 9.9 Re-run — DONE
 
-- [ ] Re-run the four workspaces with the repro scripts; record the
+- [x] Re-run the four workspaces with the repro scripts; record the
   results in `docs/dev/testing/real-world-edge-cases.md`.
