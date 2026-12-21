@@ -35,7 +35,7 @@ fn workspace(symlink_install: bool) -> TempDir {
 
 /// `rosup` with a clean environment: no shims, no sourced ROS.
 fn rosup(dir: &Path, cache: &Path, args: &[&str]) -> std::process::Output {
-    let bin = assert_cmd::cargo::cargo_bin("rosup");
+    let bin = rosup_tests::shims::rosup_bin();
     let out = Command::new(bin)
         .args(args)
         .current_dir(dir)

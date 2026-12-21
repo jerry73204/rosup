@@ -33,8 +33,8 @@ just test-workspace <path> [--distro <d>] [--exclude <pat>...]  # test against r
 ### Integration test binary
 
 `just build` uses the `dev-release` profile (`target/dev-release/`), but
-integration tests in `rosup-tests` use `assert_cmd::Command::cargo_bin` which
-resolves to `target/debug/`. After changing `rosup-cli` (package name `rosup`),
+integration tests in `rosup-tests` run the binary `shims::rosup_bin()` finds in
+`target/debug/`. After changing `rosup-cli` (package name `rosup`),
 `rosup-core`, or `shims`, run:
 
 ```
