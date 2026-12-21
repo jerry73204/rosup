@@ -22,6 +22,15 @@ ros-distro = "humble"
 or set `ROS_DISTRO`. If the distro is not installed, see
 [ROS distros](distros.md).
 
+## `rosdep has no database yet`
+
+rosdep was installed but never set up. Run this once per machine:
+
+```sh
+sudo rosdep init
+rosdep update
+```
+
 ## `unresolved dependencies: …`
 
 No step could provide those dependencies. The error lists the packages

@@ -2,6 +2,7 @@
 //! and fetch missing source deps automatically, and skip what is already
 //! satisfied (Phase 14.1).
 
+use predicates::prelude::*;
 use rosup_tests::{PackageProject, TestEnv, assert_args_contain};
 
 const TOML: &str = "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n";
@@ -37,6 +38,20 @@ fn build_installs_missing_binary_dep() {
             .all(|c| c.args.first().map(String::as_str) == Some("resolve"))
     );
     assert_eq!(te.colcon_calls().len(), 1, "workspace build still runs");
+}
+
+#[test]
+fn uninitialised_rosdep_is_one_error_not_unresolved_deps() {
+    let (proj, te) = setup();
+
+    te.cmd(proj.root())
+        .env("FAKE_ROSDEP_UNINITIALISED", "1")
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("sudo rosdep init; rosdep update"))
+        .stderr(predicate::str::contains("unresolved").not());
+    assert_eq!(te.rosdep_calls().len(), 1, "stops at the first answer");
 }
 
 #[test]

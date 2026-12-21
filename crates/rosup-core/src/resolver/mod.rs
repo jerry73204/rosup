@@ -191,7 +191,7 @@ pub enum ResolverError {
     Store(#[from] store::StoreError),
     #[error("rosdistro error: {0}")]
     Rosdistro(#[from] rosdistro::RosdistroError),
-    #[error("rosdep error: {0}")]
+    #[error("{0}")]
     Rosdep(#[from] rosdep::RosdepError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -683,7 +683,7 @@ impl Resolver {
             .map(String::as_str)
             .filter(|d| !workspace_members.contains(d))
             .collect();
-        self.prefetch_rosdep(&external, &sources, source_only);
+        self.prefetch_rosdep(&external, &sources, source_only)?;
 
         for dep in deps {
             if workspace_members.contains(dep.as_str()) {
@@ -723,7 +723,7 @@ impl Resolver {
         let sources = self.load_sources(&cache, force_refresh)?;
         let mut plan = ResolutionPlan::default();
         let external: Vec<&str> = deps.iter().map(String::as_str).collect();
-        self.prefetch_rosdep(&external, &sources, source_only);
+        self.prefetch_rosdep(&external, &sources, source_only)?;
 
         for dep in deps {
             match self.resolve_one(dep, &cache, &sources, source_only) {
@@ -990,9 +990,17 @@ impl Resolver {
     /// may ask rosdep about: those no override or repository decides and
     /// that are not installed. Classification then reads the results
     /// instead of starting rosdep once per key.
-    fn prefetch_rosdep(&self, deps: &[&str], sources: &[sources::LoadedSource], source_only: bool) {
+    ///
+    /// Fails when rosdep is missing or has no database: every key would
+    /// then come out unresolved, which hides the actual problem.
+    fn prefetch_rosdep(
+        &self,
+        deps: &[&str],
+        sources: &[sources::LoadedSource],
+        source_only: bool,
+    ) -> Result<(), ResolverError> {
         if source_only || self.config.source_preference == SourcePreference::Source {
-            return;
+            return Ok(());
         }
         let keys: Vec<&str> = deps
             .iter()
@@ -1004,13 +1012,15 @@ impl Resolver {
             .filter(|d| !ament::is_installed(d))
             .collect();
         if keys.is_empty() {
-            return;
+            return Ok(());
         }
         let cache_dir = self.global.root.join("rosdep");
         match rosdep::resolve_many(&keys, &self.distro, Some(&cache_dir)) {
             Ok(map) => self.rosdep_memo.borrow_mut().extend(map),
+            Err(e @ (RosdepError::NotFound | RosdepError::NotInitialised)) => return Err(e.into()),
             Err(e) => debug!("batched rosdep resolve failed, resolving per key: {e}"),
         }
+        Ok(())
     }
 
     /// How a listed repository supplies `dep` (which it provides).

@@ -5,9 +5,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RosdepError {
-    #[error("rosdep not found — install it with: pip install rosdep")]
+    #[error("rosdep not found — install it with: sudo apt-get install python3-rosdep")]
     NotFound,
-    #[error("rosdep database not initialised — run: rosdep update")]
+    #[error("rosdep has no database yet — run: sudo rosdep init; rosdep update")]
     NotInitialised,
     #[error("rosdep error: {0}")]
     Other(String),
@@ -426,6 +426,23 @@ pub fn install_direct(
     Ok(())
 }
 
+/// `sudo apt-get install`, to which the caller adds the packages.
+///
+/// With `yes`, package configuration must not ask either: tzdata and
+/// others prompt on a new system even under `-y`. sudo drops
+/// `DEBIAN_FRONTEND` from the environment, so it is passed as an argument.
+pub(crate) fn apt_get_install(yes: bool) -> Command {
+    let mut cmd = Command::new("sudo");
+    if yes {
+        cmd.arg("DEBIAN_FRONTEND=noninteractive");
+    }
+    cmd.args(["apt-get", "install"]);
+    if yes {
+        cmd.arg("-y");
+    }
+    cmd
+}
+
 fn install_apt(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), RosdepError> {
     if dry_run {
         let joined = packages.join(" ");
@@ -433,11 +450,7 @@ fn install_apt(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), Rosdep
         return Ok(());
     }
 
-    let mut cmd = Command::new("sudo");
-    cmd.arg("apt-get").arg("install");
-    if yes {
-        cmd.arg("-y");
-    }
+    let mut cmd = apt_get_install(yes);
     cmd.args(packages);
 
     tracing::info!("installing {} apt package(s)", packages.len());

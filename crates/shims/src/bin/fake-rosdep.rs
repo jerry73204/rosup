@@ -5,6 +5,8 @@
 //! `resolve <pkg>... --rosdistro <distro>` (several keys print one
 //! `#ROSDEP[key]` block each, like rosdep):
 //!   - If `FAKE_ROSDEP_PACKAGES` is unset or empty → succeeds for any package.
+//!   - If `FAKE_ROSDEP_UNINITIALISED` is set → fails like a rosdep without a
+//!     database.
 //!   - If `FAKE_ROSDEP_PACKAGES=a,b,c` → succeeds only for those packages.
 //!
 //! `install --default-yes ...` → always succeeds.
@@ -37,6 +39,13 @@ fn main() {
     let subcommand = args_ref.first().copied().unwrap_or("");
 
     match subcommand {
+        "resolve" if env::var_os("FAKE_ROSDEP_UNINITIALISED").is_some() => {
+            eprintln!(
+                "ERROR: your rosdep installation has not been initialized yet.  Please run:\n\n\
+                 \x20   sudo rosdep init\n    rosdep update"
+            );
+            std::process::exit(1);
+        }
         "resolve" => {
             // Keys are the arguments before the first option.
             let keys: Vec<&str> = args_ref[1..]

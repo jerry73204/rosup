@@ -9,7 +9,16 @@
   `python3-rosdep`). rosup calls rosdep to map dependency keys to system
   packages, and uses colcon for build types it does not build natively.
 - `git`.
-- A Rust toolchain to install rosup itself ([rustup.rs](https://rustup.rs)).
+- A Rust toolchain ([rustup.rs](https://rustup.rs)) and a C compiler
+  (`build-essential`) to install rosup itself.
+
+On a new Ubuntu system:
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential curl git
+curl https://sh.rustup.rs -sSf | sh       # then open a new shell
+```
 
 ## Install rosup
 
@@ -32,8 +41,25 @@ rosup distro install jazzy --archive   # no root: official binary archive
                                        # into ~/.local/share/rosup/distros/
 ```
 
+Installing with apt needs the ROS 2 apt repository. If `rosup distro
+install` says the package is not available, add it as described under
+"Enable required repositories" in the
+[ROS installation guide](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html).
+
 The first distro you install becomes the default for `rosup new` and
 `rosup init`. See [ROS distros](distros.md).
+
+## Set up colcon and rosdep
+
+Both come from the ROS 2 apt repository. rosdep needs its database once
+per machine; without it rosup cannot tell which system packages your
+dependencies are.
+
+```sh
+sudo apt-get install python3-colcon-common-extensions python3-rosdep
+sudo rosdep init
+rosdep update
+```
 
 ## Shell completions
 

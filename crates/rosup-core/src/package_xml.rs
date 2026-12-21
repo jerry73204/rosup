@@ -147,6 +147,15 @@ impl Dependencies {
 /// and `$ROS_VERSION == 2`. For conditions we can't evaluate (complex
 /// expressions with `and`/`or`/parentheses), returns `true` (conservative:
 /// include the dep rather than silently dropping it).
+/// An attribute's value with XML entities decoded: conditions are commonly
+/// written `$ROS_DISTRO &gt;= iron`. A malformed value is returned as is.
+fn attr_value(attr: &quick_xml::events::attributes::Attribute) -> String {
+    attr.unescape_value().map_or_else(
+        |_| String::from_utf8_lossy(&attr.value).into_owned(),
+        |v| v.into_owned(),
+    )
+}
+
 /// Evaluate a REP-149 condition attribute. Delegates to the full
 /// expression parser in `condition.rs`.
 fn eval_condition(condition: &str) -> bool {
@@ -208,7 +217,7 @@ pub fn parse_str(xml: &str, path: &Path) -> Result<PackageManifest, PackageXmlEr
                 let mut ver = VersionConstraint::default();
                 for attr in e.attributes().flatten() {
                     let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
-                    let val = String::from_utf8_lossy(&attr.value).into_owned();
+                    let val = attr_value(&attr);
                     match key {
                         "condition" => {
                             if !eval_condition(&val) {
@@ -332,7 +341,7 @@ pub fn registry_metadata(xml: &str) -> Result<RegistryMetadata, quick_xml::Error
                         .attributes()
                         .flatten()
                         .find(|a| a.key.as_ref() == b"email")
-                        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                        .map(|a| attr_value(&a))
                         .unwrap_or_default();
                 }
                 stack.push(tag);
@@ -522,6 +531,8 @@ mod tests {
             "OR with both false"
         );
         assert!(dep_names.contains(&"std_msgs"), "unconditional");
+        assert!(dep_names.contains(&"escaped_true"), "`2 &gt;= 2` is true");
+        assert!(!dep_names.contains(&"escaped_false"), "`2 &lt; 2` is false");
     }
 
     #[test]

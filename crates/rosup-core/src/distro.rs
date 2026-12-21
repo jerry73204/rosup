@@ -333,11 +333,7 @@ pub fn install_apt(distro: &str, yes: bool) -> Result<(), DistroError> {
             host_platform()
         )));
     }
-    let mut cmd = Command::new("sudo");
-    cmd.args(["apt-get", "install"]);
-    if yes {
-        cmd.arg("-y");
-    }
+    let mut cmd = crate::resolver::rosdep::apt_get_install(yes);
     cmd.arg(&package);
     let status = cmd
         .status()

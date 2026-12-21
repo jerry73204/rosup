@@ -18,6 +18,10 @@
   <!-- Neither version matches: both false, OR stays false -->
   <depend condition="$ROS_VERSION == 3 or $ROS_VERSION == 4">nonexistent_pkg</depend>
 
+  <!-- Operators written as XML entities -->
+  <depend condition="$ROS_VERSION &gt;= 2">escaped_true</depend>
+  <depend condition="$ROS_VERSION &lt; 2">escaped_false</depend>
+
   <!-- Unconditional -->
   <depend>std_msgs</depend>
 </package>

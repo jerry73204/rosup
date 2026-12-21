@@ -98,7 +98,13 @@ fn distro_install_apt_requires_a_candidate() {
     assert_eq!(sudo.len(), 1);
     assert_eq!(
         sudo[0].args,
-        ["apt-get", "install", "-y", "ros-humble-ros-base"]
+        [
+            "DEBIAN_FRONTEND=noninteractive",
+            "apt-get",
+            "install",
+            "-y",
+            "ros-humble-ros-base"
+        ]
     );
 }
 
