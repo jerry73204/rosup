@@ -104,6 +104,22 @@ pub fn scaffold(opts: &NewOptions<'_>) -> Result<PathBuf, NewError> {
     Ok(pkg_dir)
 }
 
+/// The `<depend>` entries: those asked for, plus the client library a
+/// starter node includes (`rclcpp` or `rclpy`) when it is not listed.
+fn effective_deps(opts: &NewOptions<'_>) -> Vec<String> {
+    let mut deps = opts.deps.to_vec();
+    if opts.node_name.is_some() {
+        let client = match opts.build_type {
+            BuildType::AmentCmake => "rclcpp",
+            BuildType::AmentPython => "rclpy",
+        };
+        if !deps.iter().any(|d| d == client) {
+            deps.insert(0, client.to_owned());
+        }
+    }
+    deps
+}
+
 // ── ament_cmake ───────────────────────────────────────────────────────────────
 
 fn scaffold_ament_cmake(pkg_dir: &Path, opts: &NewOptions<'_>) -> Result<(), NewError> {
@@ -123,17 +139,18 @@ fn scaffold_ament_cmake(pkg_dir: &Path, opts: &NewOptions<'_>) -> Result<(), New
 
 fn render_cmake(opts: &NewOptions<'_>) -> String {
     let name = opts.name;
+    let deps = effective_deps(opts);
 
     let mut lines: Vec<String> = vec!["find_package(ament_cmake REQUIRED)".to_owned()];
-    for dep in opts.deps {
+    for dep in &deps {
         lines.push(format!("find_package({dep} REQUIRED)"));
     }
 
     if let Some(node) = opts.node_name {
-        let dep_list = if opts.deps.is_empty() {
+        let dep_list = if deps.is_empty() {
             String::new()
         } else {
-            format!("\n  {}", opts.deps.join("\n  "))
+            format!("\n  {}", deps.join("\n  "))
         };
         lines.push(String::new());
         lines.push(format!(
@@ -288,29 +305,29 @@ fn render_package_xml(opts: &NewOptions<'_>) -> String {
     let build_type = opts.build_type;
     let buildtool = build_type.to_string();
 
-    let dep_section = if opts.deps.is_empty() {
+    let deps = effective_deps(opts);
+    let dep_section = if deps.is_empty() {
         String::new()
     } else {
-        let lines: String = opts
-            .deps
+        let lines: String = deps
             .iter()
             .map(|d| format!("  <depend>{d}</depend>\n"))
             .collect();
-        format!("\n{lines}")
+        format!("{lines}\n")
     };
 
-    let test_deps = match build_type {
-        BuildType::AmentCmake => {
-            "  <test_depend>ament_lint_auto</test_depend>\n\
-               <test_depend>ament_lint_common</test_depend>\n"
-        }
-        BuildType::AmentPython => {
-            "  <test_depend>ament_copyright</test_depend>\n\
-               <test_depend>ament_flake8</test_depend>\n\
-               <test_depend>ament_pep257</test_depend>\n\
-               <test_depend>python3-pytest</test_depend>\n"
-        }
-    };
+    let test_deps: String = match build_type {
+        BuildType::AmentCmake => &["ament_lint_auto", "ament_lint_common"][..],
+        BuildType::AmentPython => &[
+            "ament_copyright",
+            "ament_flake8",
+            "ament_pep257",
+            "python3-pytest",
+        ][..],
+    }
+    .iter()
+    .map(|d| format!("  <test_depend>{d}</test_depend>\n"))
+    .collect();
 
     format!(
         r#"<?xml version="1.0"?>
@@ -322,8 +339,9 @@ fn render_package_xml(opts: &NewOptions<'_>) -> String {
   <maintainer email="user@todo.todo">user</maintainer>
   <license>TODO: License declaration</license>
 
-  <buildtool_depend>{buildtool}</buildtool_depend>{dep_section}
-  {test_deps}
+  <buildtool_depend>{buildtool}</buildtool_depend>
+
+{dep_section}{test_deps}
   <export>
     <build_type>{build_type}</build_type>
   </export>
@@ -439,6 +457,59 @@ mod tests {
         assert!(pkg.join("src/talker.cpp").exists());
         let cmake = std::fs::read_to_string(pkg.join("CMakeLists.txt")).unwrap();
         assert!(cmake.contains("add_executable(talker"));
+    }
+
+    #[test]
+    fn starter_node_declares_its_client_library() {
+        let tmp = TempDir::new().unwrap();
+        let pkg = scaffold(&opts(
+            "cpp_pkg",
+            BuildType::AmentCmake,
+            &[],
+            Some("talker"),
+            tmp.path(),
+        ))
+        .unwrap();
+        let xml = std::fs::read_to_string(pkg.join("package.xml")).unwrap();
+        assert!(xml.contains("  <depend>rclcpp</depend>\n"), "{xml}");
+        let cmake = std::fs::read_to_string(pkg.join("CMakeLists.txt")).unwrap();
+        assert!(cmake.contains("find_package(rclcpp REQUIRED)"), "{cmake}");
+        assert!(cmake.contains("ament_target_dependencies(talker\n  rclcpp)"), "{cmake}");
+
+        let deps = vec!["rclpy".to_owned()];
+        let pkg = scaffold(&opts(
+            "py_pkg",
+            BuildType::AmentPython,
+            &deps,
+            Some("listener"),
+            tmp.path(),
+        ))
+        .unwrap();
+        let xml = std::fs::read_to_string(pkg.join("package.xml")).unwrap();
+        assert_eq!(xml.matches("<depend>rclpy</depend>").count(), 1, "{xml}");
+    }
+
+    #[test]
+    fn generated_package_xml_parses_with_even_indentation() {
+        let tmp = TempDir::new().unwrap();
+        for build_type in [BuildType::AmentCmake, BuildType::AmentPython] {
+            let pkg = scaffold(&opts(
+                &format!("pkg_{build_type}"),
+                build_type,
+                &[],
+                Some("node"),
+                tmp.path(),
+            ))
+            .unwrap();
+            let path = pkg.join("package.xml");
+            let xml = std::fs::read_to_string(&path).unwrap();
+            for line in xml.lines().filter(|l| l.contains("_depend>")) {
+                assert!(line.starts_with("  <") && !line.starts_with("   "), "{line:?}");
+            }
+            let parsed = crate::package_xml::parse_file(&path).unwrap();
+            assert!(!parsed.deps.test_depend.is_empty());
+            assert_eq!(parsed.deps.depend.len(), 1);
+        }
     }
 
     #[test]
