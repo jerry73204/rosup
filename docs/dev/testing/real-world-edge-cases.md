@@ -184,3 +184,40 @@ the findings, for the next round:
 
 Still unresolved on AutoSDV, as with rosdep: `blickfeld-scanner`, a vendor
 key (`rosup ignore`).
+
+---
+
+## 2026-12-21: Autoware 2.1.1 from a clean Ubuntu 22.04 container
+
+arm64, no CUDA, a non-root user with passwordless sudo, rosup 0.3.0 from
+crates.io. Setup followed `docs/guide/installation.md`.
+
+| Step | Result |
+|---|---|
+| Plan | the same apt packages as `rosdep install -s`, 2 s |
+| `rosup resolve --yes` | 1,077 new packages, 803 s |
+| `rosup build --release --continue-on-error`, 48 cores | 484 of 504 packages in 1,876 s; 11 failed, 9 skipped after them |
+| The 11 with colcon | the same 11 fail with the same errors |
+| After the two workarounds below | the other 20 build; 504 of 504 |
+| No-op build of the 484 | 0.4 s |
+
+The failures were in the environment, not in rosup:
+
+- 10 packages: `tinyxml2_vendor` reads `TINYXML2_LIBRARY`, but the
+  `FindTinyXML2.cmake` of `mrt_cmake_modules` sets `TinyXML2_LIBRARY`.
+  Workaround: `--cmake-args -DTINYXML2_LIBRARY=/usr/lib/<arch>/libtinyxml2.so
+  -DTINYXML2_INCLUDE_DIR=/usr/include`.
+- `autoware_path_optimizer`: needs acados, which Autoware's Ansible playbook
+  installs and no `package.xml` declares.
+
+Fixed in rosup after this run:
+
+| Scenario | Before | After |
+|---|---|---|
+| `condition="$ROS_DISTRO &gt;= iron"` (`agnocastlib`) | entity not decoded, false unresolved dependency | condition is false on humble |
+| rosdep installed, `rosdep init` never run | 43 s of warnings, everything "unresolved" | one error naming the commands |
+| `rosup distro install --yes` on a system without tzdata | hangs at the time zone prompt | no prompt |
+| `colcon list` while rosup builds, or after an interrupted build | 773 packages, installed copies included | 504 |
+
+Open: `rosup distro install` needs the ROS apt repository to be set up by
+hand first.
