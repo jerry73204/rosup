@@ -297,7 +297,9 @@ fn install_with_apt(
         {
             plan = match distro::apt_repo() {
                 distro::AptRepo::AptSource => distro::AptPlan::Update,
-                distro::AptRepo::Legacy(file) => bail!("{}", distro::legacy_repo_help(&file)),
+                distro::AptRepo::Legacy(file) => {
+                    bail!("{}", distro::legacy_repo_help(&file))
+                }
                 distro::AptRepo::Missing => distro::AptPlan::AddRepo,
             };
         }
