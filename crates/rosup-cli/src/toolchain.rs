@@ -32,8 +32,17 @@ pub enum DistroAction {
         distro: String,
         /// Unpack the official binary release into rosup's data directory
         /// instead of using apt (no root needed)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "source")]
         archive: bool,
+        /// Build the distro from source into rosup's data directory, for
+        /// hosts without ROS binaries (Debian, Fedora, other Ubuntu
+        /// releases, ...)
+        #[arg(long)]
+        source: bool,
+        /// With --source: the variant to build up to
+        #[arg(long, requires = "source", default_value = rosup_core::distro_source::DEFAULT_VARIANT,
+              value_parser = clap::builder::PossibleValuesParser::new(rosup_core::distro_source::VARIANTS))]
+        variant: String,
         /// Run apt-get, and add the ROS apt repository when missing, without
         /// asking first
         #[arg(short = 'y', long)]
@@ -100,6 +109,21 @@ fn cache_dir() -> Result<std::path::PathBuf> {
         .join("index"))
 }
 
+/// Refuse a distro name the rosdistro index does not list (typos); warn on
+/// an end-of-life one. Skipped when the index cannot be read (offline,
+/// custom index without the distro list).
+fn check_known_distro(d: &str, project: Option<&Project>) -> Result<()> {
+    if let Ok(list) = distro::load_index(&cache_dir()?, index_of(project).as_deref(), false, false)
+    {
+        match list.iter().find(|x| x.name == d) {
+            None => bail!("{}", distro::DistroError::Unknown(d.to_owned())),
+            Some(info) if info.is_eol() => eprintln!("warning: {d} is end-of-life"),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// The project's `[resolve] distro-prefix`, when the project builds on
 /// `distro`.
 fn configured_prefix(project: Option<&Project>, distro: &str) -> Option<std::path::PathBuf> {
@@ -151,9 +175,17 @@ pub fn cmd_distro(action: DistroAction) -> Result<()> {
         DistroAction::Install {
             distro,
             archive,
+            source,
+            variant,
             yes,
             no_tools,
-        } => distro_install(&distro, archive, yes, !no_tools),
+        } => {
+            if source {
+                distro_install_source(&distro, &variant, yes)
+            } else {
+                distro_install(&distro, archive, yes, !no_tools)
+            }
+        }
         DistroAction::Default { distro: Some(d) } => {
             distro::set_default_distro(&d)?;
             println!("Default distro set to {d}.");
@@ -215,25 +247,8 @@ fn distro_list(refresh: bool, offline: bool) -> Result<()> {
 }
 
 fn distro_install(d: &str, archive: bool, yes: bool, tools: bool) -> Result<()> {
-    // The index tells unknown names apart from typos; skip the check when it
-    // cannot be read (offline, custom index without the distro list).
     let project = current_project();
-    if let Ok(list) = distro::load_index(
-        &cache_dir()?,
-        index_of(project.as_ref()).as_deref(),
-        false,
-        false,
-    ) {
-        match list.iter().find(|x| x.name == d) {
-            None => {
-                bail!("{}", distro::DistroError::Unknown(d.to_owned()));
-            }
-            Some(info) if info.is_eol() => {
-                eprintln!("warning: {d} is end-of-life");
-            }
-            _ => {}
-        }
-    }
+    check_known_distro(d, project.as_ref())?;
     let configured = configured_prefix(project.as_ref(), d);
     let state = distro::find_install(d, configured.as_deref());
     let platform = distro::host_platform();
@@ -261,6 +276,200 @@ fn distro_install(d: &str, archive: bool, yes: bool, tools: bool) -> Result<()> 
     if distro::default_distro().is_none() {
         distro::set_default_distro(d)?;
         println!("Default distro set to {d}.");
+    }
+    Ok(())
+}
+
+/// `rosup distro install --source`: build the distro from source into the
+/// managed prefix. Every step is skipped when done; a second run with the
+/// same release and variant changes nothing.
+fn distro_install_source(d: &str, variant: &str, yes: bool) -> Result<()> {
+    use rosup_core::distro_source as src;
+    let project = current_project();
+    check_known_distro(d, project.as_ref())?;
+    let configured = configured_prefix(project.as_ref(), d);
+    match distro::find_install(d, configured.as_deref()) {
+        InstallState::Managed(_) | InstallState::NotInstalled => {}
+        found => {
+            let p = found
+                .path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            println!("{d} is already installed at {p}; nothing to build.");
+            return Ok(());
+        }
+    }
+    let previous = src::built(d);
+    if previous.is_none() && distro::install_state(d) != InstallState::NotInstalled {
+        let p = distro::managed_prefix(d)?;
+        println!(
+            "{d} is already installed at {} (binary archive); remove it first with \
+             `rosup distro remove {d}` to build from source.",
+            p.display()
+        );
+        return Ok(());
+    }
+
+    let (git_ref, lookup_error) = src::source_ref(d);
+    if let Some(e) = &lookup_error {
+        if let Some(prev) = &previous
+            && prev.variant == variant
+        {
+            eprintln!("warning: {e}");
+            println!(
+                "{d} is built from source ({}, {}); could not check for a newer release.",
+                prev.git_ref, prev.variant
+            );
+            return Ok(());
+        }
+        eprintln!("warning: {e}; building the `{git_ref}` branch instead of a release");
+    }
+    if let Some(prev) = &previous
+        && prev.git_ref == git_ref
+        && prev.variant == variant
+    {
+        println!(
+            "{d} is built from source and up to date ({git_ref}, {variant}, {} packages) at {}.",
+            prev.packages,
+            distro::managed_prefix(d)?.display()
+        );
+        return Ok(());
+    }
+
+    let platform = distro::host_platform();
+    ensure_source_tools(&platform, yes)?;
+
+    let work = src::work_dir(d)?;
+    let src_dir = work.join("src");
+    println!(
+        "Fetching the sources of {d} ({git_ref}) into {} ...",
+        src_dir.display()
+    );
+    let repos = src::with_variants(src::repos_file(&git_ref)?, d);
+    let cloned = src::checkout(&repos, &src_dir)?;
+    println!(
+        "{} repositories ({} cloned, {} already checked out).",
+        repos.repos.len(),
+        cloned,
+        repos.repos.len() - cloned
+    );
+
+    let packages = src::discover(&src_dir, d)?;
+    if !packages.contains_key(variant) {
+        bail!("the sources of {d} ({git_ref}) have no package `{variant}`");
+    }
+    let selected = src::closure(&packages, variant);
+    let keys = src::system_keys(&packages, &selected);
+    println!(
+        "{} packages up to {variant}; resolving {} system dependencies with rosdep ...",
+        selected.len(),
+        keys.len()
+    );
+    if !yes && !std::io::stdin().is_terminal() {
+        bail!("installing system dependencies needs sudo; rerun with --yes (no TTY to prompt on)");
+    }
+    let left = src::install_system_deps(&keys, d, yes)?;
+    if !left.unresolved.is_empty() {
+        eprintln!(
+            "warning: rosdep has no rule on {platform} for: {}. The build may fail \
+             if a package needs them; install them by hand if it does.",
+            left.unresolved.join(", ")
+        );
+    }
+    if !left.ros_packages.is_empty() {
+        eprintln!(
+            "warning: not in the sources, and only available as ROS binaries: {}. \
+             The build may fail if a package needs them.",
+            left.ros_packages.join(", ")
+        );
+    }
+
+    println!(
+        "Building {} packages with colcon; this takes a while ...",
+        selected.len()
+    );
+    let prefix = src::build(d, &git_ref, variant, selected.len())?;
+    println!(
+        "Installed {d} ({variant}, {git_ref}) at {}.",
+        prefix.display()
+    );
+    if distro::default_distro().is_none() {
+        distro::set_default_distro(d)?;
+        println!("Default distro set to {d}.");
+    }
+    Ok(())
+}
+
+/// What a source build needs on the host: git, a C++ compiler, cmake,
+/// python3, colcon and an initialised rosdep. On Debian-like hosts missing
+/// tools come from `ros-dev-tools` (the ROS apt repository has it for
+/// Debian too); elsewhere the error lists what to install.
+fn ensure_source_tools(platform: &distro::Platform, yes: bool) -> Result<()> {
+    let compiler = distro::on_path("c++") || distro::on_path("g++") || distro::on_path("clang++");
+    let missing: Vec<&str> = [
+        ("git", distro::on_path("git")),
+        ("a C++ compiler", compiler),
+        ("cmake", distro::on_path("cmake")),
+        ("python3", distro::on_path("python3")),
+        ("colcon", distro::on_path("colcon")),
+        ("rosdep", distro::on_path("rosdep")),
+    ]
+    .into_iter()
+    .filter_map(|(name, ok)| (!ok).then_some(name))
+    .collect();
+    if !missing.is_empty() {
+        if platform.family != distro::Family::Debian {
+            bail!(
+                "building ROS from source needs {} on PATH. Install them with your \
+                 package manager (colcon and rosdep also with \
+                 `python3 -m pip install colcon-common-extensions rosdep vcstool`), \
+                 then rerun",
+                missing.join(", ")
+            );
+        }
+        if !yes && !std::io::stdin().is_terminal() {
+            bail!(
+                "installing {} needs sudo; rerun with --yes (no TTY to prompt on)",
+                distro::DEV_TOOLS_PACKAGE
+            );
+        }
+        if distro::apt_candidate(distro::DEV_TOOLS_PACKAGE).is_none() {
+            match distro::apt_repo() {
+                distro::AptRepo::AptSource => distro::apt_update()?,
+                distro::AptRepo::Legacy(file) => {
+                    bail!("{}", distro::legacy_repo_help(&file));
+                }
+                distro::AptRepo::Missing => {
+                    println!(
+                        "Missing: {}. rosup will install the {} package for {} {} (it adds \
+                         the ROS apt repository and its signing key), run `apt-get update` \
+                         and install {}, all with sudo.",
+                        missing.join(", "),
+                        distro::APT_SOURCE_PACKAGE,
+                        platform.os,
+                        platform.codename,
+                        distro::DEV_TOOLS_PACKAGE
+                    );
+                    if !yes && !confirm("Set up the ROS 2 apt repository?")? {
+                        bail!("cancelled; nothing was changed");
+                    }
+                    distro::setup_apt_repo(platform)?;
+                }
+            }
+        }
+        distro::install_apt(&[distro::DEV_TOOLS_PACKAGE.to_owned()], yes)?;
+        println!(
+            "Installed {} (colcon, rosdep, compilers).",
+            distro::DEV_TOOLS_PACKAGE
+        );
+    }
+    if !distro::rosdep_initialised() {
+        println!("Initialising rosdep (sudo rosdep init) ...");
+        distro::rosdep_init()?;
+    }
+    if !distro::rosdep_updated() {
+        println!("Updating rosdep's database (rosdep update) ...");
+        distro::rosdep_update()?;
     }
     Ok(())
 }

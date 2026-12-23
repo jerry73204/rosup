@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rviz</name>
+  <version>1.0.0</version>
+  <description>Fixture package of a source-built distro.</description>
+  <maintainer email="dev@example.com">dev</maintainer>
+  <license>Apache-2.0</license>
+  <depend>qtbase5-dev</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

@@ -261,10 +261,14 @@ pub fn install_state(distro: &str) -> InstallState {
         return InstallState::System(system);
     }
     match managed_prefix(distro) {
-        Ok(p) if p.is_dir() => InstallState::Managed(p),
+        Ok(p) if p.is_dir() && !p.join(BUILDING_MARKER).exists() => InstallState::Managed(p),
         _ => InstallState::NotInstalled,
     }
 }
+
+/// Present in a managed prefix while `rosup distro install --source` builds
+/// into it; such a prefix does not count as installed.
+pub const BUILDING_MARKER: &str = ".rosup-building";
 
 /// Like [`install_state`], but also finds a distro installed elsewhere: the
 /// project's `[resolve] distro-prefix` (when `configured` names `distro`'s
@@ -308,6 +312,11 @@ pub fn remove(distro: &str) -> Result<PathBuf, DistroError> {
         return Err(DistroError::NotManaged(distro.to_owned()));
     }
     std::fs::remove_dir_all(&prefix)?;
+    // The sources and build tree of `--source`.
+    let work = crate::distro_source::work_dir(distro)?;
+    if work.is_dir() {
+        std::fs::remove_dir_all(&work)?;
+    }
     if default_distro().as_deref() == Some(distro) {
         let path = settings_path()?;
         let mut settings = read_settings();
@@ -332,6 +341,38 @@ pub struct Platform {
     /// Ubuntu or a derivative (`ID_LIKE` names `ubuntu`); `codename` is then
     /// the Ubuntu release (`UBUNTU_CODENAME`) the host is built on.
     pub ubuntu: bool,
+    /// The package-manager family: Debian-like hosts use apt, RHEL-like
+    /// hosts dnf.
+    pub family: Family,
+    /// `VERSION_ID` up to the first dot, e.g. `9` on RHEL 9, `12` on
+    /// Debian 12.
+    pub version: String,
+}
+
+/// The package-manager family of a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// Debian, Ubuntu and their derivatives: apt.
+    Debian,
+    /// RHEL, AlmaLinux, Rocky, CentOS Stream, Fedora: dnf.
+    Rhel,
+    Other,
+}
+
+impl Family {
+    /// The family of an `/etc/os-release` `ID` and `ID_LIKE` list.
+    pub fn detect(id: &str, id_like: &str) -> Self {
+        let names = std::iter::once(id).chain(id_like.split_whitespace());
+        let mut family = Self::Other;
+        for name in names {
+            match name {
+                "debian" | "ubuntu" => return Self::Debian,
+                "rhel" | "fedora" | "centos" | "almalinux" | "rocky" => family = Self::Rhel,
+                _ => {}
+            }
+        }
+        family
+    }
 }
 
 impl std::fmt::Display for Platform {
@@ -342,13 +383,16 @@ impl std::fmt::Display for Platform {
 
 pub fn host_platform() -> Platform {
     if let Ok(v) = std::env::var(HOST_PLATFORM_ENV) {
-        let mut parts = v.splitn(3, ':');
+        // `<os>:<codename>:<arch>[:<version>]`
+        let mut parts = v.splitn(4, ':');
         let os = parts.next().unwrap_or_default().to_owned();
         return Platform {
             ubuntu: os == "ubuntu",
+            family: Family::detect(&os, ""),
             os,
             codename: parts.next().unwrap_or_default().to_owned(),
             arch: parts.next().unwrap_or_default().to_owned(),
+            version: parts.next().unwrap_or_default().to_owned(),
         };
     }
     let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
@@ -365,7 +409,14 @@ pub fn host_platform() -> Platform {
         other => other,
     };
     let os = field("ID");
-    let ubuntu = os == "ubuntu" || field("ID_LIKE").split_whitespace().any(|l| l == "ubuntu");
+    let id_like = field("ID_LIKE");
+    let ubuntu = os == "ubuntu" || id_like.split_whitespace().any(|l| l == "ubuntu");
+    let family = Family::detect(&os, &id_like);
+    let version = field("VERSION_ID")
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
     let ubuntu_codename = field("UBUNTU_CODENAME");
     Platform {
         os,
@@ -376,6 +427,8 @@ pub fn host_platform() -> Platform {
         },
         arch: arch.to_owned(),
         ubuntu,
+        family,
+        version,
     }
 }
 
@@ -383,11 +436,11 @@ pub fn host_platform() -> Platform {
 /// and its derivatives.
 pub fn unsupported_host(distro: &str, platform: &Platform) -> DistroError {
     DistroError::NotAvailable(format!(
-        "rosup installs ROS 2 on Ubuntu only, and this host is {platform}. Install \
-         {distro} the way your platform supports \
-         (https://docs.ros.org/en/{distro}/Installation.html), then point projects at it \
-         with `distro-prefix = \"<prefix>\"` under [resolve] in rosup.toml, or source its \
-         setup.bash before running rosup"
+        "ROS 2 binaries are for Ubuntu, and this host is {platform}. Build {distro} \
+         from source with `rosup distro install {distro} --source`, or install it the \
+         way your platform supports (https://docs.ros.org/en/{distro}/Installation.html) \
+         and point projects at it with `distro-prefix = \"<prefix>\"` under [resolve] \
+         in rosup.toml"
     ))
 }
 
@@ -573,7 +626,8 @@ pub fn plan_apt(distro: &str, platform: &Platform) -> Result<AptPlan, DistroErro
 pub fn not_built_for(distro: &str, platform: &Platform) -> DistroError {
     DistroError::NotAvailable(format!(
         "{} is not built for Ubuntu {} {}; see https://www.ros.org/reps/rep-2000.html \
-         for the platforms of {distro}, or try `rosup distro install {distro} --archive`",
+         for the platforms of {distro}. Build it from source with `rosup distro install \
+         {distro} --source`, or try `rosup distro install {distro} --archive`",
         apt_package(distro),
         platform.codename,
         platform.arch
@@ -680,18 +734,41 @@ pub struct Asset {
 /// `ros2-<distro>-<date>-ubuntu<version>-<arch>.tar.bz2` (kernel
 /// architecture names, from Lyrical on).
 pub fn find_archive(distro: &str, platform: &Platform) -> Result<Asset, DistroError> {
+    pick_archive(&ros2_releases()?, distro, platform)
+}
+
+/// The `ros2/ros2` GitHub releases (newest first).
+fn ros2_releases() -> Result<Vec<Release>, DistroError> {
     let url = std::env::var(RELEASES_URL_ENV).unwrap_or_else(|_| RELEASES_URL.to_owned());
     let bytes = if url.starts_with("http://") || url.starts_with("https://") {
         github_api_get(&url)?
     } else {
         read_location(&url)?
     };
-    let releases: Vec<Release> =
-        serde_json::from_slice(&bytes).map_err(|e| DistroError::Parse {
-            what: "ros2/ros2 release list".into(),
-            message: e.to_string(),
-        })?;
-    pick_archive(&releases, distro, platform)
+    serde_json::from_slice(&bytes).map_err(|e| DistroError::Parse {
+        what: "ros2/ros2 release list".into(),
+        message: e.to_string(),
+    })
+}
+
+/// The tag of the newest final `ros2/ros2` release of `distro`
+/// (`release-<distro>-<YYYYMMDD>`), if it has any.
+pub fn latest_release_tag(distro: &str) -> Result<Option<String>, DistroError> {
+    Ok(newest_final_tag(&ros2_releases()?, distro))
+}
+
+fn newest_final_tag(releases: &[Release], distro: &str) -> Option<String> {
+    let prefix = format!("release-{distro}-");
+    releases
+        .iter()
+        .filter(|r| {
+            !r.prerelease
+                && r.tag_name
+                    .strip_prefix(&prefix)
+                    .is_some_and(|d| d.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .map(|r| r.tag_name.clone())
+        .max()
 }
 
 /// GET a GitHub API document. GitHub refuses requests without a User-Agent,
@@ -903,6 +980,8 @@ mod tests {
             codename: codename.into(),
             arch: arch.into(),
             ubuntu: true,
+            family: Family::Debian,
+            version: String::new(),
         }
     }
 
@@ -927,6 +1006,20 @@ mod tests {
     }
 
     #[test]
+    fn newest_final_release_tag() {
+        let releases = releases();
+        assert_eq!(
+            newest_final_tag(&releases, "jazzy").as_deref(),
+            Some("release-jazzy-20260618")
+        );
+        assert_eq!(
+            newest_final_tag(&releases, "lyrical").as_deref(),
+            Some("release-lyrical-20260807")
+        );
+        assert_eq!(newest_final_tag(&releases, "rolling"), None);
+    }
+
+    #[test]
     fn reads_the_lyrical_archive_names() {
         let releases = releases();
         let pick = |a: &str| pick_archive(&releases, "lyrical", &platform("resolute", a));
@@ -938,6 +1031,21 @@ mod tests {
             pick("arm64").unwrap().name,
             "ros2-lyrical-2026-08-07-ubuntu2604-aarch64.tar.bz2"
         );
+    }
+
+    #[test]
+    fn detects_the_package_manager_family() {
+        assert_eq!(Family::detect("ubuntu", "debian"), Family::Debian);
+        assert_eq!(Family::detect("linuxmint", "ubuntu debian"), Family::Debian);
+        assert_eq!(Family::detect("debian", ""), Family::Debian);
+        assert_eq!(Family::detect("raspbian", "debian"), Family::Debian);
+        assert_eq!(
+            Family::detect("almalinux", "rhel centos fedora"),
+            Family::Rhel
+        );
+        assert_eq!(Family::detect("rocky", "rhel centos fedora"), Family::Rhel);
+        assert_eq!(Family::detect("fedora", ""), Family::Rhel);
+        assert_eq!(Family::detect("arch", ""), Family::Other);
     }
 
     #[test]

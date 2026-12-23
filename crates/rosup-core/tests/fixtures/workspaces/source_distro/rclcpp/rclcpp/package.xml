@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rclcpp</name>
+  <version>1.0.0</version>
+  <description>Fixture package of a source-built distro.</description>
+  <maintainer email="dev@example.com">dev</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake_core</buildtool_depend>
+  <depend>rcl</depend>
+  <depend condition="$ROS_VERSION == 1">roscpp</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

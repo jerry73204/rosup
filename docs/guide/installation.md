@@ -23,8 +23,9 @@ It asks once before the steps that need sudo (`--yes` skips the question).
 
 ## Requirements
 
-- Ubuntu 22.04, 24.04 or 26.04, or a derivative (other hosts are not
-  supported yet).
+- Linux. On Ubuntu 22.04, 24.04 or 26.04 (and derivatives) rosup installs
+  ROS binaries; on other distributions it builds ROS from source
+  (`rosup distro install <distro> --source`).
 - A ROS 2 distro. rosup can install one for you (below).
 - `colcon` and `rosdep`. rosup calls rosdep to map dependency keys to system
   packages, and uses colcon for build types it does not build natively.
@@ -63,6 +64,8 @@ rosup distro list               # distros, their status and what is installed
 rosup distro install jazzy      # apt: ros-jazzy-ros-base (asks for sudo)
 rosup distro install jazzy --archive   # no root: official binary archive
                                        # into ~/.local/share/rosup/distros/
+rosup distro install jazzy --source    # not Ubuntu, or no binaries for your
+                                       # release: build it (see ROS distros)
 ```
 
 Installing with apt needs the ROS 2 apt repository. When it is missing,

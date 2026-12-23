@@ -233,7 +233,7 @@ fn distro_install_on_other_platforms_points_at_distro_prefix() {
             .args(extra)
             .assert()
             .failure()
-            .stderr(predicate::str::contains("Ubuntu only"))
+            .stderr(predicate::str::contains("--source"))
             .stderr(predicate::str::contains("distro-prefix"));
     }
     assert!(env.sudo_calls().is_empty());
@@ -776,4 +776,111 @@ fn distro_install_no_tools_installs_only_the_distro() {
     assert_eq!(sudo.len(), 1, "{sudo:?}");
     assert_eq!(sudo[0].last().unwrap(), "ros-humble-ros-base");
     assert!(env.calls("rosdep").is_empty());
+}
+
+/// `rosup distro install jazzy --source` against fixtures: the release
+/// list, a one-repository `ros2.repos`, git cloning `ros_core` and
+/// `ros_base` stubs, and colcon writing a merge install.
+fn source_cmd(env: &TestEnv, dir: &Path, index: &str) -> assert_cmd::Command {
+    let mut cmd = env.cmd(dir);
+    cmd.env("ROSDISTRO_INDEX_URL", index)
+        .env("ROSUP_DISTRO_ROOT", dir.join("none"))
+        .env(
+            "ROSUP_ARCHIVE_RELEASES_URL",
+            core_fixture("distro/releases.json"),
+        )
+        .env("ROSUP_ROS2_REPOS_URL", core_fixture("distro/ros2.repos"))
+        .env("FAKE_GIT_PKG_XMLS", "ros_core,ros_base")
+        .env("FAKE_COLCON_CREATE_ARTIFACTS", "1");
+    cmd
+}
+
+#[test]
+fn distro_install_source_builds_once() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    source_cmd(&env, dir.path(), &index)
+        .args(["distro", "install", "jazzy", "--source", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Installed jazzy (ros_base, release-jazzy-20260618)",
+        ));
+    let prefix = env.data_dir().join("distros/jazzy");
+    let colcon = env.calls("colcon");
+    assert_eq!(colcon.len(), 1);
+    let args = &colcon[0].args;
+    let after = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
+    assert_eq!(after("--packages-up-to"), "ros_base");
+    assert_eq!(after("--install-base"), prefix.display().to_string());
+    assert!(args.contains(&"--merge-install".to_owned()));
+    // ros2.repos (one repository) plus ros2/variants.
+    assert_eq!(env.calls("git").len(), 2);
+    assert!(prefix.join(".rosup-source.toml").is_file());
+    assert!(!prefix.join(".rosup-building").exists());
+
+    // Same release and variant: nothing to do.
+    source_cmd(&env, dir.path(), &index)
+        .args(["distro", "install", "jazzy", "--source", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("up to date"));
+    assert_eq!(env.calls("colcon").len(), 1);
+    assert_eq!(env.calls("git").len(), 2);
+
+    // Another variant rebuilds without cloning again.
+    source_cmd(&env, dir.path(), &index)
+        .args([
+            "distro",
+            "install",
+            "jazzy",
+            "--source",
+            "--variant",
+            "ros_core",
+            "--yes",
+        ])
+        .assert()
+        .success();
+    assert_eq!(env.calls("colcon").len(), 2);
+    assert_eq!(env.calls("git").len(), 2);
+
+    // The environment finds it, `list` shows it, `remove` deletes the
+    // prefix and the build tree.
+    source_cmd(&env, dir.path(), &index)
+        .args(["distro", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("installed by rosup"));
+    source_cmd(&env, dir.path(), &index)
+        .args(["distro", "remove", "jazzy"])
+        .assert()
+        .success();
+    assert!(!prefix.exists());
+    assert!(!env.data_dir().join("distros/.src/jazzy").exists());
+}
+
+#[test]
+fn failed_source_build_is_not_installed() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    source_cmd(&env, dir.path(), &index)
+        .env("FAKE_COLCON_EXIT", "1")
+        .args(["distro", "install", "jazzy", "--source", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("to continue"));
+    let out = source_cmd(&env, dir.path(), &index)
+        .args(["distro", "list"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    let jazzy = out.lines().find(|l| l[2..].starts_with("jazzy")).unwrap();
+    assert!(!jazzy.contains("installed"), "{out}");
+    // The rerun continues: no new clone, colcon again.
+    source_cmd(&env, dir.path(), &index)
+        .args(["distro", "install", "jazzy", "--source", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(env.calls("git").len(), 2);
+    assert_eq!(env.calls("colcon").len(), 2);
 }

@@ -4,6 +4,7 @@
 rosup distro list                    # distros, status, what is installed; * = default
 rosup distro install jazzy           # ROS, colcon, rosdep; only what is missing
 rosup distro install jazzy --archive # official binary archive, no root
+rosup distro install jazzy --source  # build from source (any Linux)
 rosup distro default jazzy           # used by rosup new / init without --ros-distro
 rosup distro remove jazzy            # only distros installed with --archive
 ```
@@ -51,14 +52,37 @@ detects such a file and tells you to remove it; the next
 `rosup distro install` replaces it with `ros2-apt-source`. rosup never
 deletes the file itself.
 
-## Other platforms
+## Other platforms: build from source
 
-rosup installs ROS on Ubuntu and its derivatives (Linux Mint, Pop!_OS and
-others with `ID_LIKE=ubuntu`, which use their Ubuntu base release). On
-Debian, Fedora, RHEL, macOS and Windows, install ROS the way the
-[ROS installation guide](https://docs.ros.org/en/rolling/Installation.html)
-describes for that platform and point projects at it with `distro-prefix`.
-rosup's dependency installs also use apt, so they do not work there yet.
+ROS binaries exist for Ubuntu (and RHEL x86_64). Everywhere else, for
+example Debian, Fedora, Arch, RHEL on arm64, or Humble on Ubuntu 24.04,
+let rosup build the distro:
+
+```sh
+rosup distro install jazzy --source                    # ros_base, the default
+rosup distro install jazzy --source --variant desktop  # with rviz and Qt tools
+```
+
+It takes the sources of the newest ROS release (`ros2.repos` of the
+`release-<distro>-<date>` tag), installs their system dependencies with
+rosdep (asking before sudo), and builds up to the variant with colcon into
+`~/.local/share/rosup/distros/<distro>`. The result has a `setup.bash` and
+is found like `/opt/ros/<distro>`, by rosup and by plain `ros2`.
+
+- `ros_core` is about 100 packages, `ros_base` about 150, `desktop`
+  about 400 (rviz, Qt); the first build takes minutes to an hour depending
+  on the machine.
+- Missing tools (git, compilers, cmake, colcon, rosdep) come from the ROS
+  apt repository on Debian-like hosts; elsewhere rosup lists what to
+  install.
+- Rerunning does nothing while the release and variant are the same; a
+  newer release or another variant rebuilds incrementally. An interrupted
+  build continues where it stopped.
+- `rosup distro remove <distro>` deletes the build and its sources
+  (`~/.local/share/rosup/distros/.src/<distro>`).
+
+A distro installed another way (conda/RoboStack, your own source build)
+works too: point projects at it with `distro-prefix`.
 
 ## A distro built from source
 

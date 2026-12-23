@@ -46,28 +46,61 @@ support beyond Ubuntu stays future work.
   `run`, and a medium workspace with system dependencies (rosdep → dnf).
 - [ ] Docs: installation guide per platform, `distros.md`, CLI reference.
 
-### 10.3 No-base mode (ROS from source)
+### 10.3 `rosup distro install --source`
+
+**Files:** `distro_source.rs`, `distro.rs`, `rosup-cli/src/toolchain.rs`
+
+Build a distro from source on any Linux into the managed prefix, so it
+works like `/opt/ros/<d>` for rosup and for plain `ros2` / `colcon`.
+
+- [x] Ref: newest final `ros2/ros2` release tag, else the distro branch;
+  `ros2.repos` of that ref plus `ros2/variants` (missing from
+  `ros2.repos`).
+- [x] Parallel shallow clones into `<data>/distros/.src/<d>/src`; a
+  checkout record keeps unchanged repositories on reruns.
+- [x] Packages up to `--variant` (`ros_core`, `ros_base` default,
+  `desktop`); system keys installed through `rosdep resolve` +
+  `install_direct`; keys without a rule listed as a warning.
+- [x] `colcon build --merge-install --packages-up-to <variant>` into the
+  prefix; a building marker keeps a failed build from counting as
+  installed; `.rosup-source.toml` records ref and variant; a rerun with
+  the same ones does nothing, another variant rebuilds without cloning.
+- [x] Tools: git, C++ compiler, cmake, python3, colcon, rosdep; on
+  Debian-like hosts missing ones come from `ros-dev-tools` (with the ROS
+  apt repository, which has it for Debian); rosdep init / update.
+- [x] Hints on non-Ubuntu hosts and unbuilt platforms point at
+  `--source`.
+- [x] Test on Debian 12 arm64 (16 colcon workers): `distro install jazzy
+  --source` built 230 packages (209 with `package.xml`, the rest plain
+  CMake) up to `ros_base` in 12 min 48 s, no failures; rerun 1.1 s; plain
+  `ros2` works from its `setup.bash`; a `rclcpp` project builds on top in
+  8.6 s and runs. Found and fixed on the way: `ros2.repos` has no
+  `ros2/variants`; rosdep maps `urdfdom_headers` to a ROS binary
+  (skipped like the ROS guide does, and `ros-<d>-*` resolutions are never
+  installed in a source build).
+- [ ] Test Humble on Ubuntu 24.04 (a distro not built for the release).
+
+### 10.4 Projects without a base (later)
 
 **Files:** `resolver/mod.rs`, `config.rs`, `ros_env.rs`, `cache.rs`
 
-- [ ] `[resolve] base = "installed" | "source"`; `source` is chosen
-  automatically, with a notice, when no base distro is found and
-  `platform_binaries` is false.
-- [ ] Plan the transitive closure of rosdistro release dependencies of
-  every ROS dependency as release sources; non-ROS keys to rosdep.
-- [ ] Add the default RMW (`rmw_fastrtps_cpp`) to the closure.
-- [ ] `ros_env`: an absent base is an empty base in this mode.
-- [ ] Test on Debian 12: `rosup new demo --dep rclcpp --dep std_msgs`,
-  `build`, `run demo talker`; record package count and cold/warm times.
-  Then a second project reusing the cache.
-- [ ] Fake-shim integration test: a rosdistro fixture with a three-level
-  dependency chain builds all three from source with no base.
+- [ ] `[resolve] base = "source"`: plan the transitive closure of
+  rosdistro release dependencies as release sources into the artifact
+  cache, for one project without installing a distro. Only worth it if
+  10.3 proves too coarse.
 
-### 10.4 Later
+### 10.5 Shared builds (later)
+
+- [ ] `rosup cache export/import` or an HTTP cache of artifact-cache
+  entries and source-built prefixes, so a team builds once per platform.
+
+### 10.6 Later
 
 - [ ] `rosup package` produces `.rpm` (`bloom-generate rosrpm`,
   `rpmbuild`).
 - [ ] CI jobs in Debian and AlmaLinux containers.
+- [ ] conda/RoboStack (pixi) as a base and installer, for macOS and
+  Windows.
 
 ## Findings (2026-12-23)
 

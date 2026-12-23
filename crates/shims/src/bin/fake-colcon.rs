@@ -41,6 +41,11 @@ fn main() {
             && let Some(base) = args_ref.get(pos + 1)
         {
             let _ = fs::create_dir_all(PathBuf::from(base).join("share").join("ament_index"));
+            // A whole merge install (a source-built distro) gets the
+            // prefix-level setup script.
+            if args_ref.contains(&"--merge-install") && !args_ref.contains(&"--packages-select") {
+                let _ = fs::write(PathBuf::from(base).join("setup.bash"), "# fake\n");
+            }
             // `--packages-select <pkg>` (the native engine's colcon
             // fallback): install that package's share directory.
             if let Some(sel) = args_ref.iter().position(|a| *a == "--packages-select")

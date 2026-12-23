@@ -58,8 +58,8 @@ const SOURCED_VARS: &[&str] = &[
 pub enum EnvError {
     #[error(
         "ROS 2 {distro} not found (looked in {searched})\n\
-         hint: install it with `rosup distro install {distro}` (apt) or \
-         `rosup distro install {distro} --archive` (no root), or set \
+         hint: install it with `rosup distro install {distro}` (Ubuntu), build it \
+         with `rosup distro install {distro} --source` (any Linux), or set \
          `[resolve] distro-prefix` in rosup.toml"
     )]
     DistroNotFound { distro: String, searched: String },

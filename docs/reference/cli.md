@@ -784,7 +784,7 @@ Find, install, and select ROS distros (`docs/dev/design/toolchain.md`).
 
 ```
 rosup distro list [--refresh] [--offline]
-rosup distro install <distro> [--archive] [--no-tools] [-y]
+rosup distro install <distro> [--archive | --source [--variant <v>]] [--no-tools] [-y]
 rosup distro default [<distro>]
 rosup distro remove <distro>
 ```
@@ -810,8 +810,16 @@ rosup distro remove <distro>
   is reported with the steps to replace it. On hosts other than Ubuntu and
   its derivatives it fails and points at `distro-prefix`. `--archive` downloads the
   official binary archive from the `ros2/ros2` GitHub release for this host
-  and unpacks it into `~/.local/share/rosup/distros/<d>` (no root). The
-  first install becomes the default.
+  and unpacks it into `~/.local/share/rosup/distros/<d>` (no root).
+  `--source` builds the distro from source into the same place: the
+  `ros2.repos` of the newest final `ros2/ros2` release tag (else the distro
+  branch) plus `ros2/variants`, cloned into
+  `~/.local/share/rosup/distros/.src/<d>`; system dependencies through
+  rosdep; `colcon build --merge-install --packages-up-to <v>` with
+  `--variant` `ros_core`, `ros_base` (default) or `desktop`. Reruns with
+  the same release and variant do nothing; a failed build is not counted
+  as installed and continues on the next run. The first install becomes
+  the default.
 - `default` — set the distro `rosup init` / `rosup new` use when neither
   `--ros-distro` nor `ROS_DISTRO` is given; prints it without an argument.
 - `remove` — delete a distro installed with `--archive`. Refuses apt

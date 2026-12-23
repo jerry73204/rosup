@@ -4,6 +4,7 @@ pub mod cache;
 pub mod condition;
 pub mod config;
 pub mod distro;
+pub mod distro_source;
 pub mod git;
 pub mod init;
 pub mod list;

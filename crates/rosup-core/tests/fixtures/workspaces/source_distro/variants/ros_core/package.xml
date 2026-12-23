@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>ros_core</name>
+  <version>1.0.0</version>
+  <description>Fixture package of a source-built distro.</description>
+  <maintainer email="dev@example.com">dev</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake_core</buildtool_depend>
+  <exec_depend>rclcpp</exec_depend>
+  <exec_depend>rti-connext-dds-6.0.1</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

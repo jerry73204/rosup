@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rcl</name>
+  <version>1.0.0</version>
+  <description>Fixture package of a source-built distro.</description>
+  <maintainer email="dev@example.com">dev</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake_core</buildtool_depend>
+  <test_depend>gtest_vendor</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
