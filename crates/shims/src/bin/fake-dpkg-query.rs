@@ -2,6 +2,9 @@
 //!
 //! Records invocations to `$SHIM_LOG_DIR/dpkg-query-<pid>-<nanos>.json`.
 //!
+//! `-W -f=${Version} <pkg>`: the version listed for `<pkg>` in
+//! `FAKE_DPKG_VERSIONS=pkg=ver,...`, else "no packages found".
+//!
 //! `-W -f=${Status} <pkg>`:
 //!   - `<pkg>` listed in `FAKE_DPKG_INSTALLED=a,b,c` → prints
 //!     `install ok installed`, exits 0.
@@ -34,6 +37,21 @@ fn main() {
         .map(String::as_str)
         .unwrap_or("");
 
+    // `-f=${Version}`: the version from `FAKE_DPKG_VERSIONS=pkg=ver,...`
+    // (installed implicitly).
+    if args.iter().any(|a| a.contains("${Version}")) {
+        let versions = env::var("FAKE_DPKG_VERSIONS").unwrap_or_default();
+        if let Some(v) = versions
+            .split(',')
+            .filter_map(|kv| kv.trim().split_once('='))
+            .find_map(|(k, v)| (k == pkg).then_some(v))
+        {
+            print!("{v}");
+            std::process::exit(0);
+        }
+        eprintln!("dpkg-query: no packages found matching {pkg}");
+        std::process::exit(1);
+    }
     let installed = env::var("FAKE_DPKG_INSTALLED").unwrap_or_default();
     if installed.split(',').map(str::trim).any(|p| p == pkg) {
         print!("install ok installed");

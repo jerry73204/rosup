@@ -3225,6 +3225,7 @@ fn resolve_deps(
         let lock = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
         verify_locked_scope(&plan, lock.as_ref())?;
         if let Some(lock) = &lock {
+            replay_snapshot(&resolver, &mut plan, lock, install)?;
             let switched = resolver
                 .pin_locked_binaries(&mut plan, lock)
                 .map_err(|e| resolver_error(e, install))?;
@@ -3238,6 +3239,7 @@ fn resolve_deps(
         if let Some(lock) =
             Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?
         {
+            replay_snapshot(&resolver, &mut plan, &lock, install)?;
             let switched = resolver
                 .pin_locked_binaries(&mut plan, &lock)
                 .map_err(|e| resolver_error(e, install))?;
@@ -3247,6 +3249,116 @@ fn resolve_deps(
         }
     }
     execute_plan(project, resolver, plan, install, opts)
+}
+
+/// `--locked` on Ubuntu: install ROS binaries whose version moved past the
+/// locked one at their locked version, from the ROS snapshot of the lock's
+/// sync (or the first later snapshot that has them). Binaries no snapshot
+/// has are left to `pin_locked_binaries`, which builds them from their
+/// release tags.
+fn replay_snapshot(
+    resolver: &Resolver,
+    plan: &mut ResolutionPlan,
+    lock: &Lockfile,
+    install: &ResolveArgs,
+) -> Result<()> {
+    use rosup_core::{distro, resolver::rosdep, snapshot};
+    use std::io::IsTerminal;
+    let platform = distro::host_platform();
+    let Some(sync) = lock.sync.as_deref() else {
+        return Ok(());
+    };
+    if !platform.ubuntu || lock.binaries.is_empty() || install.offline() {
+        return Ok(());
+    }
+    let ros_distro = resolver.distro();
+    let mut wanted = std::collections::BTreeMap::new();
+    let mut deps_of: std::collections::BTreeMap<String, String> = Default::default();
+    for (dep, installer, pkg) in ros_binaries(plan, ros_distro) {
+        if installer != "apt" {
+            continue;
+        }
+        let Some(locked) = lock.binaries.get(&pkg) else {
+            continue;
+        };
+        let current =
+            rosdep::installed_version("apt", &pkg).or_else(|| distro::apt_candidate(&pkg));
+        if current.as_deref() != Some(locked.as_str()) {
+            wanted.insert(pkg.clone(), locked.clone());
+            deps_of.insert(pkg, dep);
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = wanted.keys().map(String::as_str).collect();
+    let Some(date) = snapshot::find(ros_distro, sync, &platform, &wanted) else {
+        eprintln!(
+            "note: no ROS snapshot from {sync} on has the locked versions of {}",
+            names.join(", ")
+        );
+        return Ok(());
+    };
+    if !snapshot::source_file(ros_distro, &date).exists() {
+        eprintln!(
+            "rosup.lock pins {} ROS package version(s) that apt has moved past ({}). rosup \
+             will add the ROS snapshot of {date} as an apt source, with its signing key, \
+             and install them from there, with sudo.",
+            wanted.len(),
+            names.join(", ")
+        );
+        let agreed = install.yes
+            || (std::io::stdin().is_terminal() && {
+                use std::io::Write;
+                eprint!("Add the ROS snapshot repository? [y/N] ");
+                let _ = std::io::stderr().flush();
+                let mut answer = String::new();
+                let _ = std::io::stdin().read_line(&mut answer);
+                matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+            });
+        if !agreed {
+            eprintln!(
+                "note: not using the snapshot; building those packages from their release tags"
+            );
+            return Ok(());
+        }
+        snapshot::add_source(ros_distro, &date, &platform)
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    }
+    for dep in &mut plan.resolved {
+        // An installed ROS package at another version: install its binary
+        // at the locked version.
+        if matches!(dep.method, ResolutionMethod::Ament)
+            && let Some((pkg, _)) = deps_of.iter().find(|(_, d)| **d == dep.name)
+        {
+            dep.method = ResolutionMethod::Binary {
+                installer: "apt".to_owned(),
+                packages: vec![pkg.clone()],
+            };
+        }
+        let ResolutionMethod::Binary { packages, .. } = &mut dep.method else {
+            continue;
+        };
+        let mut pinned = false;
+        for pkg in packages.iter_mut() {
+            if let Some(version) = wanted.get(pkg.as_str()) {
+                *pkg = format!("{pkg}={version}");
+                pinned = true;
+            }
+        }
+        if pinned {
+            // The rosdistro version the lock recorded: nothing left for
+            // pin_locked_binaries to rebuild.
+            if let Some(locked) = lock.dependencies.iter().find(|d| d.name == dep.name) {
+                dep.version.clone_from(&locked.version);
+            }
+        }
+    }
+    eprintln!(
+        "installing {} at the locked version(s) from the ROS snapshot of {date}",
+        names.join(", ")
+    );
+    Ok(())
 }
 
 /// `--locked` for a partial build: every dependency of the selected
@@ -3311,17 +3423,85 @@ fn execute_plan(
     )?;
 
     if opts.scope.is_none() {
-        let lock = Lockfile::from_plan(
+        let mut lock = Lockfile::from_plan(
             resolver.distro(),
             project_packages(project)?,
             &plan,
             |d| resolver.checkout_commit(d),
             |d| resolver.provided_version(d),
         );
+        record_sync_and_binaries(project, &mut lock, &plan, resolver.distro(), install, opts);
         write_lock(project, &lock, install)?;
     }
     advisory_notice(project, resolver.registry());
     Ok(plan)
+}
+
+/// Fill in what a lock records beyond the plan (Phase 11):
+///
+/// - `sync`: kept from the existing lock; looked up (newest rosdistro sync
+///   tag) only for a new lock or `resolve --update` of everything, and not
+///   offline, so routine builds make no extra network call;
+/// - `binaries`: the installed version of every ROS binary package of the
+///   plan (`ros-<distro>-*`), for replay from the snapshot repository.
+fn record_sync_and_binaries(
+    project: &Project,
+    lock: &mut Lockfile,
+    plan: &ResolutionPlan,
+    distro: &str,
+    install: &ResolveArgs,
+    opts: &ResolveOpts,
+) {
+    let previous = Lockfile::load(&project.root).ok().flatten();
+    let update_all = matches!(opts.update, lockfile::Update::All);
+    lock.sync = match previous.as_ref().and_then(|p| p.sync.clone()) {
+        Some(sync) if !update_all => Some(sync),
+        old => {
+            if install.offline() {
+                old
+            } else {
+                rosup_core::resolver::rosdistro::latest_sync_tag(distro).or(old)
+            }
+        }
+    };
+    for (_, installer, pkg) in ros_binaries(plan, distro) {
+        if let Some(v) = rosup_core::resolver::rosdep::installed_version(&installer, &pkg) {
+            lock.binaries.insert(pkg, v);
+        }
+    }
+}
+
+/// The ROS binary packages behind a plan, as (dependency, installer,
+/// package): those of binary deps, and for deps already installed (from
+/// apt or dnf under `/opt/ros/<d>`) their `ros-<distro>-<name>` package.
+/// Other installs (source builds, archives) have no binary package; the
+/// version queries skip them.
+fn ros_binaries(plan: &ResolutionPlan, distro: &str) -> Vec<(String, String, String)> {
+    let prefix = format!("ros-{distro}-");
+    let installer = match rosup_core::distro::host_platform().family {
+        rosup_core::distro::Family::Rhel => "dnf",
+        _ => "apt",
+    };
+    let mut out = Vec::new();
+    for dep in &plan.resolved {
+        match &dep.method {
+            ResolutionMethod::Binary {
+                installer,
+                packages,
+            } => {
+                for pkg in packages.iter().filter(|p| p.starts_with(&prefix)) {
+                    out.push((dep.name.clone(), installer.clone(), pkg.clone()));
+                }
+            }
+            ResolutionMethod::Ament => out.push((
+                dep.name.clone(),
+                installer.to_owned(),
+                format!("{prefix}{}", dep.name.replace('_', "-")),
+            )),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Check REP-140 version constraints of the project's packages against the

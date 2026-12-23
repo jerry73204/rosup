@@ -63,6 +63,13 @@ pub struct Lockfile {
     pub ros_distro: String,
     pub packages: Vec<LockedPackage>,
     pub dependencies: Vec<LockedDep>,
+    /// The rosdistro sync the lock was made against (`<distro>/<date>`, a
+    /// tag of `ros/rosdistro` and the name of its apt snapshot).
+    pub sync: Option<String>,
+    /// Exact versions of the ROS binary packages this platform installed
+    /// (system package name → version), replayed from the snapshot of
+    /// `sync` with `--locked`.
+    pub binaries: std::collections::BTreeMap<String, String>,
     /// Platform id of this view (`distro::Platform::id`).
     pub platform: String,
     /// Whether the file has an entry for `platform`. A version 1 lock (no
@@ -78,6 +85,8 @@ pub struct Lockfile {
 struct Document {
     version: u32,
     ros_distro: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sync: Option<String>,
     #[serde(default, rename = "package")]
     packages: Vec<LockedPackage>,
     #[serde(default, rename = "dependency")]
@@ -91,6 +100,8 @@ struct PlatformSection {
     id: String,
     #[serde(default, rename = "dependency", skip_serializing_if = "Vec::is_empty")]
     dependencies: Vec<LockedDep>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    binaries: std::collections::BTreeMap<String, String>,
 }
 
 impl Document {
@@ -112,16 +123,26 @@ impl Document {
 
     /// One document from the views of several platforms: an entry equal in
     /// every view is shared; each platform keeps only its differences.
+    fn binaries(&self, id: &str) -> std::collections::BTreeMap<String, String> {
+        self.platforms
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.binaries.clone())
+            .unwrap_or_default()
+    }
+
     fn from_views(
         ros_distro: &str,
+        sync: Option<String>,
         packages: Vec<LockedPackage>,
-        views: &[(String, Vec<LockedDep>)],
+        views: &[View],
     ) -> Self {
         let mut shared: Vec<LockedDep> = views
             .first()
-            .map(|(_, deps)| {
-                deps.iter()
-                    .filter(|d| views.iter().all(|(_, other)| other.contains(d)))
+            .map(|v| {
+                v.deps
+                    .iter()
+                    .filter(|d| views.iter().all(|other| other.deps.contains(d)))
                     .cloned()
                     .collect()
             })
@@ -129,19 +150,22 @@ impl Document {
         shared.sort_by(|a, b| a.name.cmp(&b.name));
         let mut platforms: Vec<PlatformSection> = views
             .iter()
-            .map(|(id, deps)| PlatformSection {
-                id: id.clone(),
-                dependencies: deps
+            .map(|v| PlatformSection {
+                id: v.id.clone(),
+                dependencies: v
+                    .deps
                     .iter()
                     .filter(|d| !shared.contains(d))
                     .cloned()
                     .collect(),
+                binaries: v.binaries.clone(),
             })
             .collect();
         platforms.sort_by(|a, b| a.id.cmp(&b.id));
         Self {
             version: FORMAT_VERSION,
             ros_distro: ros_distro.to_owned(),
+            sync,
             packages,
             dependencies: shared,
             platforms,
@@ -172,6 +196,13 @@ impl Document {
         }
         Ok(Some(doc))
     }
+}
+
+/// One platform's part of a lock.
+struct View {
+    id: String,
+    deps: Vec<LockedDep>,
+    binaries: std::collections::BTreeMap<String, String>,
 }
 
 /// The platform id of this host, as recorded in lock sections.
@@ -287,11 +318,14 @@ impl Lockfile {
             return Ok(None);
         };
         let (dependencies, platform_recorded) = doc.view(platform);
+        let binaries = doc.binaries(platform);
         Ok(Some(Self {
             version: FORMAT_VERSION,
             ros_distro: doc.ros_distro,
             packages: doc.packages,
             dependencies,
+            sync: doc.sync,
+            binaries,
             platform: platform.to_owned(),
             platform_recorded,
         }))
@@ -303,18 +337,31 @@ impl Lockfile {
     pub fn save(&self, root: &Path) -> Result<bool, LockError> {
         let path = root.join(FILE_NAME);
         let old = Document::read(&path).ok().flatten();
-        let mut views: Vec<(String, Vec<LockedDep>)> = old
+        let mut views: Vec<View> = old
             .iter()
             .filter(|doc| doc.ros_distro == self.ros_distro && !doc.platforms.is_empty())
             .flat_map(|doc| {
                 doc.platforms
                     .iter()
                     .filter(|p| p.id != self.platform)
-                    .map(|p| (p.id.clone(), doc.view(&p.id).0))
+                    .map(|p| View {
+                        id: p.id.clone(),
+                        deps: doc.view(&p.id).0,
+                        binaries: p.binaries.clone(),
+                    })
             })
             .collect();
-        views.push((self.platform.clone(), self.dependencies.clone()));
-        let doc = Document::from_views(&self.ros_distro, self.packages.clone(), &views);
+        views.push(View {
+            id: self.platform.clone(),
+            deps: self.dependencies.clone(),
+            binaries: self.binaries.clone(),
+        });
+        let doc = Document::from_views(
+            &self.ros_distro,
+            self.sync.clone(),
+            self.packages.clone(),
+            &views,
+        );
         let text = format!("{HEADER}{}", toml::to_string(&doc)?);
         if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
             return Ok(false);
@@ -377,6 +424,8 @@ impl Lockfile {
             ros_distro: ros_distro.to_owned(),
             packages,
             dependencies,
+            sync: None,
+            binaries: std::collections::BTreeMap::new(),
             platform: host_platform_id(),
             platform_recorded: true,
         }

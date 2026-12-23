@@ -18,11 +18,26 @@ rosup resolve --update nav2_core  # only one dependency
 rosup resolve --check             # exit 1 if the lock is missing or out of date
 ```
 
-The lock does not record which system packages are installed: those
-follow the machine's apt. If packages.ros.org has moved a ROS package past
-the locked version, `--locked` builds the locked version from its release
-tag instead, together with any ROS packages that sit between it and other
-binaries, so nothing mixes ABIs.
+The lock also records the rosdistro sync it was made against (`sync =
+"jazzy/2026-11-16"`) and, per platform, the exact version of every ROS
+binary package. When packages.ros.org has moved a ROS package past the
+locked version, `--locked`:
+
+- on Ubuntu LTS, installs the locked version from the ROS snapshot
+  repository (`snapshots.ros.org`), which keeps every sync. rosup adds the
+  snapshot of the locked sync as an extra apt source with its own signing
+  key, asking first (`--yes` skips the question). It does not touch your
+  other ROS apt setup, so other projects keep getting updates;
+- elsewhere, or when no snapshot has that version, builds the locked
+  version from its release tag, together with any ROS packages between it
+  and other binaries, so nothing mixes ABIs.
+
+Non-ROS system packages (Ubuntu's own libraries) follow the machine's apt.
+
+**Pinning and security updates.** A lock keeps you on what you tested,
+including any bugs fixed since. Snapshots get no fixes. Move forward on
+purpose: `rosup resolve --update` takes the newest sync and versions, and
+`rosup audit` reports locked versions with known security advisories.
 
 ### Several platforms
 

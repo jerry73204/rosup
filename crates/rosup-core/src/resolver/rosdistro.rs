@@ -341,6 +341,37 @@ fn resolve_relative(base: &str, target: &str) -> String {
 }
 
 /// Read a URL (`http(s)://`), `file://` URL, or local path.
+/// Overrides [`latest_sync_tag`] (tests): the tag to report.
+pub const SYNC_TAG_ENV: &str = "ROSUP_ROSDISTRO_SYNC";
+
+/// The newest sync tag of `distro` in `ros/rosdistro` (`<distro>/<date>`;
+/// the same name as the sync's apt snapshot), from `git ls-remote` (no API
+/// rate limit). `None` when it cannot be read.
+pub fn latest_sync_tag(distro: &str) -> Option<String> {
+    if let Ok(tag) = std::env::var(SYNC_TAG_ENV) {
+        return (!tag.is_empty()).then_some(tag);
+    }
+    let out = std::process::Command::new("git")
+        .args([
+            "ls-remote",
+            "--tags",
+            "https://github.com/ros/rosdistro.git",
+            &format!("refs/tags/{distro}/*"),
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .filter_map(|r| r.strip_prefix("refs/tags/"))
+        .filter(|t| !t.ends_with("^{}"))
+        .map(str::to_owned)
+        .max()
+}
+
 pub(crate) fn read_location(location: &str) -> Result<Vec<u8>, RosdistroError> {
     if location.starts_with("http://") || location.starts_with("https://") {
         let response = reqwest::blocking::get(location)?;

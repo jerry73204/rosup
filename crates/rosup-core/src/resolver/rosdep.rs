@@ -452,6 +452,10 @@ fn install_apt(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), Rosdep
     }
 
     let mut cmd = apt_get_install(yes);
+    // `pkg=version` from a lock replay may be older than what is installed.
+    if yes && packages.iter().any(|p| p.contains('=')) {
+        cmd.arg("--allow-downgrades");
+    }
     cmd.args(packages);
 
     tracing::info!("installing {} apt package(s)", packages.len());
@@ -556,6 +560,23 @@ pub fn is_system_package_installed(installer: &str, package: &str) -> Option<boo
     } else {
         Some(output.status.success())
     }
+}
+
+/// The installed version of a system package (`dpkg-query` for apt,
+/// `rpm -q` for dnf/yum), or `None` when not installed or unknown.
+pub fn installed_version(installer: &str, package: &str) -> Option<String> {
+    let out = match installer {
+        "apt" => Command::new("dpkg-query")
+            .args(["-W", "-f=${Version}", package])
+            .output(),
+        "dnf" | "yum" => Command::new("rpm")
+            .args(["-q", "--qf", "%{VERSION}-%{RELEASE}", package])
+            .output(),
+        _ => return None,
+    }
+    .ok()?;
+    let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !version.is_empty()).then_some(version)
 }
 
 /// `dpkg-query -f='${Status}'` prints e.g. `install ok installed`; a removed

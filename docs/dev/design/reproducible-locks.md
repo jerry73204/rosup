@@ -101,21 +101,26 @@ version = "2.6.1"
 
 ### Design
 
-- **Record:** every lock write records `sync`, the newest
-  `<distro>/<date>` tag of `ros/rosdistro` (one `git ls-remote --tags`,
-  no API limits) at resolve time. On platforms with ROS binaries, the
+- **Record:** a new lock, or `resolve --update` of everything, records
+  `sync`, the newest `<distro>/<date>` tag of `ros/rosdistro` (one `git
+  ls-remote --tags`, no API limits); otherwise the recorded one is kept,
+  so routine builds make no extra network call. On platforms with ROS binaries, the
   platform section records `binaries`: the exact package version of every
   ROS binary dependency (`dpkg-query` / `rpm -q` after install, else the
   candidate).
-- **Replay (`--locked`, or `[resolve] snapshot = "locked"`):**
-  - the rosdistro index and distribution cache are read at the sync tag
-    (`https://raw.githubusercontent.com/ros/rosdistro/<tag>/index-v4.yaml`),
-    and rosdep runs with sources pinned to the same tag (through the
-    existing private `ROSDEP_SOURCE_PATH`), so resolution reproduces the
-    locked one;
+- **Replay (`--locked`):**
+  - not done: pinning the rosdistro index to the sync tag. The tagged
+    `index-v4.yaml` still points `distribution_cache` at the live cache
+    (`repo.ros2.org/rosdistro_cache/<d>-cache.yaml.gz`), so it would not
+    pin package data, and the lock already pins every source dependency
+    exactly. `sync` is used to find the snapshot;
   - a ROS binary whose installed or candidate version differs from the
-    locked one is installed as `<pkg>=<version>` from the snapshot of the
-    locked date. rosup adds that snapshot as a *second* apt source
+    locked one is installed as `<pkg>=<version>` (with
+    `--allow-downgrades` under `--yes`) from the snapshot of the locked
+    date, or the first later snapshot whose `Packages` index has every
+    wanted version: a sync is tagged in rosdistro before its snapshot is
+    published (on 2026-12-23 the newest Jazzy tag was 2026-12-22, the
+    newest snapshot 2026-11-16). rosup adds that snapshot as a *second* apt source
     (`/etc/apt/sources.list.d/ros2-snapshot-<distro>.sources` plus the
     snapshot key), asking first like any repository change. It does not
     remove `ros2-apt-source` or pin priorities: an explicit `=version`

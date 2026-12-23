@@ -175,6 +175,9 @@ impl TestEnv {
             .env("ROSUP_APT_DIR", self.apt_dir())
             .env("ROSUP_ROS_APT_SOURCE_URL", self.apt_source_dir())
             .env("ROSUP_ROS_APT_SOURCE_VERSION", "1.1.0")
+            // No `git ls-remote` of ros/rosdistro: no sync tag unless a
+            // test sets one.
+            .env("ROSUP_ROSDISTRO_SYNC", "")
             .env_remove("XDG_CACHE_HOME")
             .env_remove("XDG_DATA_HOME")
             .env_remove("ROSDISTRO_INDEX_URL")

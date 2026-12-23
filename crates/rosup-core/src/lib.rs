@@ -20,6 +20,7 @@ pub mod release;
 pub mod resolver;
 pub mod ros_env;
 pub mod runner;
+pub mod snapshot;
 pub mod tree;
 pub mod version;
 

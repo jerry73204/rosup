@@ -29,28 +29,38 @@ artifact cache.
 - [x] Tests: two platforms writing the same lock (no churn on rerun),
   divergent dependency, v1 upgrade, `--locked` on an unrecorded platform.
 
-### 11.2 Sync recording and pinned resolution
+### 11.2 Sync recording
 
-**Files:** `lockfile.rs`, `resolver/rosdistro.rs`, `resolver/rosdep_sources.rs`
+**Files:** `lockfile.rs`, `resolver/rosdistro.rs`, `rosup-cli/src/main.rs`
 
-- [ ] Record `sync` (newest `<distro>/<date>` tag of `ros/rosdistro`,
-  via `git ls-remote --tags`).
-- [ ] With `--locked` (or `[resolve] snapshot = "locked"`): rosdistro
-  index and rosdep sources pinned to the sync tag.
-- [ ] `resolve --update` moves `sync`.
+- [x] Record `sync` (newest `<distro>/<date>` tag of `ros/rosdistro`,
+  via `git ls-remote --tags`) for a new lock and `resolve --update`;
+  kept otherwise.
+- [x] Not done, by design: pinning the rosdistro index to the tag (the
+  tagged index still points at the live distribution cache; source deps
+  are pinned by the lock already). See the design doc.
 
 ### 11.3 Exact binaries from the snapshot repository
 
-**Files:** `lockfile.rs`, `resolver/mod.rs`, `resolver/rosdep.rs`, `distro.rs`
+**Files:** `lockfile.rs`, `snapshot.rs`, `resolver/rosdep.rs`, `rosup-cli/src/main.rs`
 
-- [ ] Platform sections record `binaries` (exact deb/rpm versions of ROS
-  binary dependencies).
-- [ ] On Ubuntu LTS with `--locked`: drifted binaries installed as
-  `<pkg>=<version>` from the snapshot of the locked date, added as a
-  second apt source with its own key (confirmation; no pinning, no
-  removal of `ros2-apt-source`).
-- [ ] Elsewhere: the existing release-tag source fallback.
-- [ ] Docs: pinning and security updates (`resolve --update`, `audit`).
+- [x] Platform sections record `binaries` (exact versions of the plan's
+  `ros-<distro>-*` packages, `dpkg-query` / `rpm -q`).
+- [x] On Ubuntu with `--locked`: drifted binaries installed as
+  `<pkg>=<version>` from the snapshot of the sync date or the first later
+  one that has them, added as a second apt source with its own key
+  (fingerprint checked against the ROS docs; confirmation; no pinning,
+  no removal of `ros2-apt-source`).
+- [x] Elsewhere, or with no snapshot: the release-tag source fallback.
+- [x] Docs: pinning and security updates (`resolve --update`, `audit`).
+- [x] Live check on Ubuntu 24.04 arm64 against snapshots.ros.org: a lock
+  pinning `ros-jazzy-demo-nodes-cpp` at its 2026-11-16 snapshot build
+  (`0.33.11-1noble.20261105.201244`, installed was the 2026-12-13 build)
+  made `resolve --locked --yes` add the snapshot source with the
+  fingerprint-checked key and downgrade the package; a rerun did
+  nothing. Found on the way: installed ROS binaries plan as "already
+  installed", so recording and replay map them to their `ros-<d>-*`
+  package too (otherwise the next build dropped their versions).
 
 ### 11.4 Shared artifact cache (after 11.1–11.3)
 
@@ -61,3 +71,11 @@ artifact cache.
 - [ ] `rosup cache push/pull`, `[cache] remote`; HTTP/S3 or OCI.
 - [ ] A published cache of `--source` distros for Debian 12/13, Fedora,
   RHEL arm64.
+
+### 11.5 ROS Central Registry checksums (optional)
+
+- [ ] For Lyrical source deps whose version has an RCR module, record
+  the `integrity` of `modules/<pkg>/<ver>.rcr.*/source.json` (sha256 of
+  the GitHub archive of the same ros2-gbp release tag) in the lock, and
+  allow a verified tarball download instead of a clone. Best effort:
+  Lyrical only, the RCR lags rosdistro syncs; always falls back to git.

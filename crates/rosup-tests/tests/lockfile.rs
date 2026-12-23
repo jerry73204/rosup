@@ -247,3 +247,104 @@ fn each_platform_gets_its_section_without_churn() {
     again.args(["resolve"]).assert().success();
     assert_eq!(lock_text(&proj), both);
 }
+
+/// A snapshot server directory holding `pkg` at `version` in the
+/// `<date>` snapshot of humble for jammy/amd64.
+fn snapshot_server(root: &std::path::Path, date: &str, pkg: &str, version: &str) {
+    let dir = root.join(format!(
+        "humble/{date}/ubuntu/dists/jammy/main/binary-amd64"
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Packages"),
+        format!("Package: {pkg}\nVersion: {version}\nArchitecture: amd64\n\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn locked_binaries_are_replayed_from_the_snapshot() {
+    let te = TestEnv::new().with_cache();
+    let proj = project(&["rclcpp"]);
+    let old = "16.0.13-1jammy.20261101.120000";
+    rosup(&te, &proj)
+        .env("ROSUP_ROSDISTRO_SYNC", "humble/2026-11-16")
+        .env("FAKE_DPKG_VERSIONS", format!("ros-humble-rclcpp={old}"))
+        .args(["resolve"])
+        .assert()
+        .success();
+    let lock = lock_text(&proj);
+    assert!(lock.contains("sync = \"humble/2026-11-16\""), "{lock}");
+    assert!(
+        lock.contains(&format!("ros-humble-rclcpp = \"{old}\"")),
+        "{lock}"
+    );
+
+    // apt has moved on; the snapshot of the sync still has the old build.
+    let server = TempDir::new().unwrap();
+    snapshot_server(server.path(), "2026-11-16", "ros-humble-rclcpp", old);
+    let key = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../rosup-core/tests/fixtures/snapshot/ros-snapshots.asc");
+    rosup(&te, &proj)
+        .env(
+            "FAKE_DPKG_VERSIONS",
+            "ros-humble-rclcpp=16.0.14-1jammy.20261222.090000",
+        )
+        .env("ROSUP_ROS_SNAPSHOT_URL", server.path())
+        .env("ROSUP_ROS_SNAPSHOT_KEY_URL", &key)
+        .args(["resolve", "--locked", "--yes"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "from the ROS snapshot of 2026-11-16",
+        ));
+    let sudo: Vec<String> = te
+        .sudo_calls()
+        .into_iter()
+        .map(|c| c.args.join(" "))
+        .collect();
+    assert!(
+        sudo.iter()
+            .any(|c| c.starts_with("gpg --batch --yes --dearmor -o ")),
+        "{sudo:?}"
+    );
+    assert!(
+        sudo.iter().any(|c| c.starts_with("install -m 644 ")
+            && c.ends_with("sources.list.d/ros2-snapshot-humble-2026-11-16.sources")),
+        "{sudo:?}"
+    );
+    assert!(sudo.iter().any(|c| c == "apt-get update"), "{sudo:?}");
+    let last = sudo.last().unwrap();
+    assert!(
+        last.contains("--allow-downgrades") && last.ends_with(&format!("ros-humble-rclcpp={old}")),
+        "{sudo:?}"
+    );
+}
+
+#[test]
+fn locked_binaries_without_a_snapshot_fall_back_to_source() {
+    let te = TestEnv::new().with_cache();
+    let proj = project(&["rclcpp"]);
+    rosup(&te, &proj)
+        .env("ROSUP_ROSDISTRO_SYNC", "humble/2026-11-16")
+        .env("FAKE_DPKG_VERSIONS", "ros-humble-rclcpp=16.0.13-1jammy.1")
+        .args(["resolve"])
+        .assert()
+        .success();
+    let server = TempDir::new().unwrap();
+    std::fs::create_dir_all(server.path().join("humble")).unwrap();
+    rosup(&te, &proj)
+        .env("FAKE_DPKG_VERSIONS", "ros-humble-rclcpp=16.0.14-1jammy.2")
+        .env("ROSUP_ROS_SNAPSHOT_URL", server.path())
+        .args(["resolve", "--locked", "--yes"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "no ROS snapshot from humble/2026-11-16 on",
+        ));
+    assert!(
+        te.sudo_calls()
+            .iter()
+            .all(|c| !c.args.join(" ").contains("snapshot"))
+    );
+}

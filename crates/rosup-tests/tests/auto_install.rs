@@ -65,7 +65,13 @@ fn build_skips_installed_binary_dep() {
         .success();
 
     assert!(te.sudo_calls().is_empty(), "nothing to install");
-    assert_eq!(te.dpkg_query_calls().len(), 1);
+    // One installed check; the lock records the version with another query.
+    let status_checks = te
+        .dpkg_query_calls()
+        .into_iter()
+        .filter(|c| c.args.iter().any(|a| a.contains("${Status}")))
+        .count();
+    assert_eq!(status_checks, 1);
     assert_eq!(te.colcon_calls().len(), 1);
 }
 
