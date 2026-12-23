@@ -116,7 +116,9 @@ fn check_known_distro(d: &str, project: Option<&Project>) -> Result<()> {
     if let Ok(list) = distro::load_index(&cache_dir()?, index_of(project).as_deref(), false, false)
     {
         match list.iter().find(|x| x.name == d) {
-            None => bail!("{}", distro::DistroError::Unknown(d.to_owned())),
+            None => {
+                bail!("{}", distro::DistroError::Unknown(d.to_owned()));
+            }
             Some(info) if info.is_eol() => eprintln!("warning: {d} is end-of-life"),
             _ => {}
         }
