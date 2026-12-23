@@ -62,7 +62,13 @@ artifact cache.
   installed", so recording and replay map them to their `ros-<d>-*`
   package too (otherwise the next build dropped their versions).
 
-### 11.4 Shared artifact cache (after 11.1–11.3)
+### 11.4 Shared artifact cache — DEFERRED
+
+Decided 2026-12-23: deferred until there is a complete design for the
+supply-chain risk of downloading built code (who may publish, signing
+and key distribution, verification against sources, revocation,
+mirroring). The study in `reproducible-locks.md` section 3 stays the
+starting point.
 
 - [ ] Portable build key (platform id, compiler, source URL + commit,
   system package versions behind rosdep keys).

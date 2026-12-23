@@ -192,4 +192,9 @@ OS release and architecture could share builds, and a published cache of
 `--source` distros for the common non-Ubuntu platforms (Debian 12/13,
 Fedora, RHEL arm64) would remove the 10–15 minute first build there. It
 needs the portable key and relocation first; until then the cache stays
-local. Planned as phase 11.4, after the lock work.
+local.
+
+**Deferred (2026-12-23)** until a complete design addresses the
+supply-chain risk: who may publish entries, signing and how trusted keys
+are distributed and rotated, verifying entries against their sources
+(reproducible rebuilds), revoking a bad entry, and mirroring.
