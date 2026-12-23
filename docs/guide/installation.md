@@ -4,14 +4,22 @@
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jerry73204/rosup/main/install.sh | sh
-rosup distro install jazzy                 # adds the ROS apt repository, installs ROS (sudo)
-sudo apt-get install ros-dev-tools         # colcon, rosdep, compilers, git
-sudo rosdep init && rosdep update
+rosup distro install jazzy
 ```
 
 Use the distro of your Ubuntu release: Humble on 22.04, Jazzy on 24.04,
-Lyrical on 26.04. If ROS 2 is installed already, skip `rosup distro
-install`; rosup finds it.
+Lyrical on 26.04. `rosup distro install` does each of these only when it is
+missing, so it is safe to run again, also on a machine where ROS is
+installed already:
+
+1. adds the ROS apt repository (the official `ros2-apt-source` package);
+2. installs `ros-<distro>-ros-base`, unless the distro is found already;
+3. installs `ros-dev-tools` (colcon, rosdep, vcstool, compilers, cmake,
+   git), unless colcon and rosdep are already on `PATH`;
+4. runs `sudo rosdep init` and `rosdep update`.
+
+It asks once before the steps that need sudo (`--yes` skips the question).
+`--no-tools` stops after step 2.
 
 ## Requirements
 
@@ -67,15 +75,17 @@ The first distro you install becomes the default for `rosup new` and
 
 ## Set up colcon and rosdep
 
-Both come from the ROS 2 apt repository. rosdep needs its database once
-per machine; without it rosup cannot tell which system packages your
-dependencies are.
+`rosup distro install` does this (above). By hand, for example with
+`--no-tools` or a distro installed another way:
 
 ```sh
 sudo apt-get install ros-dev-tools   # or: python3-colcon-common-extensions python3-rosdep
 sudo rosdep init
 rosdep update
 ```
+
+rosdep needs its database once per machine; without it rosup cannot tell
+which system packages your dependencies are.
 
 ## Shell completions
 

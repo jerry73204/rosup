@@ -13,11 +13,41 @@ fn core_fixture(rel: &str) -> PathBuf {
         .join(rel)
 }
 
-/// A TestEnv whose rosdistro index is the trimmed fixture.
+/// A TestEnv whose rosdistro index is the trimmed fixture, with rosdep
+/// initialised and updated (colcon and rosdep are shims on PATH).
 fn index_env() -> (TestEnv, String) {
+    let (env, index) = fresh_env();
+    rosdep_ready(&env);
+    (env, index)
+}
+
+/// Like [`index_env`], but rosdep has never been initialised or updated.
+fn fresh_env() -> (TestEnv, String) {
     let env = TestEnv::new().with_cache();
     let index = core_fixture("distro/index-v4.yaml").display().to_string();
     (env, index)
+}
+
+/// What `sudo rosdep init` and `rosdep update` leave behind.
+fn rosdep_ready(env: &TestEnv) {
+    let lists = env.home.path().join("rosdep-sources.list.d");
+    fs::create_dir_all(&lists).unwrap();
+    fs::write(lists.join("20-default.list"), "").unwrap();
+    let cache = env.home.path().join(".ros/rosdep");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("sources.cache"), "").unwrap();
+}
+
+/// A PATH holding the shims rosup's distro install calls, but no colcon:
+/// a host where the development tools are missing.
+fn path_without_colcon(dir: &Path) -> PathBuf {
+    let bin = dir.join("bin-no-colcon");
+    fs::create_dir_all(&bin).unwrap();
+    let shims = rosup_tests::shims::shim_dir();
+    for tool in ["sudo", "apt-cache", "dpkg-query", "rosdep"] {
+        std::os::unix::fs::symlink(shims.join(tool), bin.join(tool)).unwrap();
+    }
+    bin
 }
 
 #[test]
@@ -666,4 +696,84 @@ fn package_selects_members() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("not a workspace member"));
+}
+
+#[test]
+fn distro_install_sets_up_tools_and_rosdep_once() {
+    let (env, index) = fresh_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    serve_apt_source(&env, "jammy");
+    let path = path_without_colcon(dir.path());
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .env("PATH", &path)
+        .env("FAKE_APT_CANDIDATE_AFTER_UPDATE", "0.10.0-1jammy")
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Installed ros-dev-tools"));
+    let sudo: Vec<Vec<String>> = env.sudo_calls().into_iter().map(|c| c.args).collect();
+    assert_eq!(sudo.len(), 4, "{sudo:?}");
+    assert_eq!(sudo[0][..2], ["dpkg", "-i"], "{sudo:?}");
+    assert_eq!(sudo[1], ["apt-get", "update"]);
+    assert_eq!(
+        sudo[2][sudo[2].len() - 2..],
+        ["ros-humble-ros-base", "ros-dev-tools"],
+        "{sudo:?}"
+    );
+    assert_eq!(sudo[3], ["rosdep", "init"]);
+    let rosdep: Vec<Vec<String>> = env.calls("rosdep").into_iter().map(|c| c.args).collect();
+    assert_eq!(rosdep, [["update"]]);
+
+    // Everything in place now: a second run does nothing.
+    rosdep_ready(&env);
+    fs::create_dir_all(dir.path().join("ros/humble")).unwrap();
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("ros"))
+        .env("PATH", &path)
+        .env("FAKE_DPKG_INSTALLED", "ros-dev-tools")
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("colcon and rosdep are ready"));
+    assert_eq!(env.sudo_calls().len(), 4);
+    assert_eq!(env.calls("rosdep").len(), 1);
+}
+
+#[test]
+fn distro_install_on_an_installed_distro_only_sets_up_rosdep() {
+    let (env, index) = fresh_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    // humble is in the fake distro root; colcon and rosdep are on PATH.
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("already installed"));
+    let sudo: Vec<Vec<String>> = env.sudo_calls().into_iter().map(|c| c.args).collect();
+    assert_eq!(sudo, [["rosdep", "init"]]);
+    let rosdep: Vec<Vec<String>> = env.calls("rosdep").into_iter().map(|c| c.args).collect();
+    assert_eq!(rosdep, [["update"]]);
+}
+
+#[test]
+fn distro_install_no_tools_installs_only_the_distro() {
+    let (env, index) = fresh_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = path_without_colcon(dir.path());
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .env("PATH", &path)
+        .env("FAKE_APT_CANDIDATE", "0.10.0-1jammy")
+        .args(["distro", "install", "humble", "--yes", "--no-tools"])
+        .assert()
+        .success();
+    let sudo: Vec<Vec<String>> = env.sudo_calls().into_iter().map(|c| c.args).collect();
+    assert_eq!(sudo.len(), 1, "{sudo:?}");
+    assert_eq!(sudo[0].last().unwrap(), "ros-humble-ros-base");
+    assert!(env.calls("rosdep").is_empty());
 }

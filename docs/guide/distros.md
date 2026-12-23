@@ -2,7 +2,7 @@
 
 ```sh
 rosup distro list                    # distros, status, what is installed; * = default
-rosup distro install jazzy           # sudo apt-get install ros-jazzy-ros-base
+rosup distro install jazzy           # ROS, colcon, rosdep; only what is missing
 rosup distro install jazzy --archive # official binary archive, no root
 rosup distro default jazzy           # used by rosup new / init without --ros-distro
 rosup distro remove jazzy            # only distros installed with --archive
@@ -16,7 +16,11 @@ rosup distro remove jazzy            # only distros installed with --archive
   by installing the official `ros2-apt-source` package for your Ubuntu
   release. That package owns the repository's signing key and updates it
   with the rest of the system, so a key change by the ROS project needs
-  nothing from you or rosup.
+  nothing from you or rosup. It also installs `ros-dev-tools` (colcon,
+  rosdep, compilers) unless colcon and rosdep are on `PATH`, and runs
+  `sudo rosdep init` and `rosdep update` if they were never run.
+  Every step is skipped when already done, so rerunning is safe;
+  `--no-tools` installs the distro only.
 - **`--archive`** downloads the release archive the ROS project publishes
   on GitHub and unpacks it into `~/.local/share/rosup/distros/<distro>`.
   No root needed; useful on shared machines and in containers. System

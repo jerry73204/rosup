@@ -580,11 +580,73 @@ pub fn not_built_for(distro: &str, platform: &Platform) -> DistroError {
     ))
 }
 
-/// `sudo apt-get install` the base packages of `distro`.
-pub fn install_apt(distro: &str, yes: bool) -> Result<(), DistroError> {
-    let package = apt_package(distro);
+/// The ROS package with the development tools rosup uses: colcon, rosdep,
+/// vcstool, bloom, and (through `ros-build-essential`) compilers, cmake
+/// and git.
+pub const DEV_TOOLS_PACKAGE: &str = "ros-dev-tools";
+
+/// Whether a Debian package is installed (`dpkg-query`).
+pub fn dpkg_installed(package: &str) -> bool {
+    crate::resolver::rosdep::is_system_package_installed("apt", package).unwrap_or(false)
+}
+
+/// Whether `program` is an executable on `PATH`.
+pub fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            let path = dir.join(program);
+            path.is_file()
+                && std::fs::metadata(&path).is_ok_and(|m| {
+                    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+                })
+        })
+    })
+}
+
+/// colcon and rosdep are available: `ros-dev-tools` is installed, or both
+/// are on `PATH` (installed with pip or another way).
+pub fn dev_tools_present() -> bool {
+    dpkg_installed(DEV_TOOLS_PACKAGE) || (on_path("colcon") && on_path("rosdep"))
+}
+
+/// `sudo rosdep init` has been run: the system source lists exist.
+pub fn rosdep_initialised() -> bool {
+    let dir = std::env::var_os(crate::resolver::rosdep_sources::SYSTEM_SOURCES_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(crate::resolver::rosdep_sources::SYSTEM_SOURCES_DIR));
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// `rosdep update` has been run for this user: its cache exists
+/// (`$ROS_HOME/rosdep/sources.cache`, default `~/.ros`).
+pub fn rosdep_updated() -> bool {
+    let ros_home = std::env::var_os("ROS_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".ros")));
+    ros_home.is_some_and(|h| h.join("rosdep/sources.cache").exists())
+}
+
+/// `sudo rosdep init`.
+pub fn rosdep_init() -> Result<(), DistroError> {
+    sudo(&["rosdep", "init"], "rosdep init")
+}
+
+/// `rosdep update`, as the current user.
+pub fn rosdep_update() -> Result<(), DistroError> {
+    let status = Command::new("rosdep")
+        .arg("update")
+        .status()
+        .map_err(|e| DistroError::Spawn("rosdep".into(), e))?;
+    if !status.success() {
+        return Err(DistroError::Command("rosdep update".into(), status));
+    }
+    Ok(())
+}
+
+/// `sudo apt-get install` `packages` (the base of a distro, the tools).
+pub fn install_apt(packages: &[String], yes: bool) -> Result<(), DistroError> {
     let mut cmd = crate::resolver::rosdep::apt_get_install(yes);
-    cmd.arg(&package);
+    cmd.args(packages);
     let status = cmd
         .status()
         .map_err(|e| DistroError::Spawn("sudo apt-get".into(), e))?;

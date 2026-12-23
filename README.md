@@ -30,10 +30,13 @@ This puts the prebuilt binary in `~/.local/bin` (Linux x86_64 and arm64,
 no root). Then set up ROS on a new Ubuntu system:
 
 ```sh
-rosup distro install jazzy                 # adds the ROS apt repository, installs ROS (sudo)
-sudo apt-get install ros-dev-tools         # colcon, rosdep, compilers, git
-sudo rosdep init && rosdep update
+rosup distro install jazzy
 ```
+
+It adds the ROS apt repository, installs ROS, colcon, rosdep and the
+compilers (`ros-dev-tools`), and initialises rosdep, asking once before
+anything that needs sudo. It only does what is missing, so it is safe to
+run again.
 
 Use Humble on Ubuntu 22.04, Jazzy on 24.04, Lyrical on 26.04; an existing
 ROS install is used as it is. From source: `cargo install rosup --locked`.

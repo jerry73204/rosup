@@ -68,8 +68,20 @@ no warning (no network call is made for it).
 `share/ros_environment`). Found anywhere, it does nothing; `rosup distro
 list` shows the same locations.
 
-Otherwise it runs `sudo apt-get install ros-<d>-ros-base` — like binary
-dependency installs it needs a TTY to prompt on, or `--yes`. Before that,
+The command is idempotent: each step checks the host first and is skipped
+when done, so a second run prints one status line and needs no sudo.
+
+| Step | Skipped when |
+|---|---|
+| `ros-<d>-ros-base` | the distro is found (above) |
+| `ros-dev-tools` | it is installed, or `colcon` and `rosdep` are both on `PATH` |
+| ROS apt repository | neither package above needs it |
+| `sudo rosdep init` | the system source lists (`/etc/ros/rosdep/sources.list.d`) have files |
+| `rosdep update` (as the user) | `$ROS_HOME/rosdep/sources.cache` (default `~/.ros`) exists |
+
+Packages are installed in one `sudo apt-get install`, which like binary
+dependency installs needs a TTY to prompt on, or `--yes`. `--no-tools`
+skips the tools and rosdep steps; they run on Ubuntu hosts only. Before that,
 `plan_apt` checks `apt-cache policy ros-<d>-ros-base`. Without a candidate:
 
 | Host state | Action |

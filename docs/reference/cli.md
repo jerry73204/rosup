@@ -784,7 +784,7 @@ Find, install, and select ROS distros (`docs/dev/design/toolchain.md`).
 
 ```
 rosup distro list [--refresh] [--offline]
-rosup distro install <distro> [--archive] [-y]
+rosup distro install <distro> [--archive] [--no-tools] [-y]
 rosup distro default [<distro>]
 rosup distro remove <distro>
 ```
@@ -795,8 +795,14 @@ rosup distro remove <distro>
   `/opt/ros/<d>`, archive installs, the project's `[resolve] distro-prefix`
   and the distro sourced in the shell (`ROS_DISTRO` with its prefix in
   `AMENT_PREFIX_PATH`).
-- `install` — does nothing when the distro is found in any of those places.
-  Otherwise `sudo apt-get install ros-<d>-ros-base` (needs a TTY or `-y`).
+- `install` — brings the distro and its tools to a working state, doing
+  only the missing steps (rerunning changes nothing): `ros-<d>-ros-base`
+  unless the distro is found in any of those places; `ros-dev-tools`
+  unless `ros-dev-tools` is installed or `colcon` and `rosdep` are on
+  `PATH`; `sudo rosdep init` unless `/etc/ros/rosdep/sources.list.d` has
+  files; `rosdep update` unless `~/.ros/rosdep/sources.cache` exists.
+  Packages go in one `sudo apt-get install` (needs a TTY or `-y`);
+  `--no-tools` skips the tools and rosdep steps, which are Ubuntu-only.
   When apt has no candidate: without the ROS apt repository it installs the
   `ros2-apt-source` package of the latest release for this Ubuntu release
   (asks first unless `-y`) and runs `apt-get update`; with `ros2-apt-source`

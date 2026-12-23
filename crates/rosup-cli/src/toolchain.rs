@@ -38,6 +38,10 @@ pub enum DistroAction {
         /// asking first
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Install only the distro: skip ros-dev-tools (colcon, rosdep,
+        /// compilers) and rosdep init / update
+        #[arg(long)]
+        no_tools: bool,
     },
     /// Show or set the distro `rosup new` and `rosup init` use when none is
     /// given
@@ -148,7 +152,8 @@ pub fn cmd_distro(action: DistroAction) -> Result<()> {
             distro,
             archive,
             yes,
-        } => distro_install(&distro, archive, yes),
+            no_tools,
+        } => distro_install(&distro, archive, yes, !no_tools),
         DistroAction::Default { distro: Some(d) } => {
             distro::set_default_distro(&d)?;
             println!("Default distro set to {d}.");
@@ -209,7 +214,7 @@ fn distro_list(refresh: bool, offline: bool) -> Result<()> {
     Ok(())
 }
 
-fn distro_install(d: &str, archive: bool, yes: bool) -> Result<()> {
+fn distro_install(d: &str, archive: bool, yes: bool, tools: bool) -> Result<()> {
     // The index tells unknown names apart from typos; skip the check when it
     // cannot be read (offline, custom index without the distro list).
     let project = current_project();
@@ -231,12 +236,12 @@ fn distro_install(d: &str, archive: bool, yes: bool) -> Result<()> {
     }
     let configured = configured_prefix(project.as_ref(), d);
     let state = distro::find_install(d, configured.as_deref());
-    if let Some(p) = state.path() {
-        println!("{d} is already installed at {}.", p.display());
-        return Ok(());
-    }
     let platform = distro::host_platform();
     if archive {
+        if let Some(p) = state.path() {
+            println!("{d} is already installed at {}.", p.display());
+            return Ok(());
+        }
         if !platform.ubuntu {
             bail!("{}", distro::unsupported_host(d, &platform));
         }
@@ -251,41 +256,133 @@ fn distro_install(d: &str, archive: bool, yes: bool) -> Result<()> {
             prefix.display()
         );
     } else {
-        let package = distro::apt_package(d);
-        let interactive = std::io::stdin().is_terminal();
-        let plan = distro::plan_apt(d, &platform)?;
-        if !yes && !interactive {
-            bail!("installing {package} needs sudo; rerun with --yes (no TTY to prompt on)");
-        }
-        match plan {
-            distro::AptPlan::Ready => {}
-            distro::AptPlan::Update => {
-                println!("Updating the apt package lists ...");
-                distro::apt_update()?;
-            }
-            distro::AptPlan::AddRepo => {
-                println!(
-                    "{package} needs the ROS 2 apt repository, which is not set up. rosup \
-                     will install the {} package for Ubuntu {} (it adds the repository and \
-                     its signing key) and run `apt-get update`, both with sudo.",
-                    distro::APT_SOURCE_PACKAGE,
-                    platform.codename
-                );
-                if !yes && !confirm("Set up the ROS 2 apt repository?")? {
-                    bail!("cancelled; nothing was changed");
-                }
-                distro::setup_apt_repo(&platform)?;
-            }
-        }
-        if plan != distro::AptPlan::Ready && distro::apt_candidate(&package).is_none() {
-            bail!("{}", distro::not_built_for(d, &platform));
-        }
-        distro::install_apt(d, yes)?;
-        println!("Installed {d}.");
+        install_with_apt(d, &state, &platform, yes, tools)?;
     }
     if distro::default_distro().is_none() {
         distro::set_default_distro(d)?;
         println!("Default distro set to {d}.");
+    }
+    Ok(())
+}
+
+/// `rosup distro install` without `--archive`: bring the distro, the
+/// development tools and rosdep to a working state, doing only the steps
+/// that are not done yet. Running it again changes nothing.
+fn install_with_apt(
+    d: &str,
+    state: &InstallState,
+    platform: &distro::Platform,
+    yes: bool,
+    tools: bool,
+) -> Result<()> {
+    let base = distro::apt_package(d);
+    let need_base = state.path().is_none();
+    // Tools are managed with apt on Ubuntu only; elsewhere a found distro is
+    // all `install` reports.
+    let tools = tools && platform.ubuntu;
+    let need_tools = tools && !distro::dev_tools_present();
+    let need_init = tools && !distro::rosdep_initialised();
+    let need_update = tools && !distro::rosdep_updated();
+
+    let mut packages: Vec<String> = Vec::new();
+    let mut plan = distro::AptPlan::Ready;
+    if need_base {
+        plan = distro::plan_apt(d, platform)?;
+        packages.push(base.clone());
+    }
+    if need_tools {
+        packages.push(distro::DEV_TOOLS_PACKAGE.to_owned());
+        if plan == distro::AptPlan::Ready
+            && distro::apt_candidate(distro::DEV_TOOLS_PACKAGE).is_none()
+        {
+            plan = match distro::apt_repo() {
+                distro::AptRepo::AptSource => distro::AptPlan::Update,
+                distro::AptRepo::Legacy(file) => bail!("{}", distro::legacy_repo_help(&file)),
+                distro::AptRepo::Missing => distro::AptPlan::AddRepo,
+            };
+        }
+    }
+
+    if packages.is_empty() && !need_init && !need_update {
+        let at = state
+            .path()
+            .map(|p| format!(" at {}", p.display()))
+            .unwrap_or_default();
+        if tools {
+            println!("{d} is already installed{at}; colcon and rosdep are ready.");
+        } else {
+            println!("{d} is already installed{at}.");
+        }
+        return Ok(());
+    }
+    if let Some(p) = state.path() {
+        println!("{d} is already installed at {}.", p.display());
+    }
+
+    let needs_sudo = !packages.is_empty() || need_init;
+    if needs_sudo && !yes && !std::io::stdin().is_terminal() {
+        bail!(
+            "installing {} needs sudo; rerun with --yes (no TTY to prompt on)",
+            if packages.is_empty() {
+                "rosdep's sources".to_owned()
+            } else {
+                packages.join(" ")
+            }
+        );
+    }
+    match plan {
+        distro::AptPlan::Ready => {}
+        distro::AptPlan::Update => {
+            println!("Updating the apt package lists ...");
+            distro::apt_update()?;
+        }
+        distro::AptPlan::AddRepo => {
+            println!(
+                "{} needs the ROS 2 apt repository, which is not set up. rosup will \
+                 install the {} package for Ubuntu {} (it adds the repository and its \
+                 signing key) and run `apt-get update`, both with sudo.",
+                packages.join(" and "),
+                distro::APT_SOURCE_PACKAGE,
+                platform.codename
+            );
+            if !yes && !confirm("Set up the ROS 2 apt repository?")? {
+                bail!("cancelled; nothing was changed");
+            }
+            distro::setup_apt_repo(platform)?;
+        }
+    }
+    if plan != distro::AptPlan::Ready {
+        if need_base && distro::apt_candidate(&base).is_none() {
+            bail!("{}", distro::not_built_for(d, platform));
+        }
+        if need_tools && distro::apt_candidate(distro::DEV_TOOLS_PACKAGE).is_none() {
+            bail!(
+                "{} is not available for Ubuntu {} {}",
+                distro::DEV_TOOLS_PACKAGE,
+                platform.codename,
+                platform.arch
+            );
+        }
+    }
+    if !packages.is_empty() {
+        distro::install_apt(&packages, yes)?;
+        if need_base {
+            println!("Installed {d}.");
+        }
+        if need_tools {
+            println!(
+                "Installed {} (colcon, rosdep, compilers).",
+                distro::DEV_TOOLS_PACKAGE
+            );
+        }
+    }
+    if need_init {
+        println!("Initialising rosdep (sudo rosdep init) ...");
+        distro::rosdep_init()?;
+    }
+    if need_update {
+        println!("Updating rosdep's database (rosdep update) ...");
+        distro::rosdep_update()?;
     }
     Ok(())
 }
