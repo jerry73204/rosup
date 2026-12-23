@@ -15,15 +15,17 @@ orders the open items across phases.
 | [7](7-testing.md) | Testing: harness, edge cases, native compatibility suite | Done |
 | [8](8-repositories.md) | Repositories: several package sources with priority, scope, pins, shadowing | Done |
 | [9](9-real-world.md) | Real-world fixes: findings from Autoware, AutoSDV, a golf-cart stack and nav2 | Done |
-| [10](10-platforms.md) | Platforms beyond Ubuntu: RHEL/Fedora via dnf, Debian and hosts without binaries via a source-built base | Open |
+| [10](10-platforms.md) | Platforms beyond Ubuntu: RHEL/Fedora via dnf, `distro install --source` for hosts without binaries | 10.1–10.3 done |
+| [11](11-reproducible-locks.md) | Reproducible locks: per-platform sections, snapshot replay, shared-cache study | Open |
 
 ## Roadmap
 
 Open items in suggested order. Items on the same line are independent.
 
-1. 10.1 platform model and hints.
-2. 10.2 RHEL and Fedora · 10.3 no-base mode (independent).
-3. 10.4 `.rpm` packages, CI containers.
+1. 11.2 sync recording and pinned resolution → 11.3 snapshot binaries.
+2. 11.4 shared artifact cache (per platform).
+3. 10.4–10.6 (later): projects without a base, `.rpm`, CI containers,
+   conda.
 
 Decided 2026-12-14:
 

@@ -24,10 +24,19 @@ the locked version, `--locked` builds the locked version from its release
 tag instead, together with any ROS packages that sit between it and other
 binaries, so nothing mixes ABIs.
 
+### Several platforms
+
+When the team builds on more than one platform (Ubuntu and Debian, say),
+the lock keeps a section per platform for the dependencies that resolve
+differently there; everything else is shared. Run `rosup resolve` once on
+each platform and commit the result. Afterwards nobody rewrites anyone
+else's entries, and `--locked` on a platform the lock has no section for
+says so instead of guessing.
+
 ## CI
 
 ```sh
-cargo install rosup --locked
+curl -fsSL https://raw.githubusercontent.com/jerry73204/rosup/main/install.sh | sh
 rosup resolve -y --locked     # install system packages, fetch locked sources
 rosup build --locked
 rosup test --locked

@@ -3127,6 +3127,14 @@ fn verify_lock(project: &Project, expected: Option<&Lockfile>) -> Result<()> {
             lockfile::FILE_NAME
         );
     };
+    if !current.platform_recorded {
+        color_eyre::eyre::bail!(
+            "{} has no entry for this platform ({})\nhint: run `rosup resolve` on this \
+             platform to add one, and commit the result",
+            lockfile::FILE_NAME,
+            current.platform
+        );
+    }
     let Some(expected) = expected else {
         return Ok(());
     };

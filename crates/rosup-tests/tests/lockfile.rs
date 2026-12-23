@@ -201,3 +201,49 @@ fn members_only_workspace_still_gets_a_lock() {
     assert!(lock.contains("name = \"pkg_a\""));
     assert!(!lock.contains("[[dependency]]"));
 }
+
+#[test]
+fn each_platform_gets_its_section_without_churn() {
+    let te = TestEnv::new().with_cache();
+    let proj = project(&["rclcpp", "solo_pkg"]);
+    // TestEnv's host is ubuntu:jammy:amd64.
+    rosup(&te, &proj).args(["resolve"]).assert().success();
+    let ubuntu_only = lock_text(&proj);
+    assert!(
+        ubuntu_only.contains("id = \"ubuntu-jammy-amd64\""),
+        "{ubuntu_only}"
+    );
+
+    // Another platform: --locked refuses until it has its own section.
+    let debian = |cmd: &mut assert_cmd::Command| {
+        cmd.env("ROSUP_HOST_PLATFORM", "debian:bookworm:arm64");
+    };
+    let mut locked = rosup(&te, &proj);
+    debian(&mut locked);
+    locked
+        .args(["build", "--locked"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "rosup.lock has no entry for this platform (debian-bookworm-arm64)",
+        ));
+    assert!(te.colcon_calls().is_empty());
+
+    let mut resolve = rosup(&te, &proj);
+    debian(&mut resolve);
+    resolve.args(["resolve"]).assert().success();
+    let both = lock_text(&proj);
+    assert!(both.contains("id = \"debian-bookworm-arm64\""), "{both}");
+    assert!(both.contains("id = \"ubuntu-jammy-amd64\""), "{both}");
+
+    // Resolving again on either platform leaves the file alone.
+    rosup(&te, &proj)
+        .args(["resolve", "--check"])
+        .assert()
+        .success();
+    rosup(&te, &proj).args(["resolve"]).assert().success();
+    let mut again = rosup(&te, &proj);
+    debian(&mut again);
+    again.args(["resolve"]).assert().success();
+    assert_eq!(lock_text(&proj), both);
+}

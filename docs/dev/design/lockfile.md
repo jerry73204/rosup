@@ -1,6 +1,6 @@
 # Lockfile — `rosup.lock`
 
-> **Status:** Implemented (Phase 2.9). `crates/rosup-core/src/lockfile.rs`,
+> **Status:** Implemented (Phase 2.9; platforms in Phase 11.1). `crates/rosup-core/src/lockfile.rs`,
 > CLI wiring in `crates/rosup-cli/src/main.rs` (`plan_project`,
 > `resolve_deps`, `check_lockfile`).
 
@@ -69,6 +69,47 @@ version = "1.1.18"
 
 Entries are sorted by name; the file is rewritten only when its content
 changes, so it diffs cleanly.
+
+### Platforms (format version 2, Phase 11.1)
+
+How a dependency is satisfied can differ by platform (a binary on Ubuntu,
+a release source on Debian, where no ROS binaries exist). The file holds
+the dependencies that are equal on every recorded platform in the shared
+`[[dependency]]` list, then one `[[platform]]` section per platform
+(`id = "<os>-<codename or version>-<arch>"`) with only that platform's
+differing `[[platform.dependency]]` entries:
+
+```toml
+[[platform]]
+id = "debian-bookworm-arm64"
+
+[[platform.dependency]]
+name = "rclcpp"
+source = "release"
+url = "https://github.com/ros2-gbp/rclcpp-release.git"
+ref = "release/humble/rclcpp/16.0.13-1"
+commit = "def456"
+
+[[platform]]
+id = "ubuntu-jammy-amd64"
+
+[[platform.dependency]]
+name = "rclcpp"
+source = "system"
+```
+
+- Reading gives the view of the current platform: the shared entries with
+  that platform's entries replacing the same names.
+- Writing replaces the current platform's view, keeps the other
+  platforms' views, and recomputes what is shared, so developers on
+  different platforms do not rewrite each other's entries.
+- `--locked` and `--check` on a platform with no section fail with "has
+  no entry for this platform"; a plain `resolve` or `build` there adds
+  the section.
+- Version 1 files (no sections) read as shared entries valid on every
+  platform and are rewritten as version 2.
+
+See `reproducible-locks.md`.
 
 ## How the lock is applied
 

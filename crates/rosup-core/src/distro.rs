@@ -375,6 +375,28 @@ impl Family {
     }
 }
 
+impl Platform {
+    /// `<os>-<codename or major version>-<arch>`, e.g. `ubuntu-noble-amd64`,
+    /// `almalinux-9-amd64`: the key of a platform's section in `rosup.lock`.
+    pub fn id(&self) -> String {
+        let release = if self.codename.is_empty() {
+            &self.version
+        } else {
+            &self.codename
+        };
+        let os = if self.os.is_empty() {
+            "unknown"
+        } else {
+            &self.os
+        };
+        if release.is_empty() {
+            format!("{os}-{}", self.arch)
+        } else {
+            format!("{os}-{release}-{}", self.arch)
+        }
+    }
+}
+
 impl std::fmt::Display for Platform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {} {}", self.os, self.codename, self.arch)

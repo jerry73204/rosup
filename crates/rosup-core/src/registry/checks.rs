@@ -99,6 +99,8 @@ mod tests {
                     repository: None,
                 })
                 .collect(),
+            platform: "ubuntu-jammy-amd64".into(),
+            platform_recorded: true,
         }
     }
 
