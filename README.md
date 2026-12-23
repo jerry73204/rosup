@@ -23,12 +23,21 @@ rosup run my_robot driver
 ## Install
 
 ```sh
-cargo install rosup --locked
+curl -fsSL https://raw.githubusercontent.com/jerry73204/rosup/main/install.sh | sh
 ```
 
-rosup needs Ubuntu, a ROS 2 distro (`rosup distro install jazzy` installs
-one, adding the ROS apt repository if needed, or uses the one you have),
-`colcon`, `rosdep` and `git`. See [Installation](docs/guide/installation.md).
+This puts the prebuilt binary in `~/.local/bin` (Linux x86_64 and arm64,
+no root). Then set up ROS on a new Ubuntu system:
+
+```sh
+rosup distro install jazzy                 # adds the ROS apt repository, installs ROS (sudo)
+sudo apt-get install ros-dev-tools         # colcon, rosdep, compilers, git
+sudo rosdep init && rosdep update
+```
+
+Use Humble on Ubuntu 22.04, Jazzy on 24.04, Lyrical on 26.04; an existing
+ROS install is used as it is. From source: `cargo install rosup --locked`.
+See [Installation](docs/guide/installation.md).
 
 ## Use it on an existing workspace
 

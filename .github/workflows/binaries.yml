@@ -1,0 +1,82 @@
+name: Binaries
+
+# Build Linux binaries of rosup and attach them to the GitHub release of a
+# `rosup@x.y.z` tag; install.sh downloads them. Run by hand to add binaries
+# to an existing tag.
+
+on:
+  push:
+    tags:
+      - 'rosup@[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag, e.g. rosup@0.3.1'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install zig and cargo-zigbuild
+        run: |
+          pip install ziglang
+          cargo install cargo-zigbuild --locked
+
+      # glibc 2.28: Ubuntu 20.04+, Debian 11+, RHEL 8+.
+      - name: Build
+        run: cargo zigbuild --release --locked -p rosup --target ${{ matrix.target }}.2.28
+
+      - name: Package
+        run: |
+          asset=rosup-${{ matrix.target }}.tar.gz
+          tar -czf "$asset" -C target/${{ matrix.target }}/release rosup
+          sha256sum "$asset" > "$asset.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rosup-${{ matrix.target }}
+          path: rosup-${{ matrix.target }}.tar.gz*
+
+  release:
+    name: Attach to release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "rosup ${TAG#rosup@}" \
+              --notes "Install: \`curl -fsSL https://raw.githubusercontent.com/${GH_REPO}/main/install.sh | sh\`" \
+              --verify-tag
+          fi
+          gh release upload "$TAG" rosup-*.tar.gz rosup-*.tar.gz.sha256 --clobber
