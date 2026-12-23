@@ -15,18 +15,22 @@ orders the open items across phases.
 | [7](7-testing.md) | Testing: harness, edge cases, native compatibility suite | Done |
 | [8](8-repositories.md) | Repositories: several package sources with priority, scope, pins, shadowing | Done |
 | [9](9-real-world.md) | Real-world fixes: findings from Autoware, AutoSDV, a golf-cart stack and nav2 | Done |
+| [10](10-platforms.md) | Platforms beyond Ubuntu: RHEL/Fedora via dnf, Debian and hosts without binaries via a source-built base | Open |
 
 ## Roadmap
 
 Open items in suggested order. Items on the same line are independent.
 
-No open work items.
+1. 10.1 platform model and hints.
+2. 10.2 RHEL and Fedora · 10.3 no-base mode (independent).
+3. 10.4 `.rpm` packages, CI containers.
 
 Decided 2026-12-14:
 
 1. Native engine is the default, with a per-package colcon fallback
    (3.8, done).
-2. Support beyond Ubuntu stays future work.
+2. Support beyond Ubuntu stays future work (superseded 2026-12-23 by
+   phase 10).
 
 Decided 2026-12-19: the overlay lives at `rosup-index/index`, mirrors in the
 `rosup-mirror` organisation (6.6).
