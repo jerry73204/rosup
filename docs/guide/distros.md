@@ -52,9 +52,19 @@ detects such a file and tells you to remove it; the next
 `rosup distro install` replaces it with `ros2-apt-source`. rosup never
 deletes the file itself.
 
+## RHEL and Fedora
+
+On RHEL-like hosts (RHEL, AlmaLinux, Rocky) and Fedora, `rosup distro
+install` uses dnf: it enables EPEL and CRB (RHEL-likes), installs the
+official `ros2-release` RPM (the repository and its key, kept current by
+dnf), and installs `ros-<distro>-ros-base` and `ros-dev-tools`, then sets
+up rosdep, asking once before sudo. ROS publishes RPMs for x86_64 only;
+on arm64 use `--source`. Dependencies of your projects are installed with
+`dnf install` as well.
+
 ## Other platforms: build from source
 
-ROS binaries exist for Ubuntu (and RHEL x86_64). Everywhere else, for
+ROS binaries exist for Ubuntu and RHEL/Fedora x86_64. Everywhere else, for
 example Debian, Fedora, Arch, RHEL on arm64, or Humble on Ubuntu 24.04,
 let rosup build the distro:
 

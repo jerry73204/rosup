@@ -414,6 +414,7 @@ pub fn install_direct(
 
         match installer.as_str() {
             "apt" => install_apt(&system_pkgs, dry_run, yes)?,
+            "dnf" => install_dnf(&system_pkgs, dry_run, yes)?,
             "pip" => install_pip(&system_pkgs, dry_run, yes)?,
             other => {
                 // Fall back to rosdep install for unknown installers.
@@ -458,6 +459,28 @@ fn install_apt(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), Rosdep
     if !status.success() {
         return Err(RosdepError::Other(format!(
             "apt-get install failed for: {}",
+            packages.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn install_dnf(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), RosdepError> {
+    if dry_run {
+        tracing::info!("would run: sudo dnf install {}", packages.join(" "));
+        return Ok(());
+    }
+    let mut cmd = Command::new("sudo");
+    cmd.args(["dnf", "install"]);
+    if yes {
+        cmd.arg("-y");
+    }
+    cmd.args(packages);
+    tracing::info!("installing {} dnf package(s)", packages.len());
+    let status = cmd.status().map_err(RosdepError::Io)?;
+    if !status.success() {
+        return Err(RosdepError::Other(format!(
+            "dnf install failed for: {}",
             packages.join(", ")
         )));
     }

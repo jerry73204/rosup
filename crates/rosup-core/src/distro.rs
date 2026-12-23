@@ -436,7 +436,8 @@ pub fn host_platform() -> Platform {
 /// and its derivatives.
 pub fn unsupported_host(distro: &str, platform: &Platform) -> DistroError {
     DistroError::NotAvailable(format!(
-        "ROS 2 binaries are for Ubuntu, and this host is {platform}. Build {distro} \
+        "rosup installs ROS 2 binaries on Ubuntu and RHEL/Fedora, and this host is \
+         {platform}. Build {distro} \
          from source with `rosup distro install {distro} --source`, or install it the \
          way your platform supports (https://docs.ros.org/en/{distro}/Installation.html) \
          and point projects at it with `distro-prefix = \"<prefix>\"` under [resolve] \
@@ -581,6 +582,77 @@ pub fn apt_update() -> Result<(), DistroError> {
     sudo(&["apt-get", "update"], "apt-get update")
 }
 
+// ── dnf (RHEL, Fedora) ──────────────────────────────────────────────────────
+
+/// The package that owns the ROS 2 RPM repository and its signing key.
+pub const RPM_RELEASE_PACKAGE: &str = "ros2-release";
+
+/// Whether an RPM package is installed (`rpm -q`).
+pub fn rpm_installed(package: &str) -> bool {
+    crate::resolver::rosdep::is_system_package_installed("dnf", package).unwrap_or(false)
+}
+
+/// Whether dnf can install `package` from a configured repository.
+pub fn dnf_available(package: &str) -> bool {
+    Command::new("dnf")
+        .args(["-q", "repoquery", "--available", package])
+        .output()
+        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+/// What adding the ROS RPM repository takes on `platform`, as the commands
+/// rosup runs (all with sudo). RHEL-likes need EPEL and CRB first, as the
+/// ROS RHEL guide says; Fedora needs neither.
+pub fn rpm_repo_steps(platform: &Platform) -> Result<Vec<Vec<String>>, DistroError> {
+    let fedora = platform.os == "fedora";
+    let version = match std::env::var(APT_SOURCE_VERSION_ENV) {
+        Ok(v) => v,
+        Err(_) => latest_apt_source_version()?,
+    };
+    let base = std::env::var(APT_SOURCE_URL_ENV)
+        .unwrap_or_else(|_| format!("{APT_SOURCE_RELEASES}/download"));
+    let rpm = format!(
+        "{base}/{version}/{RPM_RELEASE_PACKAGE}-{version}-1.{}.noarch.rpm",
+        if fedora { "fc" } else { "el" }
+    );
+    let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let mut steps = Vec::new();
+    if !fedora {
+        steps.push(words(&[
+            "dnf",
+            "install",
+            "-y",
+            "epel-release",
+            "dnf-plugins-core",
+        ]));
+        steps.push(words(&["dnf", "config-manager", "--set-enabled", "crb"]));
+    }
+    steps.push(words(&["dnf", "install", "-y", &rpm]));
+    // `-y` also imports the repository key; without it dnf declines the
+    // import and reports a bad signature.
+    steps.push(words(&["dnf", "makecache", "-y"]));
+    Ok(steps)
+}
+
+/// Run `steps` (from [`rpm_repo_steps`]) with sudo.
+pub fn setup_rpm_repo(steps: &[Vec<String>]) -> Result<(), DistroError> {
+    for step in steps {
+        let args: Vec<&str> = step.iter().map(String::as_str).collect();
+        sudo(&args, &step[..2.min(step.len())].join(" "))?;
+    }
+    Ok(())
+}
+
+/// `sudo dnf install` `packages`.
+pub fn install_dnf(packages: &[String], yes: bool) -> Result<(), DistroError> {
+    let mut args = vec!["dnf", "install"];
+    if yes {
+        args.push("-y");
+    }
+    args.extend(packages.iter().map(String::as_str));
+    sudo(&args, "dnf install")
+}
+
 /// The steps that replace a pre-2025 ROS apt source with `ros2-apt-source`.
 pub fn legacy_repo_help(file: &Path) -> String {
     format!(
@@ -657,10 +729,12 @@ pub fn on_path(program: &str) -> bool {
     })
 }
 
-/// colcon and rosdep are available: `ros-dev-tools` is installed, or both
-/// are on `PATH` (installed with pip or another way).
+/// colcon and rosdep are available: both are on `PATH` (installed with
+/// pip or another way), or `ros-dev-tools` is installed (deb or RPM).
 pub fn dev_tools_present() -> bool {
-    dpkg_installed(DEV_TOOLS_PACKAGE) || (on_path("colcon") && on_path("rosdep"))
+    (on_path("colcon") && on_path("rosdep"))
+        || dpkg_installed(DEV_TOOLS_PACKAGE)
+        || rpm_installed(DEV_TOOLS_PACKAGE)
 }
 
 /// `sudo rosdep init` has been run: the system source lists exist.

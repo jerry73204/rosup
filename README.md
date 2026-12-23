@@ -36,7 +36,9 @@ rosup distro install jazzy
 It adds the ROS apt repository, installs ROS, colcon, rosdep and the
 compilers (`ros-dev-tools`), and initialises rosdep, asking once before
 anything that needs sudo. It only does what is missing, so it is safe to
-run again.
+run again. RHEL and Fedora get the same through dnf; on other Linux
+distributions `rosup distro install jazzy --source` builds ROS from
+source.
 
 Use Humble on Ubuntu 22.04, Jazzy on 24.04, Lyrical on 26.04; an existing
 ROS install is used as it is. From source: `cargo install rosup --locked`.

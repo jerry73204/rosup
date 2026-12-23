@@ -272,6 +272,8 @@ fn distro_install(d: &str, archive: bool, yes: bool, tools: bool) -> Result<()> 
              --skip-keys \"cyclonedds fastcdr fastrtps rti-connext-dds-6.0.1 urdfdom_headers\"",
             prefix.display()
         );
+    } else if platform.family == distro::Family::Rhel {
+        install_with_dnf(d, &state, &platform, yes, tools)?;
     } else {
         install_with_apt(d, &state, &platform, yes, tools)?;
     }
@@ -476,6 +478,104 @@ fn ensure_source_tools(platform: &distro::Platform, yes: bool) -> Result<()> {
     Ok(())
 }
 
+/// `rosup distro install` on RHEL-like hosts and Fedora: the dnf
+/// counterpart of [`install_with_apt`]. ROS publishes RPMs for x86_64 only.
+fn install_with_dnf(
+    d: &str,
+    state: &InstallState,
+    platform: &distro::Platform,
+    yes: bool,
+    tools: bool,
+) -> Result<()> {
+    let base = distro::apt_package(d);
+    let need_base = state.path().is_none();
+    let need_tools = tools && !distro::dev_tools_present();
+    let need_init = tools && !distro::rosdep_initialised();
+    let need_update = tools && !distro::rosdep_updated();
+    let mut packages: Vec<String> = Vec::new();
+    if need_base {
+        packages.push(base.clone());
+    }
+    if need_tools {
+        packages.push(distro::DEV_TOOLS_PACKAGE.to_owned());
+    }
+    if packages.is_empty() && !need_init && !need_update {
+        let at = state
+            .path()
+            .map(|p| format!(" at {}", p.display()))
+            .unwrap_or_default();
+        if tools {
+            println!("{d} is already installed{at}; colcon and rosdep are ready.");
+        } else {
+            println!("{d} is already installed{at}.");
+        }
+        return Ok(());
+    }
+    if let Some(p) = state.path() {
+        println!("{d} is already installed at {}.", p.display());
+    }
+    if need_base && platform.arch != "amd64" {
+        bail!(
+            "ROS publishes RPMs for x86_64 only, and this host is {platform}. Build {d} \
+             from source with `rosup distro install {d} --source`"
+        );
+    }
+    if (!packages.is_empty() || need_init) && !yes && !std::io::stdin().is_terminal() {
+        bail!(
+            "installing {} needs sudo; rerun with --yes (no TTY to prompt on)",
+            if packages.is_empty() {
+                "rosdep's sources".to_owned()
+            } else {
+                packages.join(" ")
+            }
+        );
+    }
+    let repo_ready = distro::rpm_installed(distro::RPM_RELEASE_PACKAGE)
+        || packages.iter().all(|p| distro::dnf_available(p));
+    if !packages.is_empty() && !repo_ready {
+        let steps = distro::rpm_repo_steps(platform)?;
+        println!(
+            "{} {} the ROS 2 RPM repository, which is not set up. rosup will run, with sudo:",
+            packages.join(" and "),
+            if packages.len() == 1 { "needs" } else { "need" }
+        );
+        for step in &steps {
+            println!("  sudo {}", step.join(" "));
+        }
+        if !yes && !confirm("Set up the ROS 2 RPM repository?")? {
+            bail!("cancelled; nothing was changed");
+        }
+        distro::setup_rpm_repo(&steps)?;
+    }
+    if need_base && !distro::dnf_available(&base) {
+        bail!(
+            "{base} is not available for {platform}; see https://www.ros.org/reps/rep-2000.html \
+             for the platforms of {d}, or build it with `rosup distro install {d} --source`"
+        );
+    }
+    if !packages.is_empty() {
+        distro::install_dnf(&packages, yes)?;
+        if need_base {
+            println!("Installed {d}.");
+        }
+        if need_tools {
+            println!(
+                "Installed {} (colcon, rosdep, compilers).",
+                distro::DEV_TOOLS_PACKAGE
+            );
+        }
+    }
+    if need_init {
+        println!("Initialising rosdep (sudo rosdep init) ...");
+        distro::rosdep_init()?;
+    }
+    if need_update {
+        println!("Updating rosdep's database (rosdep update) ...");
+        distro::rosdep_update()?;
+    }
+    Ok(())
+}
+
 /// `rosup distro install` without `--archive`: bring the distro, the
 /// development tools and rosdep to a working state, doing only the steps
 /// that are not done yet. Running it again changes nothing.
@@ -551,10 +651,11 @@ fn install_with_apt(
         }
         distro::AptPlan::AddRepo => {
             println!(
-                "{} needs the ROS 2 apt repository, which is not set up. rosup will \
+                "{} {} the ROS 2 apt repository, which is not set up. rosup will \
                  install the {} package for Ubuntu {} (it adds the repository and its \
                  signing key) and run `apt-get update`, both with sudo.",
                 packages.join(" and "),
+                if packages.len() == 1 { "needs" } else { "need" },
                 distro::APT_SOURCE_PACKAGE,
                 platform.codename
             );

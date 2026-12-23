@@ -228,7 +228,7 @@ fn distro_install_on_other_platforms_points_at_distro_prefix() {
         env.cmd(dir.path())
             .env("ROSDISTRO_INDEX_URL", &index)
             .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
-            .env("ROSUP_HOST_PLATFORM", "fedora::amd64")
+            .env("ROSUP_HOST_PLATFORM", "arch::amd64")
             .args(["distro", "install", "humble", "--yes"])
             .args(extra)
             .assert()
@@ -883,4 +883,60 @@ fn failed_source_build_is_not_installed() {
         .success();
     assert_eq!(env.calls("git").len(), 2);
     assert_eq!(env.calls("colcon").len(), 2);
+}
+
+#[test]
+fn distro_install_on_rhel_sets_up_the_rpm_repository() {
+    let (env, index) = fresh_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = path_without_colcon(dir.path());
+    for tool in ["dnf", "rpm"] {
+        std::os::unix::fs::symlink(rosup_tests::shims::shim_dir().join(tool), path.join(tool))
+            .unwrap();
+    }
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .env("ROSUP_HOST_PLATFORM", "almalinux::amd64:9")
+        .env("PATH", &path)
+        .env(
+            "FAKE_DNF_AVAILABLE_AFTER_SETUP",
+            "ros-humble-ros-base,ros-dev-tools",
+        )
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ROS 2 RPM repository"));
+    let sudo: Vec<Vec<String>> = env.sudo_calls().into_iter().map(|c| c.args).collect();
+    let lines: Vec<String> = sudo.iter().map(|a| a.join(" ")).collect();
+    assert_eq!(
+        lines[0], "dnf install -y epel-release dnf-plugins-core",
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], "dnf config-manager --set-enabled crb");
+    assert!(
+        lines[2].starts_with("dnf install -y ")
+            && lines[2].ends_with("ros2-release-1.1.0-1.el.noarch.rpm"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[3], "dnf makecache -y");
+    assert_eq!(lines[4], "dnf install -y ros-humble-ros-base ros-dev-tools");
+    assert_eq!(lines[5], "rosdep init");
+    assert_eq!(lines.len(), 6, "{lines:?}");
+}
+
+#[test]
+fn distro_install_on_rhel_arm64_points_at_source() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .env("ROSUP_HOST_PLATFORM", "almalinux::arm64:9")
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("x86_64 only"))
+        .stderr(predicate::str::contains("--source"));
+    assert!(env.sudo_calls().is_empty());
 }

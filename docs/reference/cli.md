@@ -802,7 +802,11 @@ rosup distro remove <distro>
   `PATH`; `sudo rosdep init` unless `/etc/ros/rosdep/sources.list.d` has
   files; `rosdep update` unless `~/.ros/rosdep/sources.cache` exists.
   Packages go in one `sudo apt-get install` (needs a TTY or `-y`);
-  `--no-tools` skips the tools and rosdep steps, which are Ubuntu-only.
+  `--no-tools` skips the tools and rosdep steps. On RHEL-like hosts and
+  Fedora the same steps use dnf: EPEL and CRB (not on Fedora), the
+  `ros2-release` RPM of the latest `ros-apt-source` release, `dnf makecache
+  -y`, `dnf install ros-<d>-ros-base ros-dev-tools` (x86_64 only; other
+  architectures are pointed at `--source`).
   When apt has no candidate: without the ROS apt repository it installs the
   `ros2-apt-source` package of the latest release for this Ubuntu release
   (asks first unless `-y`) and runs `apt-get update`; with `ros2-apt-source`

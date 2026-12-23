@@ -23,9 +23,9 @@ It asks once before the steps that need sudo (`--yes` skips the question).
 
 ## Requirements
 
-- Linux. On Ubuntu 22.04, 24.04 or 26.04 (and derivatives) rosup installs
-  ROS binaries; on other distributions it builds ROS from source
-  (`rosup distro install <distro> --source`).
+- Linux. On Ubuntu 22.04, 24.04 or 26.04 (and derivatives), and on
+  RHEL/Fedora x86_64, rosup installs ROS binaries; on other distributions
+  it builds ROS from source (`rosup distro install <distro> --source`).
 - A ROS 2 distro. rosup can install one for you (below).
 - `colcon` and `rosdep`. rosup calls rosdep to map dependency keys to system
   packages, and uses colcon for build types it does not build natively.

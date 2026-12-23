@@ -22,29 +22,34 @@ support beyond Ubuntu stays future work.
 
 **Files:** `distro.rs`, `ros_env.rs`, `rosup-cli/src/toolchain.rs`
 
-- [ ] `Platform` gains `family` (Debian-like, RHEL-like, other) and
+- [x] `Platform` gains `family` (Debian-like, RHEL-like, other) and
   `version` (`VERSION_ID` major) from `/etc/os-release`; tests for
-  Ubuntu, Mint, Debian, AlmaLinux, Rocky, Fedora `os-release` fixtures.
-- [ ] `platform_binaries(distro, platform)`: whether the ROS repository
-  has `ros-<d>-ros-base` for this host (apt candidate / dnf available).
-- [ ] Platform-aware hints in `DistroNotFound` and `distro install`
-  errors: on Debian and hosts without binaries suggest `base = "source"`,
-  not `rosup distro install`.
+  Ubuntu, Mint, Debian, Raspbian, AlmaLinux, Rocky, Fedora, Arch.
+- [x] Binaries available: decided by the package manager once the
+  repository is set up (apt candidate, `dnf repoquery --available`).
+- [x] Platform-aware hints in `DistroNotFound` and `distro install`
+  errors: hosts without binaries and unbuilt platforms are pointed at
+  `rosup distro install <d> --source`.
 
 ### 10.2 RHEL and Fedora
 
 **Files:** `distro.rs`, `resolver/rosdep.rs`, docs
 
-- [ ] `distro install` on RHEL-like hosts: enable EPEL and CRB (RHEL
-  only), install the `ros2-release` `.el` / `.fc` RPM of the latest
-  `ros-apt-source` release, `dnf makecache`, `dnf install
-  ros-<d>-ros-base`. One confirmation lists every step; `--yes` skips it.
-- [ ] `install_direct` installs `dnf` packages directly (`sudo dnf install
-  -y`), batched like apt.
-- [ ] RHEL aarch64 (no ROS RPMs) behaves like Debian: no-base mode.
-- [ ] Test on AlmaLinux 9 x86_64: `distro install jazzy`, `new`, `build`,
-  `run`, and a medium workspace with system dependencies (rosdep → dnf).
-- [ ] Docs: installation guide per platform, `distros.md`, CLI reference.
+- [x] `distro install` on RHEL-like hosts and Fedora: EPEL and CRB (not
+  on Fedora), the `ros2-release` `.el` / `.fc` RPM of the latest
+  `ros-apt-source` release, `dnf makecache -y` (imports the key), one
+  `dnf install ros-<d>-ros-base ros-dev-tools`, rosdep init / update;
+  every step skipped when done; one confirmation lists the repository
+  commands; `--yes` skips it.
+- [x] `install_direct` installs `dnf` packages directly (`sudo dnf install
+  [-y]`), batched like apt.
+- [x] RHEL on arm64 (no ROS RPMs) is pointed at `--source` before any
+  change.
+- [x] Test on a fresh AlmaLinux 9 x86_64 (emulated): `distro install jazzy
+  --yes` from nothing in 16 min 25 s, rerun 0.14 s with nothing to do.
+  `new`, `resolve` (rosdep → dnf), `build`, `run` checked earlier on the
+  same platform.
+- [x] Docs: installation guide, `distros.md`, CLI reference, README.
 
 ### 10.3 `rosup distro install --source`
 
@@ -78,7 +83,12 @@ works like `/opt/ros/<d>` for rosup and for plain `ros2` / `colcon`.
   `ros2/variants`; rosdep maps `urdfdom_headers` to a ROS binary
   (skipped like the ROS guide does, and `ros-<d>-*` resolutions are never
   installed in a source build).
-- [ ] Test Humble on Ubuntu 24.04 (a distro not built for the release).
+- [x] Test Humble on Ubuntu 24.04 arm64 (not built for noble): apt says
+  so and points at `--source`; `--source` installed `ros-dev-tools`,
+  cloned 105 repositories and built 221 packages up to `ros_base` in
+  11 min 54 s; the rerun, with GitHub's API rate limit used up by the
+  test runs, kept the build and said it could not check for a newer
+  release.
 
 ### 10.4 Projects without a base (later)
 

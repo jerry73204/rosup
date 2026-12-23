@@ -51,3 +51,11 @@ path = "src/bin/fake-dpkg-buildpackage.rs"
 
 [dependencies]
 serde_json.workspace = true
+
+[[bin]]
+name = "dnf"
+path = "src/bin/fake-dnf.rs"
+
+[[bin]]
+name = "rpm"
+path = "src/bin/fake-rpm.rs"
