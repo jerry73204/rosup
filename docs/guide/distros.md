@@ -20,7 +20,9 @@ rosup distro remove jazzy            # only distros installed with --archive
 - **`--archive`** downloads the release archive the ROS project publishes
   on GitHub and unpacks it into `~/.local/share/rosup/distros/<distro>`.
   No root needed; useful on shared machines and in containers. System
-  packages that ROS itself needs still come from apt through rosdep.
+  packages that ROS itself needs still come from apt through rosdep. The
+  release list comes from GitHub's API; if rosup reports its rate limit,
+  retry later or set `GITHUB_TOKEN`.
 
 A project finds its distro in `[resolve] distro-prefix` if set, else
 `/opt/ros/<distro>`, else the archive install. Commands warn when the

@@ -1,22 +1,390 @@
 [
   {
-    "tag_name": "release-humble-20250721",
+    "tag_name": "release-humble-20260914",
+    "prerelease": false,
     "assets": [
-      {"name": "ros2-humble-20250721-linux-jammy-amd64.tar.bz2", "browser_download_url": "https://example.invalid/h-20250721-amd64.tar.bz2"},
-      {"name": "ros2-humble-20250721-windows-release-amd64.zip", "browser_download_url": "https://example.invalid/h-20250721-win.zip"}
+      {
+        "name": "ros2-humble-20260914-linux-jammy-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20260914/ros2-humble-20260914-linux-jammy-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-humble-20260914-linux-jammy-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20260914/ros2-humble-20260914-linux-jammy-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-humble-20260914-linux-centos-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20260914/ros2-humble-20260914-linux-centos-amd64.tar.bz2"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-lyrical-20260807",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-lyrical-2026-08-07-rhel10-x86_64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260807/ros2-lyrical-2026-08-07-rhel10-x86_64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-08-07-ubuntu2604-aarch64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260807/ros2-lyrical-2026-08-07-ubuntu2604-aarch64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-08-07-ubuntu2604-x86_64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260807/ros2-lyrical-2026-08-07-ubuntu2604-x86_64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-08-07-windows-AMD64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260807/ros2-lyrical-2026-08-07-windows-AMD64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-lyrical-20260623",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-lyrical-2026-06-23-rhel10-x86_64.tar.bz2.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260623/ros2-lyrical-2026-06-23-rhel10-x86_64.tar.bz2.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-06-23-ubuntu2604-aarch64.tar.bz2.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260623/ros2-lyrical-2026-06-23-ubuntu2604-aarch64.tar.bz2.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-06-23-ubuntu2604-x86_64.tar.bz2.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260623/ros2-lyrical-2026-06-23-ubuntu2604-x86_64.tar.bz2.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-06-23-windows-AMD64.zip.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260623/ros2-lyrical-2026-06-23-windows-AMD64.zip.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-jazzy-20260618",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-jazzy-20260618-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20260618/ros2-jazzy-20260618-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20260618-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20260618/ros2-jazzy-20260618-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20260618-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20260618/ros2-jazzy-20260618-linux-rhel9-amd64.tar.bz2"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-lyrical-20260522",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-lyrical-2026-05-22-rhel10-x86_64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260522/ros2-lyrical-2026-05-22-rhel10-x86_64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-05-22-windows-AMD64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260522/ros2-lyrical-2026-05-22-windows-AMD64.zip"
+      },
+      {
+        "name": "ros2-lyrical-2026-05-22-ubuntu2604-aarch64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260522/ros2-lyrical-2026-05-22-ubuntu2604-aarch64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-05-22-ubuntu2604-x86_64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-20260522/ros2-lyrical-2026-05-22-ubuntu2604-x86_64.tar.bz2"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-lyrical-beta-20260430",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "ros2-lyrical-2026-04-30-resolute-aarch64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-beta-20260430/ros2-lyrical-2026-04-30-resolute-aarch64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-04-30-rhel10-x86_64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-beta-20260430/ros2-lyrical-2026-04-30-rhel10-x86_64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-04-30-windows-AMD64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-beta-20260430/ros2-lyrical-2026-04-30-windows-AMD64.zip"
+      },
+      {
+        "name": "ros2-lyrical-2026-04-30-resolute-x86_64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-beta-20260430/ros2-lyrical-2026-04-30-resolute-x86_64.tar.bz2"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-lyrical-beta-20260429-1",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "ros2-lyrical-2026-04-29-1-resolute-aarch64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-beta-20260429-1/ros2-lyrical-2026-04-29-1-resolute-aarch64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-04-29-1-resolute-x86_64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-beta-20260429-1/ros2-lyrical-2026-04-29-1-resolute-x86_64.tar.bz2"
+      },
+      {
+        "name": "ros2-lyrical-2026-04-29-1-rhel10-x86_64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-lyrical-beta-20260429-1/ros2-lyrical-2026-04-29-1-rhel10-x86_64.tar.bz2"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-humble-20260220",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-humble-20260220-linux-centos-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20260220/ros2-humble-20260220-linux-centos-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-humble-20260220-linux-jammy-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20260220/ros2-humble-20260220-linux-jammy-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-humble-20260220-linux-jammy-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20260220/ros2-humble-20260220-linux-jammy-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-humble-20260220-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20260220/ros2-humble-20260220-windows-release-amd64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-jazzy-20260128",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-jazzy-20260128-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20260128/ros2-jazzy-20260128-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20260128-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20260128/ros2-jazzy-20260128-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20260128-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20260128/ros2-jazzy-20260128-windows-release-amd64.zip"
+      },
+      {
+        "name": "ros2-jazzy-20260128-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20260128/ros2-jazzy-20260128-linux-rhel9-amd64.tar.bz2"
+      }
     ]
   },
   {
     "tag_name": "release-jazzy-20250820",
+    "prerelease": false,
     "assets": [
-      {"name": "ros2-jazzy-20250820-linux-noble-amd64.tar.bz2", "browser_download_url": "https://example.invalid/j-amd64.tar.bz2"}
+      {
+        "name": "ros2-jazzy-20250820-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250820/ros2-jazzy-20250820-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20250820-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250820/ros2-jazzy-20250820-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20250820-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250820/ros2-jazzy-20250820-linux-rhel9-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20250820-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250820/ros2-jazzy-20250820-windows-release-amd64.zip"
+      }
     ]
   },
   {
-    "tag_name": "release-humble-20240523",
+    "tag_name": "release-kilted-20250728",
+    "prerelease": false,
     "assets": [
-      {"name": "ros2-humble-20240523-linux-jammy-amd64.tar.bz2", "browser_download_url": "https://example.invalid/h-20240523-amd64.tar.bz2"},
-      {"name": "ros2-humble-20240523-linux-jammy-arm64.tar.bz2", "browser_download_url": "https://example.invalid/h-20240523-arm64.tar.bz2"}
+      {
+        "name": "ros2-kilted-20250728-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-20250728/ros2-kilted-20250728-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-20250728-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-20250728/ros2-kilted-20250728-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-20250728-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-20250728/ros2-kilted-20250728-linux-rhel9-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-20250728-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-20250728/ros2-kilted-20250728-windows-release-amd64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-humble-20250721",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-humble-20250721-linux-centos-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20250721/ros2-humble-20250721-linux-centos-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-humble-20250721-linux-jammy-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20250721/ros2-humble-20250721-linux-jammy-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-humble-20250721-linux-jammy-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20250721/ros2-humble-20250721-linux-jammy-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-humble-20250721-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-humble-20250721/ros2-humble-20250721-windows-release-amd64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-kilted-20250523",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-kilted-20250523-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-20250523/ros2-kilted-20250523-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-20250523-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-20250523/ros2-kilted-20250523-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-20250523-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-20250523/ros2-kilted-20250523-linux-rhel9-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-20250523-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-20250523/ros2-kilted-20250523-windows-release-amd64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-kilted-beta2-20250507",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "ros2-kilted-beta2-20250507-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-beta2-20250507/ros2-kilted-beta2-20250507-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-beta2-20250507-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-beta2-20250507/ros2-kilted-beta2-20250507-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-beta2-20250507-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-beta2-20250507/ros2-kilted-beta2-20250507-linux-rhel9-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-beta2-20250507-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-beta2-20250507/ros2-kilted-beta2-20250507-windows-release-amd64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-jazzy-20250430",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-jazzy-20250430-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250430/ros2-jazzy-20250430-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20250407-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250430/ros2-jazzy-20250407-windows-release-amd64.zip"
+      },
+      {
+        "name": "ros2-jazzy-20250407-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250430/ros2-jazzy-20250407-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20250407-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250430/ros2-jazzy-20250407-linux-rhel9-amd64.tar.bz2"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-kilted-beta-20250430",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "ros2-kilted-beta-20250430-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-beta-20250430/ros2-kilted-beta-20250430-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-beta-20250430-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-beta-20250430/ros2-kilted-beta-20250430-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-beta-20250430-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-beta-20250430/ros2-kilted-beta-20250430-linux-rhel9-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-kilted-beta-20250430-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-kilted-beta-20250430/ros2-kilted-beta-20250430-windows-release-amd64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-jazzy-20250407",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "ros2-jazzy-20250407-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250407/ros2-jazzy-20250407-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20250407-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250407/ros2-jazzy-20250407-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-20250407-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250407/ros2-jazzy-20250407-windows-release-amd64.zip"
+      },
+      {
+        "name": "ros2-jazzy-20250407-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-20250407/ros2-jazzy-20250407-linux-rhel9-amd64.tar.bz2"
+      }
+    ]
+  },
+  {
+    "tag_name": "release-jazzy-beta-20240430",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "ros2-jazzy-beta-20240430-windows-debug-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-beta-20240430/ros2-jazzy-beta-20240430-windows-debug-amd64.zip"
+      },
+      {
+        "name": "ros2-jazzy-beta-20240430-windows-release-amd64.zip",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-beta-20240430/ros2-jazzy-beta-20240430-windows-release-amd64.zip"
+      },
+      {
+        "name": "ros2-jazzy-beta-20240430-linux-noble-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-beta-20240430/ros2-jazzy-beta-20240430-linux-noble-amd64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-beta-20240430-linux-noble-arm64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-beta-20240430/ros2-jazzy-beta-20240430-linux-noble-arm64.tar.bz2"
+      },
+      {
+        "name": "ros2-jazzy-beta-20240430-linux-rhel9-amd64.tar.bz2",
+        "browser_download_url": "https://github.com/ros2/ros2/releases/download/release-jazzy-beta-20240430/ros2-jazzy-beta-20240430-linux-rhel9-amd64.tar.bz2"
+      }
     ]
   }
 ]

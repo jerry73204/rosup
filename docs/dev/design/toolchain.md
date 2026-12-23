@@ -100,12 +100,28 @@ Tests point `ROSUP_APT_DIR` (`/etc/apt`), `ROSUP_ROS_APT_SOURCE_URL` and
 
 ### Binary archive (`--archive`, no root)
 
-The `ros2/ros2` GitHub releases carry archives named
-`ros2-<d>-<date>-linux-<codename>-<arch>.tar.bz2` under tags
-`release-<d>-<date>`. rosup picks the newest one matching the host
-(`/etc/os-release` `VERSION_CODENAME`, Debian architecture name), downloads
-it, and unpacks its `ros2-linux/` directory to `<data>/distros/<d>/`. When
-no archive matches, the error lists the platforms that do have one.
+The `ros2/ros2` GitHub releases carry archives under tags
+`release-<d>-<YYYYMMDD>`, named in one of two styles:
+
+- `ros2-<d>-<YYYYMMDD>-linux-<codename>-<arch>.tar.bz2` with Debian
+  architecture names (`amd64`, `arm64`), up to Kilted;
+- `ros2-<d>-<YYYY-MM-DD>-ubuntu<version>-<arch>.tar.bz2` with kernel
+  architecture names (`x86_64`, `aarch64`), from Lyrical on.
+
+rosup reads the platform and architecture from the last two `-` fields of
+the name, maps `ubuntu2604` to `resolute` (and so on) and `x86_64` /
+`aarch64` to `amd64` / `arm64`, and picks the newest final release matching
+the host (`UBUNTU_CODENAME`, else `VERSION_CODENAME`, and the Debian
+architecture name). Prereleases and beta tags (`release-<d>-beta-…`) are
+skipped: their tags would sort after the dated ones. Only `.tar.bz2` assets
+count. It downloads the archive and unpacks its single top directory to
+`<data>/distros/<d>/`. When no archive matches, the error lists the
+platforms that do have one.
+
+The release list comes from the GitHub API with a `User-Agent` (GitHub
+refuses requests without one). Unauthenticated requests are limited to 60
+an hour; `GITHUB_TOKEN` or `GH_TOKEN` is sent when set, and a used-up limit
+gets its own error.
 
 The archive has no system dependencies installed; rosup prints the
 `rosdep install --from-paths <prefix>/share --ignore-src` command that

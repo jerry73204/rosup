@@ -600,6 +600,8 @@ pub fn install_apt(distro: &str, yes: bool) -> Result<(), DistroError> {
 struct Release {
     tag_name: String,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<Asset>,
 }
 
@@ -610,11 +612,18 @@ pub struct Asset {
 }
 
 /// The newest binary archive of `distro` for `platform` among the
-/// `ros2/ros2` GitHub releases (tags `release-<distro>-<date>`, assets
-/// `ros2-<distro>-<date>-linux-<codename>-<arch>.tar.bz2`).
+/// `ros2/ros2` GitHub releases (tags `release-<distro>-<date>`). Asset names
+/// come in two styles: `ros2-<distro>-<date>-linux-<codename>-<arch>.tar.bz2`
+/// (Debian architecture names, up to Kilted) and
+/// `ros2-<distro>-<date>-ubuntu<version>-<arch>.tar.bz2` (kernel
+/// architecture names, from Lyrical on).
 pub fn find_archive(distro: &str, platform: &Platform) -> Result<Asset, DistroError> {
     let url = std::env::var(RELEASES_URL_ENV).unwrap_or_else(|_| RELEASES_URL.to_owned());
-    let bytes = read_location(&url)?;
+    let bytes = if url.starts_with("http://") || url.starts_with("https://") {
+        github_api_get(&url)?
+    } else {
+        read_location(&url)?
+    };
     let releases: Vec<Release> =
         serde_json::from_slice(&bytes).map_err(|e| DistroError::Parse {
             what: "ros2/ros2 release list".into(),
@@ -623,47 +632,120 @@ pub fn find_archive(distro: &str, platform: &Platform) -> Result<Asset, DistroEr
     pick_archive(&releases, distro, platform)
 }
 
+/// GET a GitHub API document. GitHub refuses requests without a User-Agent,
+/// and allows 60 unauthenticated requests an hour; `GITHUB_TOKEN` or
+/// `GH_TOKEN` raises that limit when set.
+fn github_api_get(url: &str) -> Result<Vec<u8>, DistroError> {
+    let mut request = reqwest::blocking::Client::builder()
+        .user_agent("rosup")
+        .build()
+        .map_err(RosdistroError::from)?
+        .get(url)
+        .header("Accept", "application/vnd.github+json");
+    let token = ["GITHUB_TOKEN", "GH_TOKEN"]
+        .iter()
+        .find_map(|v| std::env::var(v).ok().filter(|t| !t.is_empty()));
+    if let Some(token) = &token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().map_err(RosdistroError::from)?;
+    let status = response.status().as_u16();
+    if status == 200 {
+        return Ok(response.bytes().map_err(RosdistroError::from)?.to_vec());
+    }
+    let limited = response
+        .headers()
+        .get("x-ratelimit-remaining")
+        .is_some_and(|v| v == "0");
+    Err(DistroError::NotAvailable(if limited || status == 429 {
+        format!(
+            "GitHub's API rate limit is used up, so the ros2/ros2 release list \
+                 cannot be read now (HTTP {status}). Retry later{}",
+            if token.is_none() {
+                ", or set GITHUB_TOKEN to a GitHub token for a higher limit"
+            } else {
+                ""
+            }
+        )
+    } else {
+        format!("failed to read the ros2/ros2 release list from {url} (HTTP {status})")
+    }))
+}
+
+/// The platform and Debian architecture an archive is for, from its name
+/// without `ros2-<distro>-` and `.tar.bz2`: the last two `-` fields, e.g.
+/// `jammy`/`amd64` or `ubuntu2604`/`x86_64` (normalised to
+/// `resolute`/`amd64`).
+fn archive_platform(stem: &str) -> Option<(String, String)> {
+    let (rest, arch) = stem.rsplit_once('-')?;
+    let plat = rest.rsplit_once('-').map_or(rest, |(_, p)| p);
+    let arch = match arch {
+        "x86_64" | "AMD64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let plat = match plat.strip_prefix("ubuntu") {
+        Some(version) => ubuntu_codename(version).unwrap_or(plat),
+        None => plat,
+    };
+    Some((plat.to_owned(), arch.to_owned()))
+}
+
+/// Codenames of the Ubuntu releases ROS 2 archives are built for, by
+/// version without the dot.
+fn ubuntu_codename(version: &str) -> Option<&'static str> {
+    Some(match version {
+        "2004" => "focal",
+        "2204" => "jammy",
+        "2404" => "noble",
+        "2604" => "resolute",
+        _ => return None,
+    })
+}
+
 fn pick_archive(
     releases: &[Release],
     distro: &str,
     platform: &Platform,
 ) -> Result<Asset, DistroError> {
     let tag_prefix = format!("release-{distro}-");
-    let suffix = format!("-linux-{}-{}.tar.bz2", platform.codename, platform.arch);
-    let mut candidates: Vec<(&str, &Asset)> = releases
-        .iter()
-        .filter(|r| r.tag_name.starts_with(&tag_prefix))
-        .flat_map(|r| {
-            r.assets
-                .iter()
-                .filter(|a| a.name.ends_with(&suffix))
-                .map(move |a| (r.tag_name.as_str(), a))
-        })
-        .collect();
-    // Tags end in a date (YYYYMMDD), so the lexically greatest is the newest.
+    let name_prefix = format!("ros2-{distro}-");
+    // Final releases only: a tag is `release-<distro>-<YYYYMMDD>[-n]`; betas
+    // (`release-<distro>-beta-…`) and other prereleases are skipped.
+    let finals = releases.iter().filter_map(|r| {
+        let date = r.tag_name.strip_prefix(&tag_prefix)?;
+        (!r.prerelease && date.starts_with(|c: char| c.is_ascii_digit())).then_some((date, r))
+    });
+    let mut candidates: Vec<(&str, &Asset)> = Vec::new();
+    let mut available = std::collections::BTreeSet::new();
+    for (date, release) in finals {
+        for asset in &release.assets {
+            let Some((plat, arch)) = asset
+                .name
+                .strip_prefix(&name_prefix)
+                .and_then(|n| n.strip_suffix(".tar.bz2"))
+                .and_then(archive_platform)
+            else {
+                continue;
+            };
+            if plat == platform.codename && arch == platform.arch {
+                candidates.push((date, asset));
+            }
+            available.insert(format!("{plat}-{arch}"));
+        }
+    }
+    // Dates are YYYYMMDD, so the lexically greatest is the newest.
     candidates.sort_by(|a, b| a.0.cmp(b.0));
     if let Some((_, asset)) = candidates.last() {
         return Ok((*asset).clone());
     }
-    let available: Vec<String> = releases
-        .iter()
-        .filter(|r| r.tag_name.starts_with(&tag_prefix))
-        .flat_map(|r| r.assets.iter())
-        .filter_map(|a| {
-            a.name
-                .strip_suffix(".tar.bz2")
-                .and_then(|n| n.split_once("-linux-").map(|(_, p)| p.to_owned()))
-        })
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
     Err(DistroError::NotAvailable(if available.is_empty() {
         format!("no binary archive of {distro} is published in the ros2/ros2 releases")
     } else {
         format!(
             "no binary archive of {distro} for {}; archives exist for: {}",
             platform,
-            available.join(", ")
+            available.into_iter().collect::<Vec<_>>().join(", ")
         )
     }))
 }
@@ -762,27 +844,75 @@ mod tests {
         }
     }
 
+    fn releases() -> Vec<Release> {
+        // A trimmed copy of the real ros2/ros2 release list (December 2026).
+        serde_json::from_str(&fixture("distro/releases.json")).unwrap()
+    }
+
     #[test]
-    fn picks_newest_matching_archive() {
-        let releases: Vec<Release> =
-            serde_json::from_str(&fixture("distro/releases.json")).unwrap();
-        let asset = pick_archive(&releases, "humble", &platform("jammy", "amd64")).unwrap();
-        assert_eq!(asset.name, "ros2-humble-20250721-linux-jammy-amd64.tar.bz2");
-        let asset = pick_archive(&releases, "humble", &platform("jammy", "arm64")).unwrap();
-        assert_eq!(asset.name, "ros2-humble-20240523-linux-jammy-arm64.tar.bz2");
+    fn picks_newest_final_archive() {
+        let releases = releases();
+        let pick = |d: &str, c: &str, a: &str| pick_archive(&releases, d, &platform(c, a));
+        assert_eq!(
+            pick("humble", "jammy", "amd64").unwrap().name,
+            "ros2-humble-20260914-linux-jammy-amd64.tar.bz2"
+        );
+        // Not release-jazzy-beta-20240430, whose tag sorts after the dates.
+        assert_eq!(
+            pick("jazzy", "noble", "arm64").unwrap().name,
+            "ros2-jazzy-20260618-linux-noble-arm64.tar.bz2"
+        );
+    }
+
+    #[test]
+    fn reads_the_lyrical_archive_names() {
+        let releases = releases();
+        let pick = |a: &str| pick_archive(&releases, "lyrical", &platform("resolute", a));
+        assert_eq!(
+            pick("amd64").unwrap().name,
+            "ros2-lyrical-2026-08-07-ubuntu2604-x86_64.tar.bz2"
+        );
+        assert_eq!(
+            pick("arm64").unwrap().name,
+            "ros2-lyrical-2026-08-07-ubuntu2604-aarch64.tar.bz2"
+        );
+    }
+
+    #[test]
+    fn normalises_archive_platforms() {
+        let p = |s: &str| archive_platform(s).unwrap();
+        assert_eq!(
+            p("20260914-linux-jammy-amd64"),
+            ("jammy".into(), "amd64".into())
+        );
+        assert_eq!(
+            p("2026-08-07-ubuntu2604-x86_64"),
+            ("resolute".into(), "amd64".into())
+        );
+        assert_eq!(
+            p("2026-08-07-rhel10-x86_64"),
+            ("rhel10".into(), "amd64".into())
+        );
+        assert_eq!(
+            p("2026-04-30-resolute-aarch64"),
+            ("resolute".into(), "arm64".into())
+        );
     }
 
     #[test]
     fn missing_archive_lists_available_platforms() {
-        let releases: Vec<Release> =
-            serde_json::from_str(&fixture("distro/releases.json")).unwrap();
+        let releases = releases();
         let err = pick_archive(&releases, "humble", &platform("noble", "amd64"))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("jammy-amd64"), "{err}");
-        let err = pick_archive(&releases, "kilted", &platform("noble", "amd64"))
+        assert!(err.contains("jammy-amd64, jammy-arm64"), "{err}");
+        let err = pick_archive(&releases, "lyrical", &platform("noble", "amd64"))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("no binary archive of kilted"), "{err}");
+        assert!(err.contains("resolute-amd64"), "{err}");
+        let err = pick_archive(&releases, "iron", &platform("jammy", "amd64"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no binary archive of iron"), "{err}");
     }
 }
