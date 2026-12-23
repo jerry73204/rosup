@@ -41,10 +41,10 @@ rosup distro install jazzy --archive   # no root: official binary archive
                                        # into ~/.local/share/rosup/distros/
 ```
 
-Installing with apt needs the ROS 2 apt repository. If `rosup distro
-install` says the package is not available, add it as described under
-"Enable required repositories" in the
-[ROS installation guide](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html).
+Installing with apt needs the ROS 2 apt repository. When it is missing,
+`rosup distro install` sets it up with the official `ros2-apt-source`
+package (asking first unless you pass `--yes`). The Ubuntu `universe`
+component must be enabled, as it is on a standard Ubuntu install.
 
 The first distro you install becomes the default for `rosup new` and
 `rosup init`. See [ROS distros](distros.md).

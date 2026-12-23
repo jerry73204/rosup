@@ -34,8 +34,21 @@ pub const RELEASES_URL_ENV: &str = "ROSUP_ARCHIVE_RELEASES_URL";
 /// Overrides the detected host platform, as `<os>:<codename>:<arch>`
 /// (e.g. `ubuntu:jammy:amd64`). Used by tests.
 pub const HOST_PLATFORM_ENV: &str = "ROSUP_HOST_PLATFORM";
+/// Overrides the apt configuration directory scanned for a ROS 2 apt source
+/// (default `/etc/apt`). Used by tests.
+pub const APT_DIR_ENV: &str = "ROSUP_APT_DIR";
+/// Overrides where `ros2-apt-source` packages are downloaded from (default
+/// the GitHub releases of `ros-infrastructure/ros-apt-source`); a URL or a
+/// directory holding `<version>/ros2-apt-source_<version>.<codename>_all.deb`.
+pub const APT_SOURCE_URL_ENV: &str = "ROSUP_ROS_APT_SOURCE_URL";
+/// Pins the `ros2-apt-source` version instead of asking GitHub for the latest
+/// release. Used by tests.
+pub const APT_SOURCE_VERSION_ENV: &str = "ROSUP_ROS_APT_SOURCE_VERSION";
 
 const RELEASES_URL: &str = "https://api.github.com/repos/ros2/ros2/releases?per_page=100";
+const APT_SOURCE_RELEASES: &str = "https://github.com/ros-infrastructure/ros-apt-source/releases";
+/// The package that owns the ROS 2 apt source and its signing key.
+pub const APT_SOURCE_PACKAGE: &str = "ros2-apt-source";
 
 #[derive(Debug, Error)]
 pub enum DistroError {
@@ -221,9 +234,27 @@ pub enum InstallState {
     System(PathBuf),
     /// Unpacked by `rosup distro install --archive`.
     Managed(PathBuf),
+    /// Somewhere else: the project's `[resolve] distro-prefix`, or the
+    /// distro sourced in this shell (a source build, conda, ...). `via`
+    /// says how it was found.
+    External {
+        path: PathBuf,
+        via: &'static str,
+    },
     NotInstalled,
 }
 
+impl InstallState {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::System(p) | Self::Managed(p) | Self::External { path: p, .. } => Some(p),
+            Self::NotInstalled => None,
+        }
+    }
+}
+
+/// Where `distro` is installed in the locations rosup manages or knows by
+/// default: the system root, then the rosup data directory.
 pub fn install_state(distro: &str) -> InstallState {
     let system = crate::ros_env::system_distro_root().join(distro);
     if system.is_dir() {
@@ -233,6 +264,41 @@ pub fn install_state(distro: &str) -> InstallState {
         Ok(p) if p.is_dir() => InstallState::Managed(p),
         _ => InstallState::NotInstalled,
     }
+}
+
+/// Like [`install_state`], but also finds a distro installed elsewhere: the
+/// project's `[resolve] distro-prefix` (when `configured` names `distro`'s
+/// prefix), and the distro sourced in this shell (`ROS_DISTRO`, with its
+/// base prefix in `AMENT_PREFIX_PATH`).
+pub fn find_install(distro: &str, configured: Option<&Path>) -> InstallState {
+    if let Some(p) = configured.filter(|p| p.is_dir()) {
+        return InstallState::External {
+            path: p.to_owned(),
+            via: "distro-prefix",
+        };
+    }
+    match install_state(distro) {
+        InstallState::NotInstalled => {}
+        found => return found,
+    }
+    match sourced_prefix(distro) {
+        Some(path) => InstallState::External {
+            path,
+            via: "sourced",
+        },
+        None => InstallState::NotInstalled,
+    }
+}
+
+/// The base prefix of `distro` when it is the distro sourced in this shell:
+/// the `AMENT_PREFIX_PATH` entry holding `ros_environment`, the package that
+/// defines `ROS_DISTRO`.
+fn sourced_prefix(distro: &str) -> Option<PathBuf> {
+    if std::env::var("ROS_DISTRO").ok()?.as_str() != distro {
+        return None;
+    }
+    let paths = std::env::var_os("AMENT_PREFIX_PATH")?;
+    std::env::split_paths(&paths).find(|p| p.join("share/ros_environment/package.xml").is_file())
 }
 
 /// Remove a distro rosup installed from an archive.
@@ -263,6 +329,9 @@ pub struct Platform {
     pub codename: String,
     /// Debian architecture name, e.g. `amd64`.
     pub arch: String,
+    /// Ubuntu or a derivative (`ID_LIKE` names `ubuntu`); `codename` is then
+    /// the Ubuntu release (`UBUNTU_CODENAME`) the host is built on.
+    pub ubuntu: bool,
 }
 
 impl std::fmt::Display for Platform {
@@ -274,8 +343,10 @@ impl std::fmt::Display for Platform {
 pub fn host_platform() -> Platform {
     if let Ok(v) = std::env::var(HOST_PLATFORM_ENV) {
         let mut parts = v.splitn(3, ':');
+        let os = parts.next().unwrap_or_default().to_owned();
         return Platform {
-            os: parts.next().unwrap_or_default().to_owned(),
+            ubuntu: os == "ubuntu",
+            os,
             codename: parts.next().unwrap_or_default().to_owned(),
             arch: parts.next().unwrap_or_default().to_owned(),
         };
@@ -293,11 +364,31 @@ pub fn host_platform() -> Platform {
         "aarch64" => "arm64",
         other => other,
     };
+    let os = field("ID");
+    let ubuntu = os == "ubuntu" || field("ID_LIKE").split_whitespace().any(|l| l == "ubuntu");
+    let ubuntu_codename = field("UBUNTU_CODENAME");
     Platform {
-        os: field("ID"),
-        codename: field("VERSION_CODENAME"),
+        os,
+        codename: if ubuntu && !ubuntu_codename.is_empty() {
+            ubuntu_codename
+        } else {
+            field("VERSION_CODENAME")
+        },
         arch: arch.to_owned(),
+        ubuntu,
     }
+}
+
+/// The error for a host rosup cannot install ROS on: everything but Ubuntu
+/// and its derivatives.
+pub fn unsupported_host(distro: &str, platform: &Platform) -> DistroError {
+    DistroError::NotAvailable(format!(
+        "rosup installs ROS 2 on Ubuntu only, and this host is {platform}. Install \
+         {distro} the way your platform supports \
+         (https://docs.ros.org/en/{distro}/Installation.html), then point projects at it \
+         with `distro-prefix = \"<prefix>\"` under [resolve] in rosup.toml, or source its \
+         setup.bash before running rosup"
+    ))
 }
 
 // ── apt install ─────────────────────────────────────────────────────────────
@@ -322,17 +413,176 @@ pub fn apt_candidate(package: &str) -> Option<String> {
     (candidate != "(none)" && !candidate.is_empty()).then_some(candidate)
 }
 
+/// How the ROS 2 apt repository is configured on this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AptRepo {
+    /// By the `ros2-apt-source` package, which keeps the signing key current.
+    AptSource,
+    /// By a hand-written source file (the setup used before mid-2025). Its
+    /// signing key expired on 2025-06-01, so apt ignores the repository.
+    Legacy(PathBuf),
+    Missing,
+}
+
+fn apt_dir() -> PathBuf {
+    std::env::var_os(APT_DIR_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/apt"))
+}
+
+pub fn apt_repo() -> AptRepo {
+    let installed = Command::new("dpkg-query")
+        .args(["-W", "-f=${Status}", APT_SOURCE_PACKAGE])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("install ok installed"));
+    if installed {
+        return AptRepo::AptSource;
+    }
+    let dir = apt_dir();
+    let mut files = vec![dir.join("sources.list")];
+    if let Ok(entries) = std::fs::read_dir(dir.join("sources.list.d")) {
+        let mut more: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        more.sort();
+        files.extend(more);
+    }
+    files
+        .into_iter()
+        .find(|f| {
+            std::fs::read_to_string(f).is_ok_and(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .any(|l| !l.starts_with('#') && l.contains("packages.ros.org/ros2"))
+            })
+        })
+        .map_or(AptRepo::Missing, AptRepo::Legacy)
+}
+
+/// The `ros2-apt-source` package of the latest release for `codename`.
+pub fn apt_source_deb(codename: &str) -> Result<String, DistroError> {
+    let version = match std::env::var(APT_SOURCE_VERSION_ENV) {
+        Ok(v) => v,
+        Err(_) => latest_apt_source_version()?,
+    };
+    let base = std::env::var(APT_SOURCE_URL_ENV)
+        .unwrap_or_else(|_| format!("{APT_SOURCE_RELEASES}/download"));
+    Ok(format!(
+        "{base}/{version}/{APT_SOURCE_PACKAGE}_{version}.{codename}_all.deb"
+    ))
+}
+
+/// The tag `releases/latest` redirects to (no GitHub API call, so no API
+/// rate limit).
+fn latest_apt_source_version() -> Result<String, DistroError> {
+    let response = reqwest::blocking::Client::builder()
+        .user_agent("rosup")
+        .build()
+        .map_err(RosdistroError::from)?
+        .head(format!("{APT_SOURCE_RELEASES}/latest"))
+        .send()
+        .map_err(RosdistroError::from)?;
+    let url = response.url().as_str();
+    url.rsplit_once("/tag/")
+        .map(|(_, tag)| tag.to_owned())
+        .filter(|tag| !tag.is_empty())
+        .ok_or_else(|| {
+            DistroError::NotAvailable(format!(
+                "cannot find the latest {APT_SOURCE_PACKAGE} release ({url})"
+            ))
+        })
+}
+
+fn sudo(args: &[&str], what: &str) -> Result<(), DistroError> {
+    let status = Command::new("sudo")
+        .args(args)
+        .status()
+        .map_err(|e| DistroError::Spawn("sudo".into(), e))?;
+    if !status.success() {
+        return Err(DistroError::Command(what.into(), status));
+    }
+    Ok(())
+}
+
+/// Add the ROS 2 apt repository: install the `ros2-apt-source` package of
+/// `platform`, then `apt-get update`. The package carries the signing key
+/// and updates it with the rest of the system, so a key rotation needs no
+/// change in rosup.
+pub fn setup_apt_repo(platform: &Platform) -> Result<(), DistroError> {
+    let url = apt_source_deb(&platform.codename)?;
+    let work = tempfile::Builder::new()
+        .prefix("rosup-apt-source-")
+        .tempdir()?;
+    let deb = work.path().join(format!("{APT_SOURCE_PACKAGE}.deb"));
+    download(&url, &deb).map_err(|e| {
+        DistroError::NotAvailable(format!(
+            "the ROS 2 apt repository has no {APT_SOURCE_PACKAGE} for Ubuntu {} ({e}); \
+             see https://www.ros.org/reps/rep-2000.html for the supported releases",
+            platform.codename
+        ))
+    })?;
+    let deb = deb.to_string_lossy();
+    sudo(&["dpkg", "-i", &deb], "dpkg -i")?;
+    apt_update()
+}
+
+pub fn apt_update() -> Result<(), DistroError> {
+    sudo(&["apt-get", "update"], "apt-get update")
+}
+
+/// The steps that replace a pre-2025 ROS apt source with `ros2-apt-source`.
+pub fn legacy_repo_help(file: &Path) -> String {
+    format!(
+        "the ROS 2 apt repository is configured by {} with the signing key that \
+         expired on 2025-06-01, so apt ignores it. Replace it with the \
+         {APT_SOURCE_PACKAGE} package, which keeps the key current:\n  \
+         sudo rm {}\n  \
+         rosup distro install <distro>",
+        file.display(),
+        file.display()
+    )
+}
+
+/// What `rosup distro install` (apt) has to do before it can install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AptPlan {
+    /// `ros-<d>-ros-base` has a candidate: install it.
+    Ready,
+    /// The repository comes from `ros2-apt-source`, but the package lists may
+    /// be stale: `apt-get update`, then look again.
+    Update,
+    /// Add the repository with `ros2-apt-source`.
+    AddRepo,
+}
+
+/// Decide how to get `ros-<d>-ros-base` installable, or why it cannot be.
+pub fn plan_apt(distro: &str, platform: &Platform) -> Result<AptPlan, DistroError> {
+    if apt_candidate(&apt_package(distro)).is_some() {
+        return Ok(AptPlan::Ready);
+    }
+    if !platform.ubuntu {
+        return Err(unsupported_host(distro, platform));
+    }
+    match apt_repo() {
+        AptRepo::AptSource => Ok(AptPlan::Update),
+        AptRepo::Legacy(file) => Err(DistroError::NotAvailable(legacy_repo_help(&file))),
+        AptRepo::Missing => Ok(AptPlan::AddRepo),
+    }
+}
+
+/// The error when the repository is set up and still has no
+/// `ros-<d>-ros-base` for this host.
+pub fn not_built_for(distro: &str, platform: &Platform) -> DistroError {
+    DistroError::NotAvailable(format!(
+        "{} is not built for Ubuntu {} {}; see https://www.ros.org/reps/rep-2000.html \
+         for the platforms of {distro}, or try `rosup distro install {distro} --archive`",
+        apt_package(distro),
+        platform.codename,
+        platform.arch
+    ))
+}
+
 /// `sudo apt-get install` the base packages of `distro`.
 pub fn install_apt(distro: &str, yes: bool) -> Result<(), DistroError> {
     let package = apt_package(distro);
-    if apt_candidate(&package).is_none() {
-        return Err(DistroError::NotAvailable(format!(
-            "{package} is not available from apt on this host ({}). Add the ROS 2 apt \
-             repository (https://docs.ros.org/en/{distro}/Installation/Ubuntu-Install-Debs.html) \
-             or install the binary archive with `rosup distro install {distro} --archive`",
-            host_platform()
-        )));
-    }
     let mut cmd = crate::resolver::rosdep::apt_get_install(yes);
     cmd.arg(&package);
     let status = cmd
@@ -508,6 +758,7 @@ mod tests {
             os: "ubuntu".into(),
             codename: codename.into(),
             arch: arch.into(),
+            ubuntu: true,
         }
     }
 

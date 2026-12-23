@@ -75,18 +75,9 @@ fn distro_default_is_used_by_init() {
 }
 
 #[test]
-fn distro_install_apt_requires_a_candidate() {
+fn distro_install_apt_installs_the_base_package() {
     let (env, index) = index_env();
     let dir = tempfile::TempDir::new().unwrap();
-    env.cmd(dir.path())
-        .env("ROSDISTRO_INDEX_URL", &index)
-        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
-        .args(["distro", "install", "humble", "--yes"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("--archive"));
-    assert!(env.sudo_calls().is_empty());
-
     env.cmd(dir.path())
         .env("ROSDISTRO_INDEX_URL", &index)
         .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
@@ -106,6 +97,179 @@ fn distro_install_apt_requires_a_candidate() {
             "ros-humble-ros-base"
         ]
     );
+}
+
+/// Put a `ros2-apt-source` package for `codename` where the test serves it.
+fn serve_apt_source(env: &TestEnv, codename: &str) -> PathBuf {
+    let dir = env.apt_source_dir().join("1.1.0");
+    fs::create_dir_all(&dir).unwrap();
+    let deb = dir.join(format!("ros2-apt-source_1.1.0.{codename}_all.deb"));
+    fs::write(&deb, "fake deb").unwrap();
+    deb
+}
+
+#[test]
+fn distro_install_sets_up_the_ros_apt_repository() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    serve_apt_source(&env, "jammy");
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .env("FAKE_APT_CANDIDATE_AFTER_UPDATE", "0.10.0-1jammy")
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ros2-apt-source"));
+    let sudo: Vec<Vec<String>> = env.sudo_calls().into_iter().map(|c| c.args).collect();
+    assert_eq!(sudo.len(), 3, "{sudo:?}");
+    assert_eq!(sudo[0][..2], ["dpkg", "-i"], "{sudo:?}");
+    assert!(sudo[0][2].ends_with("ros2-apt-source.deb"), "{sudo:?}");
+    assert_eq!(sudo[1], ["apt-get", "update"]);
+    assert_eq!(sudo[2].last().unwrap(), "ros-humble-ros-base");
+}
+
+#[test]
+fn distro_install_without_apt_source_for_the_release_changes_nothing() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    serve_apt_source(&env, "jammy");
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .env("ROSUP_HOST_PLATFORM", "ubuntu:lunar:amd64")
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "no ros2-apt-source for Ubuntu lunar",
+        ))
+        .stderr(predicate::str::contains("rep-2000"));
+    assert!(env.sudo_calls().is_empty());
+}
+
+#[test]
+fn distro_install_reports_a_distro_not_built_for_the_host() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .env("FAKE_DPKG_INSTALLED", "ros2-apt-source")
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not built for Ubuntu jammy amd64"))
+        .stderr(predicate::str::contains("--archive"));
+    let sudo: Vec<Vec<String>> = env.sudo_calls().into_iter().map(|c| c.args).collect();
+    assert_eq!(sudo, [["apt-get", "update"]]);
+}
+
+#[test]
+fn distro_install_explains_an_expired_legacy_repository() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    let list = env.apt_dir().join("sources.list.d/ros2.list");
+    fs::create_dir_all(list.parent().unwrap()).unwrap();
+    fs::write(
+        &list,
+        fs::read_to_string(core_fixture("distro/legacy-ros2.list")).unwrap(),
+    )
+    .unwrap();
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+        .args(["distro", "install", "humble", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("expired"))
+        .stderr(predicate::str::contains(format!(
+            "sudo rm {}",
+            list.display()
+        )));
+    assert!(env.sudo_calls().is_empty());
+}
+
+#[test]
+fn distro_install_on_other_platforms_points_at_distro_prefix() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    for extra in [&[][..], &["--archive"][..]] {
+        env.cmd(dir.path())
+            .env("ROSDISTRO_INDEX_URL", &index)
+            .env("ROSUP_DISTRO_ROOT", dir.path().join("none"))
+            .env("ROSUP_HOST_PLATFORM", "fedora::amd64")
+            .args(["distro", "install", "humble", "--yes"])
+            .args(extra)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Ubuntu only"))
+            .stderr(predicate::str::contains("distro-prefix"));
+    }
+    assert!(env.sudo_calls().is_empty());
+}
+
+#[test]
+fn distro_list_and_install_see_a_sourced_distro() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    let prefix = dir.path().join("foxy-src/install");
+    fs::create_dir_all(prefix.join("share/ros_environment")).unwrap();
+    fs::write(prefix.join("share/ros_environment/package.xml"), "").unwrap();
+    let out = env
+        .cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROS_DISTRO", "foxy")
+        .env("AMENT_PREFIX_PATH", &prefix)
+        .args(["distro", "list"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    let foxy = out.lines().find(|l| l[2..].starts_with("foxy")).unwrap();
+    assert!(
+        foxy.contains(&format!("installed ({}, sourced)", prefix.display())),
+        "{out}"
+    );
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .env("ROS_DISTRO", "foxy")
+        .env("AMENT_PREFIX_PATH", &prefix)
+        .args(["distro", "install", "foxy", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("already installed"));
+    assert!(env.sudo_calls().is_empty());
+}
+
+#[test]
+fn distro_list_shows_the_projects_distro_prefix() {
+    let (env, index) = index_env();
+    let dir = tempfile::TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("package.xml"),
+        fs::read_to_string(core_fixture("release/pkg/package.xml")).unwrap(),
+    )
+    .unwrap();
+    env.cmd(dir.path())
+        .args(["init", "--ros-distro", "foxy"])
+        .assert()
+        .success();
+    let toml_path = dir.path().join("rosup.toml");
+    let toml = fs::read_to_string(&toml_path).unwrap().replace(
+        "ros-distro = \"foxy\"",
+        "ros-distro = \"foxy\"\ndistro-prefix = \"ros/foxy\"",
+    );
+    fs::write(&toml_path, toml).unwrap();
+    fs::create_dir_all(dir.path().join("ros/foxy")).unwrap();
+    env.cmd(dir.path())
+        .env("ROSDISTRO_INDEX_URL", &index)
+        .args(["distro", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("distro-prefix)"));
 }
 
 #[test]

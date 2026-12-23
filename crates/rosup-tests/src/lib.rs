@@ -168,6 +168,13 @@ impl TestEnv {
                 "ROSUP_ROSDEP_SYSTEM_SOURCES",
                 self.home.path().join("rosdep-sources.list.d"),
             )
+            // A jammy host with no ROS apt repository and no network for
+            // ros2-apt-source: tests put the package under
+            // `apt_source_dir()` and source files under `apt_dir()`.
+            .env("ROSUP_HOST_PLATFORM", "ubuntu:jammy:amd64")
+            .env("ROSUP_APT_DIR", self.apt_dir())
+            .env("ROSUP_ROS_APT_SOURCE_URL", self.apt_source_dir())
+            .env("ROSUP_ROS_APT_SOURCE_VERSION", "1.1.0")
             .env_remove("XDG_CACHE_HOME")
             .env_remove("XDG_DATA_HOME")
             .env_remove("ROSDISTRO_INDEX_URL")
@@ -181,6 +188,17 @@ impl TestEnv {
             // this at a fixture overlay.
             .env("ROSUP_REGISTRY_OVERLAY", "false");
         cmd
+    }
+
+    /// The fake `/etc/apt` of this test (`ROSUP_APT_DIR`).
+    pub fn apt_dir(&self) -> std::path::PathBuf {
+        self.home.path().join("etc-apt")
+    }
+
+    /// Where this test serves `ros2-apt-source` packages from
+    /// (`<dir>/1.1.0/ros2-apt-source_1.1.0.<codename>_all.deb`).
+    pub fn apt_source_dir(&self) -> std::path::PathBuf {
+        self.home.path().join("ros-apt-source")
     }
 
     /// The rosup data directory of this test (`ROSUP_DATA_DIR`).

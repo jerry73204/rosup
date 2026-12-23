@@ -509,7 +509,7 @@ Examples:
         after_help = "\
 Examples:
   rosup distro list                       Distros with their status and what is installed
-  rosup distro install jazzy              Install with apt
+  rosup distro install jazzy              Install with apt (adds the ROS apt repository if missing)
   rosup distro install jazzy --archive    Unpack the binary release, no root needed
   rosup distro default jazzy              Use jazzy when `new` / `init` get no distro"
     )]

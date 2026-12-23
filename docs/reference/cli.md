@@ -791,9 +791,18 @@ rosup distro remove <distro>
 
 - `list` — ROS 2 distros of the rosdistro index (public, or `[resolve] index`
   / `ROSDISTRO_INDEX_URL`) with status (`active`, `end-of-life`, `rolling`)
-  and install state; `*` marks the default.
-- `install` — `sudo apt-get install ros-<d>-ros-base` (needs a TTY or `-y`;
-  fails with a hint when apt has no candidate). `--archive` downloads the
+  and install state; `*` marks the default. Install state covers
+  `/opt/ros/<d>`, archive installs, the project's `[resolve] distro-prefix`
+  and the distro sourced in the shell (`ROS_DISTRO` with its prefix in
+  `AMENT_PREFIX_PATH`).
+- `install` — does nothing when the distro is found in any of those places.
+  Otherwise `sudo apt-get install ros-<d>-ros-base` (needs a TTY or `-y`).
+  When apt has no candidate: without the ROS apt repository it installs the
+  `ros2-apt-source` package of the latest release for this Ubuntu release
+  (asks first unless `-y`) and runs `apt-get update`; with `ros2-apt-source`
+  installed it runs `apt-get update`; a pre-2025 hand-written ROS source file
+  is reported with the steps to replace it. On hosts other than Ubuntu and
+  its derivatives it fails and points at `distro-prefix`. `--archive` downloads the
   official binary archive from the `ros2/ros2` GitHub release for this host
   and unpacks it into `~/.local/share/rosup/distros/<d>` (no root). The
   first install becomes the default.

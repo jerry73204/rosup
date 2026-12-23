@@ -61,16 +61,42 @@ no warning (no network call is made for it).
 
 ### apt (default)
 
-`rosup distro install <d>` runs `sudo apt-get install ros-<d>-ros-base`
-— like binary dependency installs it needs a TTY to prompt on, or `--yes`.
-Before that it checks `apt-cache policy ros-<d>-ros-base`: without a
-candidate (the ROS apt repository is not configured, or the host OS is not
-a supported platform of the distro) it stops with a hint pointing at the
-ROS install guide and at `--archive`.
+`rosup distro install <d>` first looks for the distro (`find_install`):
+`[resolve] distro-prefix` of the current project when it builds on `<d>`,
+`/opt/ros/<d>`, the archive install, and the distro sourced in the shell
+(`ROS_DISTRO == <d>` and an `AMENT_PREFIX_PATH` entry holding
+`share/ros_environment`). Found anywhere, it does nothing; `rosup distro
+list` shows the same locations.
 
-Setting up the ROS apt repository itself (keyring, sources list) is left to
-the user: it is a one-time, root-owned system change that the official
-instructions (and the `ros2-apt-source` package) already cover.
+Otherwise it runs `sudo apt-get install ros-<d>-ros-base` — like binary
+dependency installs it needs a TTY to prompt on, or `--yes`. Before that,
+`plan_apt` checks `apt-cache policy ros-<d>-ros-base`. Without a candidate:
+
+| Host state | Action |
+|---|---|
+| Not Ubuntu or a derivative (`ID`/`ID_LIKE`) | error pointing at `distro-prefix` |
+| `ros2-apt-source` installed | `sudo apt-get update`, look again |
+| Another source file names `packages.ros.org/ros2` | error: the pre-2025 setup with the expired key; print the `sudo rm <file>` step |
+| No ROS source | install `ros2-apt-source`, `sudo apt-get update`, look again |
+
+Still no candidate after that: the distro is not built for this Ubuntu
+release or architecture (REP 2000); the error suggests `--archive`.
+
+**Why `ros2-apt-source`:** the ROS signing key expired on 2025-06-01 and
+broke every hand-written setup. Since then the ROS project ships the
+repository as a package (`ros-infrastructure/ros-apt-source`) that owns the
+key and the source file and is updated by apt, so a future key rotation
+reaches users through `apt upgrade`. rosup never embeds a key or a
+repository URL in its own code; it only downloads that package:
+`releases/latest` of the GitHub repository is resolved through its redirect
+(no API call, so no API rate limit), then
+`<version>/ros2-apt-source_<version>.<UBUNTU_CODENAME>_all.deb` is
+installed with `sudo dpkg -i`. A missing package for the codename fails
+before anything is changed. Adding the repository asks for confirmation
+unless `--yes` is given. rosup never deletes a user's source file.
+
+Tests point `ROSUP_APT_DIR` (`/etc/apt`), `ROSUP_ROS_APT_SOURCE_URL` and
+`ROSUP_ROS_APT_SOURCE_VERSION` at fixtures.
 
 ### Binary archive (`--archive`, no root)
 
@@ -91,6 +117,7 @@ installs them.
 |---|---|---|
 | Ubuntu, supported release of the distro (REP 2000) | yes | yes (amd64; arm64 for some releases) |
 | Ubuntu, other release | no | only if an archive exists for that codename |
+| Ubuntu derivative (Mint, Pop!_OS, ...) | yes, for its `UBUNTU_CODENAME` | same |
 | Debian, Fedora, RHEL | no | no (archives are built for Ubuntu) |
 | macOS, Windows | no | no |
 
@@ -130,3 +157,6 @@ touches it.
 | `ROSUP_DISTRO_ROOT` | system distro root (default `/opt/ros`) |
 | `ROSUP_ARCHIVE_RELEASES_URL` | release list location (tests) |
 | `ROSUP_HOST_PLATFORM` | `<os>:<codename>:<arch>` override (tests) |
+| `ROSUP_APT_DIR` | apt configuration scanned for ROS sources (tests) |
+| `ROSUP_ROS_APT_SOURCE_URL` | where `ros2-apt-source` packages come from (tests) |
+| `ROSUP_ROS_APT_SOURCE_VERSION` | `ros2-apt-source` version instead of the latest (tests) |

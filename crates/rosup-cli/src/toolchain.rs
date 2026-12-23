@@ -34,7 +34,8 @@ pub enum DistroAction {
         /// instead of using apt (no root needed)
         #[arg(long)]
         archive: bool,
-        /// Run apt-get without asking first
+        /// Run apt-get, and add the ROS apt repository when missing, without
+        /// asking first
         #[arg(short = 'y', long)]
         yes: bool,
     },
@@ -95,6 +96,31 @@ fn cache_dir() -> Result<std::path::PathBuf> {
         .join("index"))
 }
 
+/// The project's `[resolve] distro-prefix`, when the project builds on
+/// `distro`.
+fn configured_prefix(project: Option<&Project>, distro: &str) -> Option<std::path::PathBuf> {
+    let project = project?;
+    let resolve = &project.config.resolve;
+    if resolve.ros_distro.as_deref() != Some(distro) {
+        return None;
+    }
+    let prefix = resolve.distro_prefix.as_ref()?;
+    Some(project.root.join(prefix))
+}
+
+/// Ask a yes/no question on the terminal; anything but y/yes is no.
+fn confirm(question: &str) -> Result<bool> {
+    use std::io::Write;
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
 fn current_project() -> Option<Project> {
     Project::load_from(&std::env::current_dir().ok()?).ok()
 }
@@ -126,7 +152,8 @@ pub fn cmd_distro(action: DistroAction) -> Result<()> {
         DistroAction::Default { distro: Some(d) } => {
             distro::set_default_distro(&d)?;
             println!("Default distro set to {d}.");
-            if distro::install_state(&d) == InstallState::NotInstalled {
+            let configured = configured_prefix(current_project().as_ref(), &d);
+            if distro::find_install(&d, configured.as_deref()) == InstallState::NotInstalled {
                 eprintln!("note: {d} is not installed; run `rosup distro install {d}`");
             }
             Ok(())
@@ -163,9 +190,13 @@ fn distro_list(refresh: bool, offline: bool) -> Result<()> {
     let default = distro::default_distro();
     let width = distros.iter().map(|d| d.name.len()).max().unwrap_or(8);
     for d in distros.iter().filter(|d| d.kind != "ros1") {
-        let state = match distro::install_state(&d.name) {
+        let configured = configured_prefix(project.as_ref(), &d.name);
+        let state = match distro::find_install(&d.name, configured.as_deref()) {
             InstallState::System(p) => format!("installed ({})", p.display()),
             InstallState::Managed(p) => format!("installed by rosup ({})", p.display()),
+            InstallState::External { path, via } => {
+                format!("installed ({}, {via})", path.display())
+            }
             InstallState::NotInstalled => String::new(),
         };
         let mark = if default.as_deref() == Some(d.name.as_str()) {
@@ -198,12 +229,17 @@ fn distro_install(d: &str, archive: bool, yes: bool) -> Result<()> {
             _ => {}
         }
     }
-    if let InstallState::System(p) | InstallState::Managed(p) = distro::install_state(d) {
+    let configured = configured_prefix(project.as_ref(), d);
+    let state = distro::find_install(d, configured.as_deref());
+    if let Some(p) = state.path() {
         println!("{d} is already installed at {}.", p.display());
         return Ok(());
     }
+    let platform = distro::host_platform();
     if archive {
-        let platform = distro::host_platform();
+        if !platform.ubuntu {
+            bail!("{}", distro::unsupported_host(d, &platform));
+        }
         let asset = distro::find_archive(d, &platform)?;
         println!("Downloading {} ...", asset.name);
         let prefix = distro::install_archive(d, &asset)?;
@@ -215,11 +251,34 @@ fn distro_install(d: &str, archive: bool, yes: bool) -> Result<()> {
             prefix.display()
         );
     } else {
-        if !yes && !std::io::stdin().is_terminal() {
-            bail!(
-                "installing {} needs sudo; rerun with --yes (no TTY to prompt on)",
-                distro::apt_package(d)
-            );
+        let package = distro::apt_package(d);
+        let interactive = std::io::stdin().is_terminal();
+        let plan = distro::plan_apt(d, &platform)?;
+        if !yes && !interactive {
+            bail!("installing {package} needs sudo; rerun with --yes (no TTY to prompt on)");
+        }
+        match plan {
+            distro::AptPlan::Ready => {}
+            distro::AptPlan::Update => {
+                println!("Updating the apt package lists ...");
+                distro::apt_update()?;
+            }
+            distro::AptPlan::AddRepo => {
+                println!(
+                    "{package} needs the ROS 2 apt repository, which is not set up. rosup \
+                     will install the {} package for Ubuntu {} (it adds the repository and \
+                     its signing key) and run `apt-get update`, both with sudo.",
+                    distro::APT_SOURCE_PACKAGE,
+                    platform.codename
+                );
+                if !yes && !confirm("Set up the ROS 2 apt repository?")? {
+                    bail!("cancelled; nothing was changed");
+                }
+                distro::setup_apt_repo(&platform)?;
+            }
+        }
+        if plan != distro::AptPlan::Ready && distro::apt_candidate(&package).is_none() {
+            bail!("{}", distro::not_built_for(d, &platform));
         }
         distro::install_apt(d, yes)?;
         println!("Installed {d}.");

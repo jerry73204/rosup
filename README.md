@@ -26,8 +26,9 @@ rosup run my_robot driver
 cargo install rosup --locked
 ```
 
-rosup needs Ubuntu, a ROS 2 distro (`rosup distro install jazzy` sets one
-up), `colcon`, `rosdep` and `git`. See [Installation](docs/guide/installation.md).
+rosup needs Ubuntu, a ROS 2 distro (`rosup distro install jazzy` installs
+one, adding the ROS apt repository if needed, or uses the one you have),
+`colcon`, `rosdep` and `git`. See [Installation](docs/guide/installation.md).
 
 ## Use it on an existing workspace
 
