@@ -1,0 +1,18 @@
+{
+  "https://github.com/ros2/common_interfaces.git": [
+    {"name": "geometry_msgs", "path": "geometry_msgs", "deps": ["std_msgs"]},
+    {"name": "nav_msgs", "path": "nav_msgs", "deps": ["geometry_msgs", "std_msgs"]},
+    {"name": "sensor_msgs", "path": "sensor_msgs", "deps": ["geometry_msgs", "std_msgs"]},
+    {"name": "std_msgs", "path": "std_msgs"},
+    {"name": "visualization_msgs", "path": "visualization_msgs", "deps": ["geometry_msgs", "std_msgs"]}
+  ],
+  "https://github.com/ros-planning/navigation2.git": [
+    {"name": "nav2_core", "path": "nav2_core"}
+  ],
+  "https://github.com/ros2/rclcpp.git": [
+    {"name": "rclcpp", "path": "rclcpp"},
+    {"name": "rclcpp_action", "path": "rclcpp_action", "deps": ["rclcpp"]},
+    {"name": "rclcpp_components", "path": "rclcpp_components", "deps": ["rclcpp"]},
+    {"name": "rclcpp_lifecycle", "path": "rclcpp_lifecycle", "deps": ["rclcpp"]}
+  ]
+}

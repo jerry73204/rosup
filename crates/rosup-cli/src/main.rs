@@ -3010,16 +3010,23 @@ fn plan_project(
         &project.root,
         install.offline(),
     );
+    let lock = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    // Commits the lock pins for `.repos` repositories: discovery and
+    // checkout use them while the entry is unchanged.
+    let pins = lock
+        .as_ref()
+        .map(|l| l.repos_pins(&opts.update))
+        .unwrap_or_default();
     let resolver = Resolver::new(project.config.resolve.clone(), &project.root)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
         .offline(install.offline())
         .with_registry(registry)
         .with_members(members)
+        .with_pins(pins)
         .allow_moved_tag(install.allow_moved_tag);
     let mut plan = resolver
         .plan(&dep_names, opts.source_only, opts.refresh)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    let lock = Lockfile::load(&project.root).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if let Some(lock) = &lock {
         lock.apply(&mut plan, &opts.update);
     }
@@ -3102,13 +3109,17 @@ fn expected_lock(
 ) -> Result<Option<Lockfile>> {
     let packages = project_packages(project)?;
     Ok(match planned {
-        Some((resolver, plan)) => Some(Lockfile::from_plan(
-            resolver.distro(),
-            packages,
-            plan,
-            |d| d.locked_commit.clone(),
-            |_| None,
-        )),
+        Some((resolver, plan)) => {
+            let mut lock = Lockfile::from_plan(
+                resolver.distro(),
+                packages,
+                plan,
+                |d| d.locked_commit.clone(),
+                |_| None,
+            );
+            lock.sources = locked_sources(resolver);
+            Some(lock)
+        }
         None => project_distro(project).map(|distro| {
             Lockfile::from_plan(
                 &distro,
@@ -3119,6 +3130,19 @@ fn expected_lock(
             )
         }),
     })
+}
+
+/// The `.repos` files the resolver read, with their sha256, for the lock.
+fn locked_sources(resolver: &Resolver) -> Vec<lockfile::LockedReposFile> {
+    resolver
+        .source_digests()
+        .into_iter()
+        .map(|(name, repos, sha256)| lockfile::LockedReposFile {
+            name,
+            repos,
+            sha256,
+        })
+        .collect()
 }
 
 /// Fail unless `rosup.lock` exists and matches `expected`.
@@ -3433,6 +3457,7 @@ fn execute_plan(
             |d| resolver.checkout_commit(d),
             |d| resolver.provided_version(d),
         );
+        lock.sources = locked_sources(&resolver);
         record_sync_and_binaries(project, &mut lock, &plan, resolver.distro(), install, opts);
         write_lock(project, &lock, install)?;
     }
@@ -3595,10 +3620,18 @@ fn format_method(method: &rosup_core::resolver::ResolutionMethod) -> String {
         }
         ResolutionMethod::ReposSource {
             source_name,
+            repo,
             url,
             version,
+            commit,
+            ..
         } => {
-            format!("repos ({source_name}): {url} @ {version}")
+            let at = if version == commit {
+                commit[..commit.len().min(12)].to_owned()
+            } else {
+                format!("{version} ({})", &commit[..commit.len().min(12)])
+            };
+            format!("repos ({source_name}): {repo} {url} @ {at}")
         }
         ResolutionMethod::Source { repo, url, branch } => {
             format!("source: {repo} ({url} @ {branch})")

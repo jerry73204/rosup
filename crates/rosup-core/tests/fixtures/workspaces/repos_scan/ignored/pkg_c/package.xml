@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>pkg_c</name>
+  <version>1.2.3</version>
+  <description>scan fixture</description>
+  <maintainer email="m@example.com">m</maintainer>
+  <license>MIT</license>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

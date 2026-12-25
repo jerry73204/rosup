@@ -178,6 +178,11 @@ impl TestEnv {
             // No `git ls-remote` of ros/rosdistro: no sync tag unless a
             // test sets one.
             .env("ROSUP_ROSDISTRO_SYNC", "")
+            // Packages the fake git puts in `.repos` and git repositories.
+            .env(
+                "FAKE_GIT_REPOS",
+                project::core_fixture("fake_git/repos.json"),
+            )
             .env_remove("XDG_CACHE_HOME")
             .env_remove("XDG_DATA_HOME")
             .env_remove("ROSDISTRO_INDEX_URL")

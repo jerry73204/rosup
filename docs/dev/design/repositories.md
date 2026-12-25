@@ -148,15 +148,80 @@ Updating a release-pinned repository means changing its URL (for example
 change is reviewed like any other dependency change, and `rosup.lock`
 pins each repository's commits until then.
 
-## Package discovery
+## `.repos` repositories
 
-- `.repos` and `git` repositories: rosup clones each repository bare and
-  shallow into the shared cache and reads every `package.xml` at the pinned
-  version. Names not found that way fall back to rosdistro URL matching and
-  then to the repository path's last segment.
-- A `git` repository is discovered the same way as a one-entry `.repos`
-  file. (It used to take its package name from the source name.)
-- rosdistro index repositories: the distribution cache lists the packages.
+A `.repos` file (vcstool's format) lists repositories by path, URL and
+`version`; it names no packages and no dependencies. rosup reads both from
+the `package.xml` files of each repository at the pinned commit. Measured on
+Autoware 2.1.0 (31 repositories, 496 packages), decided 2026-12-25.
+
+### Pinning
+
+- Each entry's `version` resolves to a commit: a 40-hex SHA is the commit;
+  a tag or branch is looked up with `git ls-remote` (peeled tags first,
+  then tags, then branches), once a day like the remote `.repos` file
+  itself, or at once with `--refresh`.
+- `rosup.lock` records the commit of every package taken from a `.repos`
+  repository. While the entry's URL and `version` are unchanged, the
+  locked commit is used for discovery, dependencies and checkout, so a
+  moved tag or a pushed branch changes nothing until `resolve --update`.
+- `rosup.lock` records the sha256 of each `.repos` file (`[[source]]`). A
+  file whose content changed under the same location is drift: reported
+  by `resolve --check`, refused by `--locked`, recorded by a plain
+  `resolve`.
+- A `version` that is a branch gets a note: the lock pins it, but a new
+  lock follows the branch.
+- No guessing. Package names come only from the scanned `package.xml`
+  files. (The earlier fallbacks, matching rosdistro URLs and taking the
+  repository path's last segment, could map a package to the wrong
+  repository silently.) A repository that cannot be scanned is an error
+  naming it.
+
+### Discovery
+
+A scan fetches one commit of one repository without file contents, then
+checks out only the files discovery needs:
+
+```
+git init; git fetch --depth 1 --filter=blob:none origin <commit>
+sparse patterns: **/package.xml, **/COLCON_IGNORE, **/AMENT_IGNORE, **/CATKIN_IGNORE
+git checkout <commit>       # one batched fetch of the matching blobs
+```
+
+Packages are found with colcon's rules (ignore markers, no packages inside
+packages). The result, per package name, path in the repository, version
+and the `package.xml` text, is cached as
+`~/.cache/rosup/repos-scan/<url-hash>-<commit>.json`. A commit never
+changes, so the cache is never refreshed; it is derived data and can be
+deleted. Repositories are scanned in parallel.
+
+| Autoware 2.1.0 | Per-file fetch (before) | Sparse scan |
+|---|---|---|
+| `autoware_universe` (244 packages) | 197 s | 1.9 s |
+| All 31 repositories | (minutes) | 5.6 s, 12 MB |
+| Second resolve | a fetch per repository | no network |
+
+A `git` repository is scanned the same way as a one-entry `.repos` file.
+
+### Dependencies
+
+A package taken from a `.repos` or `git` repository brings the
+dependencies of its scanned `package.xml` (conditions evaluated as
+everywhere else), planned round by round like the dependencies of
+release-tag builds (`dependency-model.md`, category 5). Each one is
+resolved by the normal order, so R1 applies: Autoware's own packages come
+from the Autoware file, system keys from rosdep, the rest from stock ROS.
+`autoware_planning_launch` pulls 110 Autoware packages from 12 repositories
+and 104 other keys.
+
+### Checkout
+
+Packages of one repository share one checkout per commit
+(`<cache>/src/<repository>/<commit>`), sparse to the package directories
+the scan reported; the project links it as `.rosup/src/<repository>`. A
+package at the repository root makes the checkout full. The artifact cache
+builds each package once per build hash, so projects pinned to the same
+commits share builds.
 
 ## Private repositories
 

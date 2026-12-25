@@ -8,14 +8,35 @@ use std::path::{Path, PathBuf};
 use tracing::warn;
 
 use super::ResolverError;
-use super::repos_file::{self, RepoEntry, ReposFile};
+use super::repos_file::{RepoEntry, ReposFile};
+use super::repos_scan::{self, ScanContext, ScanRequest};
 use super::rosdistro::{self, DistroCache};
 use crate::config::SourceRepo;
 
+/// A package of a `.repos` or `git` repository, as the scan of its pinned
+/// commit found it.
+#[derive(Debug, Clone)]
+pub struct RepoPackage {
+    /// Name of the repository's checkout (last segment of its path).
+    pub repo: String,
+    pub url: String,
+    /// The entry's `version` as written (tag, branch or commit).
+    pub version: String,
+    pub commit: String,
+    /// Directory of the package in the repository (`""`: the root).
+    pub path: String,
+    pub package_version: String,
+    pub xml: String,
+}
+
 /// What a loaded repository holds.
 pub enum Contents {
-    /// Package name → repository entry (`.repos` file or git repo).
-    Entries(HashMap<String, RepoEntry>),
+    /// Packages of a `.repos` file or git repository, and the sha256 of
+    /// the `.repos` file (none for a git repository).
+    Repos {
+        packages: HashMap<String, RepoPackage>,
+        digest: Option<String>,
+    },
     /// A rosdistro distribution.
     Index(DistroCache),
 }
@@ -36,9 +57,27 @@ impl LoadedSource {
     pub fn provides(&self, pkg: &str) -> bool {
         self.config.in_scope(pkg)
             && match &self.contents {
-                Contents::Entries(map) => map.contains_key(pkg),
+                Contents::Repos { packages, .. } => packages.contains_key(pkg),
                 Contents::Index(cache) => cache.lookup(pkg).is_some(),
             }
+    }
+}
+
+impl LoadedSource {
+    /// The scanned package `pkg` of a `.repos` or git repository.
+    pub fn repo_package(&self, pkg: &str) -> Option<&RepoPackage> {
+        match &self.contents {
+            Contents::Repos { packages, .. } => packages.get(pkg),
+            Contents::Index(_) => None,
+        }
+    }
+
+    /// The sha256 of the `.repos` file, for `rosup.lock`.
+    pub fn digest(&self) -> Option<&str> {
+        match &self.contents {
+            Contents::Repos { digest, .. } => digest.as_deref(),
+            Contents::Index(_) => None,
+        }
     }
 }
 
@@ -118,8 +157,10 @@ pub struct LoadContext<'a> {
     pub distro: &'a str,
     pub force_refresh: bool,
     pub offline: bool,
-    /// Stock rosdistro package → source URL, for `.repos` discovery.
-    pub rosdistro_urls: &'a HashMap<String, String>,
+    /// Scan cache of `.repos` and git repositories.
+    pub scan_dir: PathBuf,
+    /// Commits pinned by `rosup.lock`, by (URL, version as written).
+    pub pins: &'a HashMap<(String, String), String>,
 }
 
 /// Load every repository of `sources`, in order. A missing local `.repos`
@@ -158,7 +199,15 @@ fn load_one(src: &SourceRepo, ctx: &LoadContext<'_>) -> Result<Option<Contents>,
             path
         };
         let repos = ReposFile::parse(&path, &src.name)?;
-        return Ok(Some(entries(&repos, ctx)));
+        let digest = std::fs::read(&path).ok().map(|bytes| {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        });
+        let packages = scan_repos(&repos, &src.name, ctx)?;
+        return Ok(Some(Contents::Repos { packages, digest }));
     }
     if let Some(location) = &src.index {
         let index = if is_remote(location) || location.starts_with("file://") {
@@ -184,9 +233,8 @@ fn load_one(src: &SourceRepo, ctx: &LoadContext<'_>) -> Result<Option<Contents>,
             .or(src.branch.as_deref())
             .unwrap_or("HEAD")
             .to_owned();
-        // Discovered like a one-entry .repos file; the entry's path is the
-        // source name, so a repository whose package.xml files cannot be
-        // read still provides the package named like the source.
+        // Discovered like a one-entry .repos file, checked out under the
+        // source's name.
         let repos = ReposFile {
             name: src.name.clone(),
             repos: vec![RepoEntry {
@@ -195,19 +243,82 @@ fn load_one(src: &SourceRepo, ctx: &LoadContext<'_>) -> Result<Option<Contents>,
                 version,
             }],
         };
-        return Ok(Some(entries(&repos, ctx)));
+        let packages = scan_repos(&repos, &src.name, ctx)?;
+        return Ok(Some(Contents::Repos {
+            packages,
+            digest: None,
+        }));
     }
     Ok(None)
 }
 
-fn entries(repos: &ReposFile, ctx: &LoadContext<'_>) -> Contents {
-    let index = repos_file::build_package_index(repos, ctx.rosdistro_urls, Some(ctx.git_cache));
-    Contents::Entries(
-        index
-            .into_iter()
-            .map(|(pkg, entry)| (pkg, entry.clone()))
-            .collect(),
-    )
+/// Scan every repository of `repos` at its pinned commit. The first
+/// repository (in path order) that holds a package name supplies it. A
+/// repository that cannot be scanned is an error: dropping it would resolve
+/// its packages elsewhere without a word.
+fn scan_repos(
+    repos: &ReposFile,
+    source: &str,
+    ctx: &LoadContext<'_>,
+) -> Result<HashMap<String, RepoPackage>, ResolverError> {
+    let scan_ctx = ScanContext {
+        dir: ctx.scan_dir.clone(),
+        force_refresh: ctx.force_refresh,
+        offline: ctx.offline,
+    };
+    let requests: Vec<ScanRequest> = repos
+        .repos
+        .iter()
+        .map(|e| ScanRequest {
+            url: e.url.clone(),
+            version: e.version.clone(),
+            pinned: ctx.pins.get(&(e.url.clone(), e.version.clone())).cloned(),
+        })
+        .collect();
+    let results = repos_scan::scan_all(&requests, &scan_ctx);
+    let mut packages: HashMap<String, RepoPackage> = HashMap::new();
+    for (entry, result) in repos.repos.iter().zip(results) {
+        let (scan, branch) = result.map_err(|detail| ResolverError::RemoteSource {
+            url: entry.url.clone(),
+            detail: format!("repository {} of {source}: {detail}", entry.path),
+        })?;
+        if branch {
+            warn!(
+                "{source}: {} follows branch {}; rosup.lock pins commit {}",
+                entry.path,
+                entry.version,
+                &scan.commit[..scan.commit.len().min(12)]
+            );
+        }
+        let repo = entry
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&entry.path)
+            .to_owned();
+        for p in scan.packages {
+            if let Some(other) = packages.get(&p.name) {
+                warn!(
+                    "{source}: {} is in both {} and {}; using {}",
+                    p.name, other.repo, repo, other.repo
+                );
+                continue;
+            }
+            packages.insert(
+                p.name.clone(),
+                RepoPackage {
+                    repo: repo.clone(),
+                    url: entry.url.clone(),
+                    version: entry.version.clone(),
+                    commit: scan.commit.clone(),
+                    path: p.path,
+                    package_version: p.version,
+                    xml: p.xml,
+                },
+            );
+        }
+    }
+    Ok(packages)
 }
 
 #[cfg(test)]

@@ -121,22 +121,7 @@ impl DistroCache {
     /// (its `package.xml` in the cache; test and doc dependencies left
     /// out), or `None` when the cache has no `package.xml` for it.
     pub fn release_deps(&self, pkg: &str) -> Option<Vec<String>> {
-        let xml = self.package_xmls.get(pkg)?;
-        let m = crate::package_xml::parse_str(xml, Path::new("package.xml")).ok()?;
-        let d = &m.deps;
-        let mut out: Vec<String> = d
-            .depend
-            .iter()
-            .chain(&d.build_depend)
-            .chain(&d.build_export_depend)
-            .chain(&d.buildtool_depend)
-            .chain(&d.buildtool_export_depend)
-            .chain(&d.exec_depend)
-            .map(|x| x.name.clone())
-            .collect();
-        out.sort();
-        out.dedup();
-        Some(out)
+        package_deps(self.package_xmls.get(pkg)?)
     }
 
     /// Load the cache from disk (or download it if missing/stale), using the
@@ -536,6 +521,28 @@ fn build_index(raw: RawDistroCache) -> HashMap<String, PackageSource> {
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
+
+/// The dependencies a package needs to build and run (build, buildtool,
+/// export and exec, no test dependencies), from its `package.xml` text,
+/// conditions evaluated.
+pub fn package_deps(xml: &str) -> Option<Vec<String>> {
+    let m = crate::package_xml::parse_str(xml, Path::new("package.xml")).ok()?;
+
+    let d = &m.deps;
+    let mut out: Vec<String> = d
+        .depend
+        .iter()
+        .chain(&d.build_depend)
+        .chain(&d.build_export_depend)
+        .chain(&d.buildtool_depend)
+        .chain(&d.buildtool_export_depend)
+        .chain(&d.exec_depend)
+        .map(|x| x.name.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    Some(out)
+}
 
 #[cfg(test)]
 mod tests {

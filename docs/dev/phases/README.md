@@ -17,6 +17,7 @@ orders the open items across phases.
 | [9](9-real-world.md) | Real-world fixes: findings from Autoware, AutoSDV, a golf-cart stack and nav2 | Done |
 | [10](10-platforms.md) | Platforms beyond Ubuntu: RHEL/Fedora via dnf, `distro install --source` for hosts without binaries | 10.1–10.3 done |
 | [11](11-reproducible-locks.md) | Reproducible locks: per-platform sections, snapshot replay; shared cache deferred | 11.1–11.3 done |
+| [12](12-repos-files.md) | `.repos` repositories at scale: fast discovery, dependencies, one checkout per repository, pinned files | Done |
 
 ## Roadmap
 

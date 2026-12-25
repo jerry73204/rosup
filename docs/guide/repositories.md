@@ -56,9 +56,29 @@ rosup source remove my-nav2
 ```
 
 `rosup source add` appends to the end of the list; edit `rosup.toml` to
-reorder. Only repositories that provide a package you need are cloned.
-Remote `.repos` files are cached for 24 hours (`--refresh` refetches,
-`--offline` uses the cache).
+reorder. Remote `.repos` files are cached for 24 hours (`--refresh`
+refetches, `--offline` uses the cache).
+
+## How `.repos` files are used
+
+A `.repos` file lists repositories, not packages. rosup finds the packages
+by reading the `package.xml` files of each repository at the pinned
+commit, without cloning the repositories: it fetches only those files, all
+repositories at once, and caches the result per commit. Autoware's 31
+repositories take a few seconds the first time and no network afterwards.
+
+- **Dependencies follow.** A package taken from the file brings the
+  dependencies in its `package.xml`. Each is resolved as usual: packages in
+  the file come from it, the rest from stock ROS (apt first).
+- **Only what you need is checked out and built,** one checkout per
+  repository, limited to the needed package directories, in rosup's cache
+  (shared by projects that pin the same commits).
+- **Pinned.** `rosup.lock` records each repository's commit and the
+  file's sha256. A tag that moves or a branch that gets new commits changes
+  nothing until `rosup resolve --update`. Entries that name a branch get a
+  note, since a new lock follows the branch.
+- **No guessing.** A repository that cannot be reached is an error naming
+  it, not a silent fallback to stock ROS.
 
 ## Limiting a repository
 
@@ -94,7 +114,9 @@ branch = "my-fix"
 
 **Vehicle project on stock ROS plus an Autoware release.** List Autoware's
 `.repos` file for the release you target. Autoware packages come from it;
-everything else comes from stock ROS.
+everything else comes from stock ROS. No Autoware checkout is needed: your
+`package.xml` names the Autoware packages you use, and rosup builds them
+and what they need.
 
 ```toml
 [resolve]
@@ -102,8 +124,12 @@ ros-distro = "humble"
 
 [[resolve.sources]]
 name = "autoware"
-repos = "https://raw.githubusercontent.com/autowarefoundation/autoware/1.5.0/repositories/autoware.repos"
+repos = "https://raw.githubusercontent.com/autowarefoundation/autoware/2.1.0/repositories/autoware.repos"
 ```
+
+Some Autoware packages need dependencies rosdep cannot install (acados,
+CUDA, TensorRT); Autoware's own setup (its Ansible playbooks) installs
+those.
 
 **nano-ros application.** Take the nano-ros ports for the packages they
 replace, and stock ROS for message packages and everything else.

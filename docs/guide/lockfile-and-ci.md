@@ -6,7 +6,9 @@
 `rosup.toml`. It records:
 
 - the exact URL, tag or branch, and commit of every source dependency;
-- the repository each dependency came from;
+- the repository each dependency came from, and the sha256 of every
+  `.repos` file in `[[resolve.sources]]` (a file whose content changed is
+  out of date: `--check` reports it, `--locked` refuses it);
 - the rosdistro version of each ROS binary dependency.
 
 Commit it. Until someone updates it, every checkout of the project uses

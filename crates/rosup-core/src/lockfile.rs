@@ -75,6 +75,18 @@ pub struct Lockfile {
     /// Whether the file has an entry for `platform`. A version 1 lock (no
     /// platforms) counts as recorded for every platform.
     pub platform_recorded: bool,
+    /// The `.repos` files of `[[resolve.sources]]`, with their sha256.
+    pub sources: Vec<LockedReposFile>,
+}
+
+/// A `.repos` file the lock was made from (`repositories.md`, "Pinning").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedReposFile {
+    /// The `[[resolve.sources]]` name.
+    pub name: String,
+    /// The `repos` location as configured.
+    pub repos: String,
+    pub sha256: String,
 }
 
 /// `rosup.lock` on disk (format version 2): dependencies that are the same
@@ -87,6 +99,8 @@ struct Document {
     ros_distro: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sync: Option<String>,
+    #[serde(default, rename = "source", skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<LockedReposFile>,
     #[serde(default, rename = "package")]
     packages: Vec<LockedPackage>,
     #[serde(default, rename = "dependency")]
@@ -134,6 +148,7 @@ impl Document {
     fn from_views(
         ros_distro: &str,
         sync: Option<String>,
+        sources: Vec<LockedReposFile>,
         packages: Vec<LockedPackage>,
         views: &[View],
     ) -> Self {
@@ -166,6 +181,7 @@ impl Document {
             version: FORMAT_VERSION,
             ros_distro: ros_distro.to_owned(),
             sync,
+            sources,
             packages,
             dependencies: shared,
             platforms,
@@ -328,6 +344,7 @@ impl Lockfile {
             binaries,
             platform: platform.to_owned(),
             platform_recorded,
+            sources: doc.sources,
         }))
     }
 
@@ -359,6 +376,7 @@ impl Lockfile {
         let doc = Document::from_views(
             &self.ros_distro,
             self.sync.clone(),
+            self.sources.clone(),
             self.packages.clone(),
             &views,
         );
@@ -428,7 +446,40 @@ impl Lockfile {
             binaries: std::collections::BTreeMap::new(),
             platform: host_platform_id(),
             platform_recorded: true,
+            sources: Vec::new(),
         }
+    }
+
+    /// Commits this lock pins for `.repos` repositories, by (URL, ref as
+    /// written), leaving out the deps `update` ignores. A repository whose
+    /// packages disagree on the commit is not pinned.
+    pub fn repos_pins(
+        &self,
+        update: &Update,
+    ) -> std::collections::HashMap<(String, String), String> {
+        let mut pins: std::collections::HashMap<(String, String), String> = Default::default();
+        let mut conflicting = std::collections::HashSet::new();
+        for d in &self.dependencies {
+            if d.source != LockedSource::Repos || update.skips(&d.name) {
+                continue;
+            }
+            let (Some(url), Some(git_ref), Some(commit)) = (&d.url, &d.git_ref, &d.commit) else {
+                continue;
+            };
+            let key = (url.clone(), git_ref.clone());
+            match pins.get(&key) {
+                Some(c) if c != commit => {
+                    conflicting.insert(key);
+                }
+                _ => {
+                    pins.insert(key, commit.clone());
+                }
+            }
+        }
+        for key in conflicting {
+            pins.remove(&key);
+        }
+        pins
     }
 
     fn get(&self, name: &str) -> Option<&LockedDep> {
@@ -488,6 +539,28 @@ impl Lockfile {
     /// only known after fetching.
     pub fn drift(&self, other: &Lockfile) -> Vec<String> {
         let mut out = Vec::new();
+        for s in &other.sources {
+            match self.sources.iter().find(|t| t.name == s.name) {
+                None => out.push(format!("repository file added: {} ({})", s.name, s.repos)),
+                Some(t) if t.repos != s.repos => out.push(format!(
+                    "repository file {} moved: {} → {}",
+                    s.name, t.repos, s.repos
+                )),
+                Some(t) if t.sha256 != s.sha256 => out.push(format!(
+                    "repository file {} ({}) changed: sha256 {} → {}",
+                    s.name,
+                    s.repos,
+                    &t.sha256[..t.sha256.len().min(12)],
+                    &s.sha256[..s.sha256.len().min(12)]
+                )),
+                _ => {}
+            }
+        }
+        for t in &self.sources {
+            if !other.sources.iter().any(|s| s.name == t.name) {
+                out.push(format!("repository file removed: {} ({})", t.name, t.repos));
+            }
+        }
         if self.ros_distro != other.ros_distro {
             out.push(format!(
                 "ros-distro changed: {} → {}",

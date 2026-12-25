@@ -84,6 +84,7 @@ mod tests {
 
     fn lock(entries: &[(&str, &str)]) -> Lockfile {
         Lockfile {
+            sources: vec![],
             version: 1,
             ros_distro: "humble".into(),
             packages: vec![],
