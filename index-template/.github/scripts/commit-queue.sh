@@ -29,7 +29,9 @@ for attempt in 1 2 3; do
   if [ -f "$q" ]; then sort -u "$q" > "$tmp/theirs"; else : > "$tmp/theirs"; fi
   comm -23 "$tmp/theirs" "$tmp/sent" | sort -u - "$tmp/added" > "$tmp/merged"
   if [ -s "$tmp/merged" ]; then cp "$tmp/merged" "$q"; else rm -f recorded/swh-pending.txt; fi
-  git add -A recorded/swh-pending.txt
+  # The whole directory: with the queue drained the file is gone, and a
+  # pathspec naming a file that is neither present nor tracked is an error.
+  git add -A recorded
   if git diff --cached --quiet; then
     echo "queue unchanged"
     exit 0
