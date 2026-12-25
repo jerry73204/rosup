@@ -31,7 +31,10 @@ rosup distro remove jazzy            # only distros installed with --archive
 
 A project finds its distro in `[resolve] distro-prefix` if set, else
 `/opt/ros/<distro>`, else the archive install. Commands warn when the
-project's distro is end-of-life.
+project's distro is end-of-life. A plain `rosdep update` leaves
+end-of-life distros out, so rosup runs `rosdep update
+--include-eol-distros` when the project's distro is end-of-life and
+rosdep has no rules for it.
 
 ## ROS 2 installed already
 
@@ -90,6 +93,12 @@ is found like `/opt/ros/<distro>`, by rosup and by plain `ros2`.
   build continues where it stopped.
 - `rosup distro remove <distro>` deletes the build and its sources
   (`~/.local/share/rosup/distros/.src/<distro>`).
+- Projects on such a distro get their ROS dependencies built from their
+  release tags (with the dependencies those need), not from
+  `ros-<distro>-*` binaries: those install under `/opt/ros` next to a
+  second copy of the core packages, and on hosts without ROS binaries
+  (Ubuntu 26.04 for Rolling, at the time of writing) they do not exist.
+  The same holds for the archive install and `distro-prefix`.
 
 A distro installed another way (conda/RoboStack, your own source build)
 works too: point projects at it with `distro-prefix`.

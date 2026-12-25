@@ -511,11 +511,14 @@ mod tests {
         assert!(!eval_condition("$ROS_VERSION == 1"));
         assert!(!eval_condition("$ROS_VERSION != 2"));
 
-        // Unknown variables — conservative, return true.
-        assert!(eval_condition("$PLATFORM == jetson"));
+        // Other variables come from the environment, "" when unset.
+        assert!(!eval_condition("$ROSUP_TEST_PLATFORM == jetson"));
+        assert!(!eval_condition(
+            "$ROS_VERSION == 2 and $ROSUP_TEST_ARCH == arm64"
+        ));
 
-        // Complex expressions we can't parse — conservative, return true.
-        assert!(eval_condition("$ROS_VERSION == 2 and $ARCH == arm64"));
+        // Malformed expressions — conservative, return true.
+        assert!(eval_condition("$ROS_VERSION =="));
     }
 
     #[test]

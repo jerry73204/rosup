@@ -147,15 +147,16 @@ fn render_cmake(opts: &NewOptions<'_>) -> String {
     }
 
     if let Some(node) = opts.node_name {
-        let dep_list = if deps.is_empty() {
-            String::new()
-        } else {
-            format!("\n  {}", deps.join("\n  "))
-        };
+        // `<dep>_TARGETS` is what ament_export_targets and rosidl export;
+        // `ament_target_dependencies` was removed in Lyrical and Rolling.
+        let dep_list: String = deps
+            .iter()
+            .map(|d| format!("\n  ${{{d}_TARGETS}}"))
+            .collect();
         lines.push(String::new());
         lines.push(format!(
             "add_executable({node} src/{node}.cpp)\n\
-             ament_target_dependencies({node}{dep_list})\n\
+             target_link_libraries({node} PUBLIC{dep_list})\n\
              install(TARGETS {node} DESTINATION lib/${{PROJECT_NAME}})"
         ));
     }
@@ -303,7 +304,12 @@ if __name__ == '__main__':
 fn render_package_xml(opts: &NewOptions<'_>) -> String {
     let name = opts.name;
     let build_type = opts.build_type;
-    let buildtool = build_type.to_string();
+    // ament_python is a build type, not a package: `ros2 pkg create` gives
+    // Python packages no buildtool dependency.
+    let buildtool = match build_type {
+        BuildType::AmentCmake => "  <buildtool_depend>ament_cmake</buildtool_depend>\n\n",
+        BuildType::AmentPython => "",
+    };
 
     let deps = effective_deps(opts);
     let dep_section = if deps.is_empty() {
@@ -339,9 +345,7 @@ fn render_package_xml(opts: &NewOptions<'_>) -> String {
   <maintainer email="user@todo.todo">user</maintainer>
   <license>TODO: License declaration</license>
 
-  <buildtool_depend>{buildtool}</buildtool_depend>
-
-{dep_section}{test_deps}
+{buildtool}{dep_section}{test_deps}
   <export>
     <build_type>{build_type}</build_type>
   </export>
@@ -475,7 +479,7 @@ mod tests {
         let cmake = std::fs::read_to_string(pkg.join("CMakeLists.txt")).unwrap();
         assert!(cmake.contains("find_package(rclcpp REQUIRED)"), "{cmake}");
         assert!(
-            cmake.contains("ament_target_dependencies(talker\n  rclcpp)"),
+            cmake.contains("target_link_libraries(talker PUBLIC\n  ${rclcpp_TARGETS})"),
             "{cmake}"
         );
 
@@ -490,6 +494,8 @@ mod tests {
         .unwrap();
         let xml = std::fs::read_to_string(pkg.join("package.xml")).unwrap();
         assert_eq!(xml.matches("<depend>rclpy</depend>").count(), 1, "{xml}");
+        // ament_python is not a package; rosdep cannot resolve it.
+        assert!(!xml.contains("buildtool_depend"), "{xml}");
     }
 
     #[test]

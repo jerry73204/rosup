@@ -178,6 +178,16 @@ release, or `source-ref = "dev"`, use the development repository at its
 branch, one worktree per repo with sparse checkout of the needed packages
 (`ResolutionMethod::Source`).
 
+A package built from its release tag brings the dependencies of its
+released `package.xml` (from the distribution cache, conditions evaluated):
+`Resolver::plan` classifies those too, round by round, until nothing new
+turns up. Workspace members and `ignore-deps` are not planned.
+
+Category 4 skips rosdep resolutions to `ros-<distro>-*` packages when the
+base distro is not in the system root (a `--source` build, the archive,
+`distro-prefix`): those binaries install under `/opt/ros` and do not fit
+such a base, so the package falls through to this category.
+
 **Example:** `nav2_core` → `https://github.com/ros2-gbp/navigation2-release.git`
 @ `release/humble/nav2_core/1.1.18-1` (release), or
 `https://github.com/ros-navigation/navigation2.git` @ `humble` (dev).

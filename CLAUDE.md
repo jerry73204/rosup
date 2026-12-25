@@ -230,7 +230,7 @@ The `package_xml` parser evaluates `condition` attributes on dependency
 elements with the full REP-149 grammar (`condition.rs`: comparisons, `and`,
 `or`, parentheses). `$ROS_VERSION` is bound to `2` and `$ROS_DISTRO` to the
 project's `ros-distro` (`condition::set_ros_distro`, called by
-`Project::load_at`; else the `ROS_DISTRO` env var). A comparison with any
-other variable or a malformed expression evaluates to true, so the dep is
-kept. ROS 1 conditional deps (`$ROS_VERSION == 1`)
-are skipped.
+`Project::load_at`; else the `ROS_DISTRO` env var). Other variables come
+from the environment, `""` when unset (as in catkin_pkg); a malformed
+expression evaluates to true, so the dep is kept. ROS 1 conditional deps
+(`$ROS_VERSION == 1`) are skipped.

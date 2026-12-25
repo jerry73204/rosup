@@ -2297,7 +2297,9 @@ fn resolve_bare_package(
         ros_distro: std::env::var("ROS_DISTRO").ok(),
         ..ResolveConfig::default()
     };
-    let resolver = Resolver::new(resolve_config, cwd)?.offline(install.offline());
+    let resolver = Resolver::new(resolve_config, cwd)?
+        .offline(install.offline())
+        .with_members([manifest.name.clone()]);
     if dry_run {
         let plan = resolver
             .plan(&deps, opts.source_only, opts.refresh)
@@ -2997,7 +2999,7 @@ fn plan_project(
     opts: &ResolveOpts,
     install: &ResolveArgs,
 ) -> Result<Option<(Resolver, ResolutionPlan)>> {
-    let (dep_names, _members) = project
+    let (dep_names, members) = project
         .external_deps_of(opts.scope.as_deref())
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if dep_names.is_empty() {
@@ -3012,6 +3014,7 @@ fn plan_project(
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
         .offline(install.offline())
         .with_registry(registry)
+        .with_members(members)
         .allow_moved_tag(install.allow_moved_tag);
     let mut plan = resolver
         .plan(&dep_names, opts.source_only, opts.refresh)

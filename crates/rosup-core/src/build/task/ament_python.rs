@@ -58,13 +58,17 @@ impl BuildTask for AmentPythonBuildTask {
 
     fn test(&self, ctx: &BuildContext) -> Result<(), TaskError> {
         // ament_python packages use pytest, run from the source directory
-        // against the installed package.
-        run_command(
+        // against the installed package. Exit code 5 means pytest collected
+        // no tests; colcon counts that as a pass, and so does rosup.
+        match run_command(
             "python3",
             &["-m", "pytest", "--tb=short"],
             &ctx.source_path,
             &ctx.env,
-        )
+        ) {
+            Err(TaskError::CommandFailed { code: 5, .. }) => Ok(()),
+            other => other,
+        }
     }
 }
 

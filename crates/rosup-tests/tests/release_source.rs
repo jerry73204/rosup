@@ -244,3 +244,62 @@ fn private_index_from_rosup_toml_wins_over_environment() {
         .success()
         .stdout(predicates::str::contains("private_pkg 2.1.0-3"));
 }
+
+/// A dep built from its release tag brings the dependencies its released
+/// package.xml lists: rclcpp_action needs rclcpp, which needs std_msgs.
+#[test]
+fn dependencies_of_release_tag_builds_are_planned() {
+    let proj = project(&["rclcpp_action"], "");
+    let te = TestEnv::new().with_cache();
+    let out = te
+        .cmd(proj.path())
+        .env(NO_BINARY.0, NO_BINARY.1)
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8_lossy(&out);
+    for pkg in ["rclcpp_action", "rclcpp", "std_msgs"] {
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with(&format!("would resolve {pkg}: release:"))),
+            "{pkg} is planned from its release tag:\n{out}"
+        );
+    }
+}
+
+/// With the base distro outside the system root (here a source build in
+/// the rosup data directory), ROS packages are not taken from `ros-<d>-*`
+/// binaries even though rosdep maps them, but built from release tags.
+#[test]
+fn ros_binaries_are_not_used_on_a_base_outside_the_system_root() {
+    let proj = project(&["rclcpp_action"], "");
+    let te = TestEnv::new().with_cache();
+    let managed = te.data_dir().join("distros/humble");
+    std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+    std::fs::rename(te.distro_root().join("humble"), &managed).unwrap();
+    let out = te
+        .cmd(proj.path())
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8_lossy(&out);
+    assert!(!out.contains("ros-humble-"), "{out}");
+    assert!(
+        out.contains("would resolve rclcpp_action: release:"),
+        "{out}"
+    );
+
+    // Under the system root the binary is used, as before.
+    std::fs::rename(&managed, te.distro_root().join("humble")).unwrap();
+    te.cmd(proj.path())
+        .args(["resolve", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("apt: ros-humble-rclcpp-action"));
+}

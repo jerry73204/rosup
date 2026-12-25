@@ -270,13 +270,12 @@ pub fn set_ros_distro(distro: &str) {
 
 /// Evaluate a REP-149 condition expression.
 ///
-/// Variables are substituted from `vars`. If any variable remains unresolved
-/// after substitution, the expression evaluates to `true` (conservative).
-///
-/// Default variables: `$ROS_VERSION` = `"2"`, and `$ROS_DISTRO` = the
-/// project's distro ([`set_ros_distro`]), else the `ROS_DISTRO`
-/// environment variable. Distro names compare as strings, as rosdep and
-/// catkin_pkg do (`"humble" < "jazzy"`).
+/// `$ROS_VERSION` = `"2"`, and `$ROS_DISTRO` = the project's distro
+/// ([`set_ros_distro`]), else the `ROS_DISTRO` environment variable. Any
+/// other variable is read from the environment, `""` when unset, as
+/// catkin_pkg does for colcon and rosdep: `$GZ_BUILD_FROM_SOURCE != ''`
+/// is false unless the variable is set. Distro names compare as strings
+/// (`"humble" < "jazzy"`).
 pub fn eval_condition(condition: &str) -> bool {
     let mut vars = HashMap::new();
     vars.insert("ROS_VERSION".to_owned(), "2".to_owned());
@@ -288,10 +287,17 @@ pub fn eval_condition(condition: &str) -> bool {
     if let Some(distro) = distro {
         vars.insert("ROS_DISTRO".to_owned(), distro);
     }
+    for token in tokenise(condition) {
+        if let Token::Var(name) = token {
+            vars.entry(name.clone())
+                .or_insert_with(|| std::env::var(&name).unwrap_or_default());
+        }
+    }
     eval_condition_with_vars(condition, &vars)
 }
 
-/// Evaluate with custom variable bindings.
+/// Evaluate with custom variable bindings. A comparison with a variable
+/// `vars` does not bind evaluates to `true` (the dependency is kept).
 pub fn eval_condition_with_vars(condition: &str, vars: &HashMap<String, String>) -> bool {
     let tokens = tokenise(condition);
     if tokens.is_empty() {
@@ -475,9 +481,21 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_variable_is_conservative() {
-        // Unknown variable → true (include the dep)
-        assert!(eval_condition("$PLATFORM == jetson"));
+    fn unbound_variable_is_conservative_with_custom_vars() {
+        assert!(eval_condition_with_vars(
+            "$PLATFORM == jetson",
+            &HashMap::new()
+        ));
+    }
+
+    #[test]
+    fn unset_environment_variable_is_empty() {
+        // Like catkin_pkg: variables come from the environment, unset ones
+        // are "". gz_math_vendor's `gz-math` dep only applies when
+        // GZ_BUILD_FROM_SOURCE is set.
+        assert!(!eval_condition("$ROSUP_TEST_UNSET_VARIABLE != ''"));
+        assert!(eval_condition("$ROSUP_TEST_UNSET_VARIABLE == ''"));
+        assert!(!eval_condition("$ROSUP_TEST_UNSET_VARIABLE == jetson"));
     }
 
     #[test]
@@ -490,17 +508,19 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_in_and_still_conservative() {
-        // $ROS_VERSION == 2 and $UNKNOWN == foo
-        // = true and true(conservative) = true
-        assert!(eval_condition("$ROS_VERSION == 2 and $UNKNOWN == foo"));
+    fn unset_variable_in_and() {
+        // $ROS_VERSION == 2 and $UNKNOWN == foo = true and ("" == foo) = false
+        assert!(!eval_condition(
+            "$ROS_VERSION == 2 and $ROSUP_TEST_UNKNOWN == foo"
+        ));
     }
 
     #[test]
-    fn unresolved_in_or_with_known_false() {
-        // $ROS_VERSION == 1 or $UNKNOWN == foo
-        // = false or true(conservative) = true
-        assert!(eval_condition("$ROS_VERSION == 1 or $UNKNOWN == foo"));
+    fn unset_variable_in_or() {
+        // $ROS_VERSION == 1 or $UNKNOWN == "" = false or true = true
+        assert!(eval_condition(
+            "$ROS_VERSION == 1 or $ROSUP_TEST_UNKNOWN == ''"
+        ));
     }
 
     #[test]

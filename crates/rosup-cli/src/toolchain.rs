@@ -151,6 +151,28 @@ fn confirm(question: &str) -> Result<bool> {
     ))
 }
 
+/// Whether rosup should run `rosdep update` for `d`, and whether `d` is
+/// end-of-life: a plain update leaves those out, so their ROS package
+/// keys need `--include-eol-distros`.
+fn rosdep_needs_update(d: &str) -> (bool, bool) {
+    let eol = cache_dir()
+        .ok()
+        .and_then(|c| distro::cached_info(&c, index_of(current_project().as_ref()).as_deref(), d))
+        .is_some_and(|info| info.is_eol());
+    let need = !distro::rosdep_updated() || (eol && !distro::rosdep_covers(d));
+    (need, eol)
+}
+
+fn update_rosdep(include_eol: bool) -> Result<()> {
+    if include_eol {
+        println!("Updating rosdep's database (rosdep update --include-eol-distros) ...");
+    } else {
+        println!("Updating rosdep's database (rosdep update) ...");
+    }
+    distro::rosdep_update(include_eol)?;
+    Ok(())
+}
+
 fn current_project() -> Option<Project> {
     Project::load_from(&std::env::current_dir().ok()?).ok()
 }
@@ -341,7 +363,7 @@ fn distro_install_source(d: &str, variant: &str, yes: bool) -> Result<()> {
     }
 
     let platform = distro::host_platform();
-    ensure_source_tools(&platform, yes)?;
+    ensure_source_tools(d, &platform, yes)?;
 
     let work = src::work_dir(d)?;
     let src_dir = work.join("src");
@@ -408,7 +430,7 @@ fn distro_install_source(d: &str, variant: &str, yes: bool) -> Result<()> {
 /// python3, colcon and an initialised rosdep. On Debian-like hosts missing
 /// tools come from `ros-dev-tools` (the ROS apt repository has it for
 /// Debian too); elsewhere the error lists what to install.
-fn ensure_source_tools(platform: &distro::Platform, yes: bool) -> Result<()> {
+fn ensure_source_tools(d: &str, platform: &distro::Platform, yes: bool) -> Result<()> {
     let compiler = distro::on_path("c++") || distro::on_path("g++") || distro::on_path("clang++");
     let missing: Vec<&str> = [
         ("git", distro::on_path("git")),
@@ -471,9 +493,9 @@ fn ensure_source_tools(platform: &distro::Platform, yes: bool) -> Result<()> {
         println!("Initialising rosdep (sudo rosdep init) ...");
         distro::rosdep_init()?;
     }
-    if !distro::rosdep_updated() {
-        println!("Updating rosdep's database (rosdep update) ...");
-        distro::rosdep_update()?;
+    let (need_update, eol) = rosdep_needs_update(d);
+    if need_update {
+        update_rosdep(eol)?;
     }
     Ok(())
 }
@@ -491,7 +513,8 @@ fn install_with_dnf(
     let need_base = state.path().is_none();
     let need_tools = tools && !distro::dev_tools_present();
     let need_init = tools && !distro::rosdep_initialised();
-    let need_update = tools && !distro::rosdep_updated();
+    let (need_update, eol) = rosdep_needs_update(d);
+    let need_update = tools && need_update;
     let mut packages: Vec<String> = Vec::new();
     if need_base {
         packages.push(base.clone());
@@ -570,8 +593,7 @@ fn install_with_dnf(
         distro::rosdep_init()?;
     }
     if need_update {
-        println!("Updating rosdep's database (rosdep update) ...");
-        distro::rosdep_update()?;
+        update_rosdep(eol)?;
     }
     Ok(())
 }
@@ -593,7 +615,8 @@ fn install_with_apt(
     let tools = tools && platform.ubuntu;
     let need_tools = tools && !distro::dev_tools_present();
     let need_init = tools && !distro::rosdep_initialised();
-    let need_update = tools && !distro::rosdep_updated();
+    let (need_update, eol) = rosdep_needs_update(d);
+    let need_update = tools && need_update;
 
     let mut packages: Vec<String> = Vec::new();
     let mut plan = distro::AptPlan::Ready;
@@ -695,8 +718,7 @@ fn install_with_apt(
         distro::rosdep_init()?;
     }
     if need_update {
-        println!("Updating rosdep's database (rosdep update) ...");
-        distro::rosdep_update()?;
+        update_rosdep(eol)?;
     }
     Ok(())
 }

@@ -776,15 +776,40 @@ pub fn rosdep_updated() -> bool {
     ros_home.is_some_and(|h| h.join("rosdep/sources.cache").exists())
 }
 
+/// `rosdep update` has fetched the rules of `distro`. A plain `rosdep
+/// update` leaves out end-of-life distros, so their ROS package keys do not
+/// resolve until it runs with `--include-eol-distros`. Reads the cache
+/// index, whose lines end with the distro of each distribution file.
+pub fn rosdep_covers(distro: &str) -> bool {
+    let ros_home = std::env::var_os("ROS_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".ros")));
+    ros_home
+        .and_then(|h| std::fs::read_to_string(h.join("rosdep/sources.cache/index")).ok())
+        .is_some_and(|text| index_covers(&text, distro))
+}
+
+/// Whether a rosdep cache index lists a distribution file of `distro`.
+fn index_covers(index: &str, distro: &str) -> bool {
+    index
+        .lines()
+        .any(|l| !l.starts_with('#') && l.split_whitespace().nth(2) == Some(distro))
+}
+
 /// `sudo rosdep init`.
 pub fn rosdep_init() -> Result<(), DistroError> {
     sudo(&["rosdep", "init"], "rosdep init")
 }
 
-/// `rosdep update`, as the current user.
-pub fn rosdep_update() -> Result<(), DistroError> {
-    let status = Command::new("rosdep")
-        .arg("update")
+/// `rosdep update`, as the current user; with `include_eol`, also for
+/// end-of-life distros.
+pub fn rosdep_update(include_eol: bool) -> Result<(), DistroError> {
+    let mut cmd = Command::new("rosdep");
+    cmd.arg("update");
+    if include_eol {
+        cmd.arg("--include-eol-distros");
+    }
+    let status = cmd
         .status()
         .map_err(|e| DistroError::Spawn("rosdep".into(), e))?;
     if !status.success() {
@@ -1059,6 +1084,16 @@ fn download(url: &str, dest: &Path) -> Result<(), DistroError> {
 mod tests {
     use super::*;
     use crate::test_helpers::fixture;
+
+    #[test]
+    fn rosdep_index_lists_only_the_distros_it_fetched() {
+        // A plain `rosdep update` skipped the end-of-life foxy.
+        let index = fixture("rosdep/sources-cache-index");
+        assert!(index_covers(&index, "humble"));
+        assert!(index_covers(&index, "jazzy"));
+        assert!(!index_covers(&index, "foxy"));
+        assert!(!index_covers(&index, "osx-homebrew"));
+    }
 
     #[test]
     fn parses_index_status() {

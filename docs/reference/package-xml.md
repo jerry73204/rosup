@@ -130,9 +130,10 @@ term       := $VARIABLE | "literal" | 'literal' | bare_literal
 **rosup's evaluation** (`condition.rs`): `$ROS_VERSION` is bound to
 `"2"` and `$ROS_DISTRO` to the project's `ros-distro` (else the
 `ROS_DISTRO` environment variable), compared as strings like rosdep does,
-so `condition="$ROS_DISTRO >= jazzy"` is false on humble. A comparison
-involving any other variable evaluates to `true`, so the dependency is
-kept (conservative). Malformed expressions also keep the dependency.
+so `condition="$ROS_DISTRO >= jazzy"` is false on humble. Any other
+variable is read from the environment and is `""` when unset, as in
+catkin_pkg: `condition="$GZ_BUILD_FROM_SOURCE != ''"` is false unless
+`GZ_BUILD_FROM_SOURCE` is set. Malformed expressions keep the dependency.
 
 ### Standard ROS 2 condition variables
 

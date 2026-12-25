@@ -255,6 +255,11 @@ pub struct Resolver {
     /// Accept a release tag whose commit differs from the lock or the
     /// overlay's record.
     allow_moved_tag: bool,
+    /// Workspace members: never planned as dependencies of source deps.
+    members: std::collections::HashSet<String>,
+    /// Whether `ros-<distro>-*` binaries fit the base distro (see
+    /// [`Resolver::ros_binaries_fit`]).
+    ros_binaries: std::cell::OnceCell<bool>,
 }
 
 impl Resolver {
@@ -284,6 +289,31 @@ impl Resolver {
             rosdep_memo: std::cell::RefCell::new(HashMap::new()),
             registry: None,
             allow_moved_tag: false,
+            members: Default::default(),
+            ros_binaries: std::cell::OnceCell::new(),
+        })
+    }
+
+    /// The workspace members, which dependencies of source deps resolve to
+    /// instead of being planned.
+    pub fn with_members<I: IntoIterator<Item = String>>(mut self, members: I) -> Self {
+        self.members = members.into_iter().collect();
+        self
+    }
+
+    /// `ros-<distro>-*` binaries (from apt or dnf) install into the system
+    /// root `/opt/ros/<distro>`, so they only fit a base distro there. A
+    /// base built from source, unpacked from the archive or given by
+    /// `distro-prefix` gets its ROS dependencies built from their release
+    /// tags instead: mixing would put a second copy of the core packages
+    /// under `/opt/ros` (and on hosts without ROS binaries, such as a new
+    /// Ubuntu release, the packages do not exist).
+    fn ros_binaries_fit(&self) -> bool {
+        *self.ros_binaries.get_or_init(|| {
+            matches!(
+                crate::distro::find_install(&self.distro, self.config.distro_prefix.as_deref()),
+                crate::distro::InstallState::System(_) | crate::distro::InstallState::NotInstalled
+            )
         })
     }
 
@@ -485,7 +515,36 @@ impl Resolver {
             // cache, so end-of-life warnings need no network call of their own.
             let _ = crate::distro::load_index(&self.global.cache, index.as_deref(), true, false);
         }
+        self.cover_eol_distro(index.as_deref());
         Ok(cache)
+    }
+
+    /// A plain `rosdep update` leaves out end-of-life distros, so their ROS
+    /// package keys would not resolve and every ROS dependency would fall
+    /// back to a source build. When the project's distro is end-of-life and
+    /// the user's rosdep database lacks it, update it with
+    /// `--include-eol-distros` (once; the database is per user, no root).
+    /// Private `[resolve] rosdep-sources` keep their own database.
+    fn cover_eol_distro(&self, index: Option<&str>) {
+        if self.offline
+            || !self.config.rosdep_sources.is_empty()
+            || !crate::distro::rosdep_updated()
+            || crate::distro::rosdep_covers(&self.distro)
+        {
+            return;
+        }
+        let eol = crate::distro::cached_info(&self.global.cache, index, &self.distro)
+            .is_some_and(|info| info.is_eol());
+        if !eol {
+            return;
+        }
+        eprintln!(
+            "rosdep has no rules for {} (end-of-life); running `rosdep update --include-eol-distros` ...",
+            self.distro
+        );
+        if let Err(e) = crate::distro::rosdep_update(true) {
+            warn!("{e}");
+        }
     }
 
     /// Point every rosdep call at the private sources of `[resolve]
@@ -722,20 +781,40 @@ impl Resolver {
         let cache = self.load_cache(force_refresh)?;
         let sources = self.load_sources(&cache, force_refresh)?;
         let mut plan = ResolutionPlan::default();
-        let external: Vec<&str> = deps.iter().map(String::as_str).collect();
-        self.prefetch_rosdep(&external, &sources, source_only)?;
-
-        for dep in deps {
-            match self.resolve_one(dep, &cache, &sources, source_only) {
-                Some((method, repository)) => plan.resolved.push(ResolvedDep {
-                    name: dep.clone(),
-                    version: planned_version(dep, &method, &cache),
-                    locked_commit: None,
-                    method,
-                    repository,
-                }),
-                None => plan.unresolved.push(dep.clone()),
+        // Deps built from a release tag bring their own dependencies (from
+        // the package.xml the distribution cache carries): plan those too,
+        // round by round, until nothing new turns up.
+        let mut seen: std::collections::HashSet<String> = deps.iter().cloned().collect();
+        let mut round: Vec<String> = deps.to_vec();
+        while !round.is_empty() {
+            let external: Vec<&str> = round.iter().map(String::as_str).collect();
+            self.prefetch_rosdep(&external, &sources, source_only)?;
+            let mut next = Vec::new();
+            for dep in &round {
+                match self.resolve_one(dep, &cache, &sources, source_only) {
+                    Some((method, repository)) => {
+                        if matches!(method, ResolutionMethod::Release { .. }) {
+                            for d in cache.release_deps(dep).unwrap_or_default() {
+                                if !self.members.contains(&d)
+                                    && !self.config.ignore_deps.contains(&d)
+                                    && seen.insert(d.clone())
+                                {
+                                    next.push(d);
+                                }
+                            }
+                        }
+                        plan.resolved.push(ResolvedDep {
+                            name: dep.clone(),
+                            version: planned_version(dep, &method, &cache),
+                            locked_commit: None,
+                            method,
+                            repository,
+                        });
+                    }
+                    None => plan.unresolved.push(dep.clone()),
+                }
             }
+            round = next;
         }
         self.finish_plan(&mut plan, &cache)?;
 
@@ -958,7 +1037,18 @@ impl Resolver {
                 Some(None) => Err(RosdepError::Other(format!("no rosdep rule for '{dep}'"))),
                 None => rosdep::resolve(dep, &self.distro),
             };
+            let ros_prefix = format!("ros-{}-", self.distro);
             match looked_up {
+                Ok(r)
+                    if !r.packages.is_empty()
+                        && r.packages.iter().all(|p| p.starts_with(&ros_prefix))
+                        && !self.ros_binaries_fit() =>
+                {
+                    debug!(
+                        "{dep}: base distro is not under /opt/ros, not using {:?}",
+                        r.packages
+                    );
+                }
                 Ok(r) => {
                     debug!("{dep}: rosdep → {:?}", r.packages);
                     return Some((
