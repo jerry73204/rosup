@@ -474,3 +474,45 @@ fn patches_are_applied_to_a_copy_of_the_source_dependency() {
             "patches/does-not-apply.patch does not apply to vendor_utils",
         ));
 }
+
+#[test]
+fn removed_dependency_leaves_the_environment_on_resolve() {
+    // After a dependency is removed and the project resolved, `env` and
+    // `check` must not keep seeing it until the next build (#12).
+    let te = TestEnv::new().with_cache();
+    let proj = project();
+    fs::create_dir_all(proj.path().join("launch")).unwrap();
+    fs::write(
+        proj.path().join("launch/plan.launch.xml"),
+        "<launch>\n  <node pkg=\"vendor_planner\" exec=\"planner\"/>\n</launch>\n",
+    )
+    .unwrap();
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["build", "--yes"])
+        .assert()
+        .success();
+    let layer = || fs::read_to_string(proj.path().join(".rosup/dep-prefixes")).unwrap();
+    assert!(layer().contains("vendor_planner\t"), "{}", layer());
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["check"])
+        .assert()
+        .success();
+
+    write_package_xml(proj.path(), "my_pkg", &["std_msgs"]);
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["resolve", "--yes"])
+        .assert()
+        .success();
+    assert!(!layer().contains("vendor_"), "{}", layer());
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["check"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "vendor_planner  referenced by my_pkg (launch/plan.launch.xml:2)",
+        ));
+}

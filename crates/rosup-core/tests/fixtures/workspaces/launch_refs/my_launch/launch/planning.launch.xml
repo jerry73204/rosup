@@ -7,4 +7,8 @@
   </node_container>
   <!-- A substitution is not a package name. -->
   <include file="$(find-pkg-share $(var vehicle_model)_description)/launch/x.launch.xml"/>
+  <!--
+    A commented-out node is not launched:
+    <node pkg="commented_pkg" exec="x"/>
+  -->
 </launch>

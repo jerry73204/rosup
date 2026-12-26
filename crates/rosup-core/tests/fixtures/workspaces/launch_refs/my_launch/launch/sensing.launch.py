@@ -5,6 +5,8 @@ from ament_index_python.packages import get_package_share_directory
 
 
 def generate_launch_description():
+    """Like FindPackageShare('docstring_pkg') in the docs."""
+    # Node(package='comment_pkg')
     share = get_package_share_directory("sensor_config")
     return LaunchDescription([
         Node(package='lidar_driver', executable='driver'),

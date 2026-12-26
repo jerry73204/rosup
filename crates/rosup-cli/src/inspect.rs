@@ -187,12 +187,21 @@ pub fn cmd_check() -> Result<()> {
         .collect();
     let mut available: HashSet<String> = members.iter().map(|(_, m)| m.name.clone()).collect();
     available.extend(locked.iter().cloned());
+    // Installed outside rosup (the distro, overlays). The prefixes of the
+    // last dependency build do not count: a source dependency is there only
+    // if the current lock records it (#12).
+    let dep_layer: HashSet<std::path::PathBuf> = rosup_core::cache::DepLayer::load(&store.root)
+        .prefixes
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
     let prefixes: Vec<std::path::PathBuf> = env
         .get("AMENT_PREFIX_PATH")
         .map(|v| {
             v.split(':')
                 .filter(|p| !p.is_empty())
-                .map(Into::into)
+                .map(std::path::PathBuf::from)
+                .filter(|p| !dep_layer.contains(p))
                 .collect()
         })
         .unwrap_or_default();

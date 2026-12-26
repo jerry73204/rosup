@@ -2286,12 +2286,48 @@ fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveAr
         return Ok(());
     }
 
+    let old_lock = Lockfile::load(&project.root).ok().flatten();
     let plan = resolve_deps(&project, &install, &opts)?;
+    if opts.scope.is_none() {
+        prune_dep_layer(&project, old_lock.as_ref(), &plan)?;
+    }
     if plan.resolved.is_empty() {
         println!("No dependencies to resolve.");
     }
     for dep in &plan.resolved {
         println!("resolved {}: {}", dep.name, format_dep(dep));
+    }
+    Ok(())
+}
+
+/// Drop from `.rosup/dep-prefixes` the source dependencies the previous
+/// lock had and the new plan does not, so `env`, `run`, `launch` and
+/// `check` stop seeing a removed dependency before the next build (#12).
+/// Prefixes the lock never recorded (built for an override's checkout) are
+/// kept.
+fn prune_dep_layer(project: &Project, old: Option<&Lockfile>, plan: &ResolutionPlan) -> Result<()> {
+    let Some(old) = old else {
+        return Ok(());
+    };
+    let store = ProjectStore::open(&project.root);
+    let mut layer = rosup_core::cache::DepLayer::load(&store.root);
+    if layer.prefixes.is_empty() {
+        return Ok(());
+    }
+    let wanted: std::collections::HashSet<String> = plan.source_dep_names().into_iter().collect();
+    let dropped = |name: &str| {
+        !wanted.contains(name)
+            && old
+                .dependencies
+                .iter()
+                .any(|d| d.name == name && d.source != rosup_core::lockfile::LockedSource::System)
+    };
+    let before = layer.prefixes.len();
+    layer.prefixes.retain(|(name, _)| !dropped(name));
+    if layer.prefixes.len() != before {
+        layer
+            .save(&store.root)
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     }
     Ok(())
 }

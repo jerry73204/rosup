@@ -1,0 +1,3 @@
+<launch>
+  <node pkg="example_only_pkg" exec="x"/>
+</launch>

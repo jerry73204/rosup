@@ -41,7 +41,12 @@ pub fn scan_package(dir: &Path) -> Vec<Reference> {
         let Ok(text) = std::fs::read_to_string(dir.join(&rel)) else {
             continue;
         };
-        let python = rel.extension().is_some_and(|e| e == "py");
+        let ext = rel
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let python = ext == "py";
+        let text = strip_comments(&text, &ext);
         for (i, line) in text.lines().enumerate() {
             for package in references_in_line(line, python) {
                 refs.push(Reference {
@@ -68,7 +73,21 @@ fn collect_files(root: &Path, dir: &Path, in_launch: bool, out: &mut Vec<PathBuf
             continue;
         };
         if kind.is_dir() {
-            if name.starts_with('.') || matches!(name.as_str(), "test" | "tests" | "build") {
+            // Tests, examples and deprecated files are not what a launch
+            // of the package runs.
+            if name.starts_with('.')
+                || matches!(
+                    name.as_str(),
+                    "test"
+                        | "tests"
+                        | "build"
+                        | "example"
+                        | "examples"
+                        | "deprecated"
+                        | "doc"
+                        | "docs"
+                )
+            {
                 continue;
             }
             collect_files(root, &path, in_launch || name == "launch", out);
@@ -88,6 +107,59 @@ fn collect_files(root: &Path, dir: &Path, in_launch: bool, out: &mut Vec<PathBuf
             out.push(rel.to_path_buf());
         }
     }
+}
+
+/// `text` with comments blanked out, keeping line numbers: `<!-- … -->` in
+/// XML files, `#` comments and docstrings in Python, `#` comments in YAML.
+fn strip_comments(text: &str, ext: &str) -> String {
+    match ext {
+        "py" => {
+            let text = strip_between(&strip_between(text, "\"\"\"", "\"\"\""), "'''", "'''");
+            text.lines()
+                .map(|l| cut_hash_comment(l, true))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        "yaml" | "yml" => text
+            .lines()
+            .map(|l| cut_hash_comment(l, false))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => strip_between(text, "<!--", "-->"),
+    }
+}
+
+/// Blank everything from each `open` to the next `close` (inclusive),
+/// keeping newlines.
+fn strip_between(text: &str, open: &str, close: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(open) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + open.len()..];
+        let end = after.find(close).map_or(after.len(), |j| j + close.len());
+        out.extend(after[..end].chars().filter(|c| *c == '\n'));
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `line` up to a `#` comment that is not inside quotes. YAML needs
+/// whitespace (or the line start) before the `#`.
+fn cut_hash_comment(line: &str, python: bool) -> &str {
+    let mut quote: Option<char> = None;
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') if python || i == 0 || line[..i].ends_with([' ', '\t']) => {
+                return &line[..i];
+            }
+            _ => {}
+        }
+    }
+    line
 }
 
 /// Whether `s` can be a ROS package name.
