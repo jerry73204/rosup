@@ -568,7 +568,25 @@ Plugin class names in parameter files are not covered.
 
 ```
 rosup check
+rosup check --launch <pkg> <file> [ARG:=VALUE]...
+rosup check --launch <path/to/file.launch.xml> [ARG:=VALUE]...
 ```
+
+With `--launch`, one launch tree is evaluated instead of scanned, with
+play_launch (`play_launch resolve --missing-packages collect`: a play_launch with
+that flag, nightly since 2026-12-26 or a later release; else
+`ros-launch-resolve`, or the program `$ROSUP_LAUNCH_RESOLVER` names) in the project environment, the workspace
+`install/` included. Launch arguments, conditions, includes and Python run
+as `ros2 launch` would run them, so only what that launch needs is
+reported:
+
+- packages it locates (`$(find-pkg-share)`, `FindPackageShare`, …) that are
+  not installed, with the file and line; an include that needs one was not
+  evaluated, so check again after adding them;
+- when nothing is missing, the package of every node it starts (composable
+  nodes included) that will not be there;
+- a workspace package or locked source dependency that is not built yet is a
+  note: run `rosup build`, then check again.
 
 ---
 

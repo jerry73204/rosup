@@ -59,3 +59,7 @@ path = "src/bin/fake-dnf.rs"
 [[bin]]
 name = "rpm"
 path = "src/bin/fake-rpm.rs"
+
+[[bin]]
+name = "play_launch"
+path = "src/bin/fake-play-launch.rs"

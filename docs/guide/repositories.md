@@ -165,6 +165,11 @@ error: 2 package(s) referenced at launch time will not be there:
   imu_description         referenced by my_sensor_kit_description (urdf/sensor_kit.xacro:4)
 ```
 
+For one launch you run, `rosup check --launch <pkg> <file> [arg:=value]...`
+evaluates it with [play_launch](https://pypi.org/project/play_launch/)
+(`pip install play_launch`) instead of scanning, so launch arguments, plain
+Python `if`s and conditions across included files are taken into account.
+
 Packages that only optional parts of a launch need (behind `if=` /
 `unless=` or `IfCondition`, such as a simulator bridge) are listed
 separately in a note; add those when you turn the part on.

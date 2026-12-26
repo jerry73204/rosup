@@ -286,9 +286,30 @@ pkg=\"…\" / package=\"…\", FindPackageShare('pkg') and similar. A package
 named there that is neither in the workspace, in rosup.lock, nor installed
 would fail the launch. Plugin class names in parameter files are not
 covered: check the launch log for \"Failed to load node\" and
-\"plugin … is not available\"."
+\"plugin … is not available\".
+
+With --launch, the launch tree is evaluated instead, with play_launch
+(`play_launch resolve --missing-packages collect`) in the project
+environment: launch arguments, conditions, includes and Python are
+evaluated as `ros2 launch` would, so only what that launch runs is
+reported.
+
+Examples:
+  rosup check                                       Scan every launch file
+  rosup check --launch my_launch bringup.launch.xml Evaluate one launch
+  rosup check --launch my_launch bringup.launch.xml use_sim:=true"
     )]
-    Check,
+    Check {
+        /// Evaluate this launch (package and file, or a path, then
+        /// KEY:=VALUE arguments) with play_launch instead of scanning
+        #[arg(
+            long,
+            num_args = 1..,
+            value_name = "PKG FILE [ARG:=VALUE]...",
+            allow_hyphen_values = true
+        )]
+        launch: Option<Vec<String>>,
+    },
     /// Search the ROS package index by name and keyword
     #[command(display_order = 14)]
     Search {
@@ -1042,7 +1063,7 @@ fn try_main() -> Result<()> {
             static_script,
         } => cmd_completions(shell, install, print, static_script),
         Command::Tree(args) => inspect::cmd_tree(args),
-        Command::Check => inspect::cmd_check(),
+        Command::Check { launch } => inspect::cmd_check(launch),
         Command::List { what } => inspect::cmd_list(what),
         Command::Run {
             profile,
@@ -1230,7 +1251,7 @@ fn workspace_install_dir(project: &Project, explicit: Option<&str>) -> Result<st
 }
 
 /// The project's layered ROS environment.
-fn project_env(project: &Project, layers: EnvLayers) -> Result<ros_env::RosEnv> {
+pub(crate) fn project_env(project: &Project, layers: EnvLayers) -> Result<ros_env::RosEnv> {
     let store = ProjectStore::open(&project.root);
     let resolve = &project.config.resolve;
     let req = ros_env::EnvRequest {

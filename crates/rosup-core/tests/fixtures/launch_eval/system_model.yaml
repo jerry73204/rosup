@@ -1,0 +1,11 @@
+meta:
+  version: 7
+structure:
+  nodes:
+    /sensing/lidar:
+      pkg: lidar_driver
+      exec: driver
+    /planning/smoother:
+      pkg: path_smoother
+      plugin: path_smoother::ElasticBandSmoother
+      container: /planning/container

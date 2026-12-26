@@ -429,3 +429,121 @@ fn check_reports_packages_missing_at_launch() {
     // Example files are skipped wherever they are.
     assert!(!stderr.contains("example_file_pkg"), "{stderr}");
 }
+
+/// A workspace for `rosup check --launch`: `my_launch` (a member) and a
+/// project on humble.
+fn launch_ws() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    copy_dir(
+        &core_fixture("workspaces/launch_refs"),
+        &dir.path().join("src"),
+    );
+    std::fs::write(
+        dir.path().join("rosup.toml"),
+        "[workspace]\n\n[resolve]\nros-distro = \"humble\"\n",
+    )
+    .unwrap();
+    dir
+}
+
+/// `--launch` evaluates the launch with play_launch: missing packages come
+/// from its report, a not-yet-built member is a note, and the launch
+/// arguments are passed through (#10 follow-up).
+#[test]
+fn check_launch_reports_from_the_play_launch_report() {
+    let te = TestEnv::new();
+    let dir = launch_ws();
+    let report = "version: 1\npartial: true\nunresolved_packages:\n\
+        - package: planning_launch\n  referenced_by:\n  \
+        - origin: {file: launch/planning.launch.xml, line: 3}\n    skipped: include\n\
+        - package: my_launch\n  referenced_by:\n  \
+        - origin: {file: launch/top.launch.xml, line: 2}\n    skipped: include\n";
+    let out = te
+        .cmd(dir.path())
+        .env("FAKE_PLAY_LAUNCH_REPORT", report)
+        .args([
+            "check",
+            "--launch",
+            "my_launch",
+            "planning.launch.xml",
+            "use_sim:=true",
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "planning_launch  referenced by launch/planning.launch.xml:3, include skipped"
+        ),
+        "{stderr}"
+    );
+    let (note, error) = stderr.split_once("error:").unwrap();
+    assert!(
+        note.contains("not built yet") && note.contains("my_launch"),
+        "{stderr}"
+    );
+    assert!(!error.contains("my_launch "), "{stderr}");
+
+    let call = te
+        .log()
+        .into_iter()
+        .find(|i| i.tool == "play_launch")
+        .expect("play_launch was run");
+    assert_eq!(
+        &call.args[..4],
+        ["resolve", "--missing-packages", "collect", "-o"]
+    );
+    assert_eq!(
+        &call.args[5..],
+        ["my_launch", "planning.launch.xml", "use_sim:=true"]
+    );
+}
+
+#[test]
+fn check_launch_checks_node_packages_of_a_complete_tree() {
+    let te = TestEnv::new();
+    let dir = launch_ws();
+    let model = "meta:\n  version: 7\nstructure:\n  nodes:\n    /a:\n      pkg: my_launch\n      exec: x\n    \
+                 /b:\n      pkg: ghost_pkg\n      plugin: ghost::Node\n      container: /c\n";
+    te.cmd(dir.path())
+        .env("FAKE_PLAY_LAUNCH_MODEL", model)
+        .args(["check", "--launch", "my_launch", "planning.launch.xml"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ghost_pkg  package of node /b"));
+
+    let model =
+        "meta:\n  version: 7\nstructure:\n  nodes:\n    /a:\n      pkg: my_launch\n      exec: x\n";
+    te.cmd(dir.path())
+        .env("FAKE_PLAY_LAUNCH_MODEL", model)
+        .args(["check", "--launch", "my_launch", "planning.launch.xml"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Every package this launch needs is available (1 nodes)",
+        ));
+}
+
+#[test]
+fn check_launch_explains_an_old_play_launch_and_a_failure() {
+    let te = TestEnv::new();
+    let dir = launch_ws();
+    te.cmd(dir.path())
+        .env("FAKE_PLAY_LAUNCH_OLD", "1")
+        .args(["check", "--launch", "my_launch", "planning.launch.xml"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "does not support --missing-packages collect",
+        ));
+    te.cmd(dir.path())
+        .args(["check", "--launch", "my_launch", "planning.launch.xml"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "evaluating the launch tree failed",
+        ))
+        .stderr(predicate::str::contains("unexpected element"));
+}

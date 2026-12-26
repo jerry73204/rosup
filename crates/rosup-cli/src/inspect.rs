@@ -167,7 +167,7 @@ fn source_deps(project: &Project, kinds: &[EdgeKind]) -> Result<Vec<tree::Member
 // ── check ─────────────────────────────────────────────────────────────────────
 
 /// `rosup check`: packages referenced at launch time that will be missing.
-pub fn cmd_check() -> Result<()> {
+pub fn cmd_check(launch: Option<Vec<String>>) -> Result<()> {
     use std::collections::{BTreeMap, HashSet};
     let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
     let project = Project::load_from(&cwd)?;
@@ -212,6 +212,11 @@ pub fn cmd_check() -> Result<()> {
                 .exists()
         })
     };
+
+    if let Some(launch) = launch {
+        let members: HashSet<String> = members.iter().map(|(_, m)| m.name.clone()).collect();
+        return check_launch(&project, &launch, &members, &locked, &installed);
+    }
 
     // Scanned: the workspace and the source dependencies it uses.
     let mut scanned: Vec<(&std::path::PathBuf, &str)> =
@@ -286,6 +291,112 @@ pub fn cmd_check() -> Result<()> {
          launch log for \"Failed to load node\" and \"plugin … is not available\"",
         always.len(),
         list(&always, false).join("\n")
+    ))
+}
+
+/// `rosup check --launch`: evaluate one launch tree with play_launch in the
+/// project environment (the workspace install included, so its launch
+/// files are found) and report what it needs that will not be there.
+fn check_launch(
+    project: &Project,
+    launch: &[String],
+    members: &std::collections::HashSet<String>,
+    locked: &std::collections::HashSet<String>,
+    installed: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    use rosup_core::launch_eval;
+    let env: std::collections::HashMap<String, String> =
+        crate::project_env(project, crate::EnvLayers::Workspace(None))?
+            .env
+            .into_iter()
+            .collect();
+    let tool = launch_eval::find_resolver(env.get("PATH").map_or("", String::as_str))
+        .ok_or(launch_eval::LaunchEvalError::NoResolver)
+        .map_err(|e| eyre!("{e}"))?;
+    let work = tempfile::TempDir::new().wrap_err("failed to create a temporary directory")?;
+    let eval = launch_eval::evaluate(&tool, launch, &env, work.path()).map_err(|e| eyre!("{e}"))?;
+
+    // A package the launch located but that is not installed: missing, or
+    // only not built yet (a workspace package or a locked source
+    // dependency), in which case what it launches was not evaluated.
+    let mut missing = Vec::new();
+    let mut unbuilt = Vec::new();
+    for (pkg, refs) in &eval.missing {
+        let at = refs.first().map_or_else(String::new, |r| {
+            let line = r.line.map(|l| format!(":{l}")).unwrap_or_default();
+            let what = if r.skipped == "include" {
+                ", include skipped"
+            } else {
+                ""
+            };
+            format!("{}{line}{what}", r.file)
+        });
+        let more = if refs.len() > 1 {
+            format!(" and {} more", refs.len() - 1)
+        } else {
+            String::new()
+        };
+        let line = (pkg.clone(), format!("referenced by {at}{more}"));
+        if members.contains(pkg) || locked.contains(pkg) {
+            unbuilt.push(line);
+        } else {
+            missing.push(line);
+        }
+    }
+    // Nodes whose own package will not be there.
+    for (pkg, fqn) in &eval.node_packages {
+        if !members.contains(pkg)
+            && !locked.contains(pkg)
+            && !installed(pkg)
+            && !missing.iter().any(|(m, _)| m == pkg)
+        {
+            missing.push((pkg.clone(), format!("package of node {fqn}")));
+        }
+    }
+    let width = missing
+        .iter()
+        .chain(&unbuilt)
+        .map(|(p, _)| p.len())
+        .max()
+        .unwrap_or(0);
+    let lines = |v: &[(String, String)]| -> Vec<String> {
+        v.iter()
+            .map(|(p, w)| format!("  {p:width$}  {w}"))
+            .collect()
+    };
+    if !unbuilt.is_empty() {
+        eprintln!(
+            "note: {} package(s) are in the project but not built yet; what they launch was not \
+             evaluated (run rosup build, then check again):\n{}",
+            unbuilt.len(),
+            lines(&unbuilt).join("\n")
+        );
+    }
+    if missing.is_empty() {
+        println!(
+            "Every package this launch needs is available{}.",
+            if eval.node_packages.is_empty() {
+                String::new()
+            } else {
+                format!(" ({} nodes)", eval.node_packages.len())
+            }
+        );
+        return Ok(());
+    }
+    let partial = if eval.missing.is_empty() {
+        ""
+    } else {
+        "\nnote: what a skipped include launches was not evaluated, and node packages are \
+         checked only once nothing is missing; check again after adding these"
+    };
+    Err(eyre!(
+        "{} package(s) this launch needs will not be there:\n{}\n\
+         hint: add them as <exec_depend> of the package that launches them \
+         (rosup add <pkg> --exec -p <launch package>), then rosup build{partial}\n\
+         note: plugins named only in parameter files are not covered; check the \
+         launch log for \"Failed to load node\" and \"plugin … is not available\"",
+        missing.len(),
+        lines(&missing).join("\n")
     ))
 }
 

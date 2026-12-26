@@ -1,0 +1,13 @@
+version: 1
+partial: true
+unresolved_packages:
+- package: planning_launch
+  referenced_by:
+  - origin: {file: launch/bringup.launch.xml, line: 4}
+    scope: bringup/bringup.launch.xml
+    skipped: include
+- package: sensor_config
+  referenced_by:
+  - origin: {file: launch/sensing.launch.py}
+    scope: bringup/sensing.launch.py
+    skipped: value
