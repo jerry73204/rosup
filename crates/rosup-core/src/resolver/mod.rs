@@ -224,6 +224,12 @@ pub enum ResolverError {
     Sparse(#[from] SparseError),
     #[error("cannot read repository {url}: {detail}")]
     RemoteSource { url: String, detail: String },
+    #[error("cannot fetch the .repos file of source \"{source_name}\" from {url}: {detail}")]
+    ReposFetch {
+        source_name: String,
+        url: String,
+        detail: String,
+    },
     #[error(
         "{} must be built from source (they depend on a package a [[resolve.sources]] \
          repository shadows) but have no release in rosdistro\n\

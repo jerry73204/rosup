@@ -319,6 +319,13 @@ fn failed_dependency_skips_only_the_members_that_need_it() {
         let pkg = dir.path().join("src").join(name);
         fs::create_dir_all(&pkg).unwrap();
         write_package_xml(&pkg, name, &[dep]);
+        // Built by the echo task under --native.
+        let xml = pkg.join("package.xml");
+        let text = fs::read_to_string(&xml).unwrap().replace(
+            "</package>",
+            "  <export>\n    <build_type>echo</build_type>\n  </export>\n</package>",
+        );
+        fs::write(&xml, text).unwrap();
     }
     write_repos(dir.path(), "");
     write_rosup_toml(
@@ -344,6 +351,10 @@ fn failed_dependency_skips_only_the_members_that_need_it() {
         stderr.contains("2 dependency build(s) did not finish: "),
         "{stderr}"
     );
+    assert!(
+        stderr.contains("1 workspace package(s) skipped because of them: app_planner"),
+        "{stderr}"
+    );
     assert_eq!(built_deps(&te), ["vendor_msgs", "vendor_utils"]);
     // The workspace was built, without the blocked member.
     let calls = te.colcon_calls();
@@ -351,6 +362,23 @@ fn failed_dependency_skips_only_the_members_that_need_it() {
     let args = &calls[0].args;
     let skip = args.iter().position(|a| a == "--packages-skip").unwrap();
     assert_eq!(args[skip + 1], "app_planner", "{args:?}");
+
+    // The native engine counts the blocked member as skipped (#9).
+    let out = te
+        .cmd(dir.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .env("FAKE_TASK_FAIL", "vendor_utils")
+        .args(["build", "--yes", "--continue-on-error", "--native"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("0 failed, 1 skipped"), "{stderr}");
+    assert!(
+        stderr.contains("skipped, a dependency failed: app_planner"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -368,4 +396,81 @@ fn no_install_still_fetches_sources() {
         .stderr(predicates::str::contains("ros-humble-std-msgs"));
     assert!(proj.path().join(".rosup/src/vendor_core").exists());
     assert!(proj.path().join(".rosup/src/vendor_universe").exists());
+}
+
+#[test]
+fn compile_jobs_apply_to_dependency_builds() {
+    // -j and --compile-jobs are machine limits: the dep layer uses them
+    // too (#8).
+    let te = TestEnv::new().with_cache();
+    let proj = project();
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["build", "--yes", "-j", "2", "--compile-jobs", "3"])
+        .assert()
+        .success();
+    let jobs: Vec<serde_json::Value> = rosup_tests::echo_task_runs(te.log.path())
+        .into_iter()
+        .filter(|(verb, _)| verb == "build")
+        .map(|(_, req)| req["jobs"].clone())
+        .collect();
+    assert_eq!(jobs.len(), 3, "{jobs:?}");
+    assert!(jobs.iter().all(|j| j == 3), "{jobs:?}");
+}
+
+#[test]
+fn patches_are_applied_to_a_copy_of_the_source_dependency() {
+    // [resolve.patches] changes one package without forking its repository
+    // (#11); the shared checkout stays untouched.
+    let te = TestEnv::new().with_cache();
+    let proj = project();
+    fs::create_dir_all(proj.path().join("patches")).unwrap();
+    for f in ["add-file.patch", "does-not-apply.patch"] {
+        fs::copy(
+            rosup_tests::project::core_fixture(&format!("patches/{f}")),
+            proj.path().join("patches").join(f),
+        )
+        .unwrap();
+    }
+    let toml = |patch: &str| {
+        format!(
+            "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n\n\
+             [resolve.patches]\nvendor_utils = [\"patches/{patch}\"]\n\n\
+             [[resolve.sources]]\nname = \"vendor\"\nrepos = \"vendor.repos\"\n"
+        )
+    };
+    write_rosup_toml(proj.path(), &toml("add-file.patch"));
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["build", "--yes"])
+        .assert()
+        .success();
+    let utils = rosup_tests::echo_task_runs(te.log.path())
+        .into_iter()
+        .find(|(_, req)| req["package"] == "vendor_utils")
+        .unwrap()
+        .1;
+    let source = Path::new(utils["source_path"].as_str().unwrap()).to_owned();
+    assert!(
+        source
+            .display()
+            .to_string()
+            .contains("/patched/vendor_utils/")
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("PATCHED")).unwrap(),
+        "patched by rosup\n"
+    );
+    let checkout = fs::canonicalize(proj.path().join(".rosup/src/vendor_core")).unwrap();
+    assert!(!checkout.join("common/vendor_utils/PATCHED").exists());
+
+    write_rosup_toml(proj.path(), &toml("does-not-apply.patch"));
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["build", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "patches/does-not-apply.patch does not apply to vendor_utils",
+        ));
 }

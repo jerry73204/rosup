@@ -170,6 +170,19 @@ fn main() {
                 }
             }
         }
+        "apply" => {
+            // Patches are applied for real (no network involved).
+            let real = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git"]
+                .into_iter()
+                .find(|p| std::path::Path::new(p).exists())
+                .expect("a real git for `git apply`");
+            let status = std::process::Command::new(real)
+                .arg("apply")
+                .args(rest)
+                .status()
+                .expect("run git apply");
+            std::process::exit(status.code().unwrap_or(1));
+        }
         "ls-remote" => {
             if let [_url, version, ..] = rest {
                 println!("{}\trefs/tags/{version}", fake_sha(version));

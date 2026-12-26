@@ -1,0 +1,10 @@
+<launch>
+  <arg name="vehicle_model" default="sample_vehicle"/>
+  <include file="$(find-pkg-share planning_launch)/launch/planning.launch.xml"/>
+  <node pkg="declared_pkg" exec="node" name="node"/>
+  <node_container pkg="rclcpp_components" exec="component_container" name="container">
+    <composable_node pkg="path_smoother" plugin="path_smoother::ElasticBandSmoother" name="smoother"/>
+  </node_container>
+  <!-- A substitution is not a package name. -->
+  <include file="$(find-pkg-share $(var vehicle_model)_description)/launch/x.launch.xml"/>
+</launch>

@@ -434,3 +434,26 @@ fn changed_dependency_environment_rebuilds() {
     build(&["--colcon"]);
     assert!(!cache.exists(), "environment changed: removed");
 }
+
+/// The same stderr from every package (a user-site Python warning, say) is
+/// shown once; later packages refer to the first (#11).
+#[test]
+fn identical_stderr_is_shown_once() {
+    let ws = workspace();
+    let te = TestEnv::new();
+    let out = te
+        .cmd(ws.path())
+        .env("FAKE_TASK_STDERR", "ERROR: setuptools-scm noise")
+        .args(["build", "--native", "--no-resolve", "-j", "1"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.matches("ERROR: setuptools-scm noise").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("'s\n").count(), 3, "{stderr}");
+}

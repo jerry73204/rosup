@@ -151,6 +151,19 @@ vendor SDK `.deb`, say): rosup then does not try to resolve it.
 ignore-deps = ["roscpp", "catkin", "blickfeld-scanner"]
 ```
 
+### `[resolve.patches]`
+
+Patch files for source dependencies: package name to a list of patch
+paths, relative to the project root. Each is applied with `git apply -p1`
+in the package's directory, to a copy of its checkout in the cache, before
+the package is built. Only source dependencies are patched; patches for
+other packages are ignored with a warning.
+
+```toml
+[resolve.patches]
+autoware_system_monitor = ["patches/system_monitor-include.patch"]
+```
+
 ### `[[resolve.sources]]`
 
 Register repositories — `.repos` files, rosdistro indexes, or direct git

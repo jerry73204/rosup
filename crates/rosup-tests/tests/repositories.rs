@@ -170,7 +170,8 @@ fn uncached_remote_repos_file_fails_offline() {
         .assert()
         .failure()
         .stderr(predicates::str::contains(
-            "cannot read repository https://example.invalid/ports.repos",
+            "cannot fetch the .repos file of source \"remote\" from \
+             https://example.invalid/ports.repos: not cached yet",
         ));
 }
 
@@ -257,6 +258,7 @@ fn source_add_writes_index_and_scope() {
             "https://example.com/ports.repos",
             "--packages",
             "tf2,tf2_*",
+            "--no-check",
         ])
         .assert()
         .success();
@@ -293,6 +295,38 @@ fn source_add_writes_index_and_scope() {
             "acme: index = index.yaml (humble)",
         ))
         .stdout(predicates::str::contains("ros: stock ROS"));
+}
+
+#[test]
+fn source_add_checks_the_repos_file() {
+    // A wrong location is refused when it is added, not on the next
+    // command (#7).
+    let env = TestEnv::new().with_cache();
+    let dir = project(&["std_msgs"], "");
+    env.cmd(dir.path())
+        .args(["source", "add", "--name", "a", "--repos", "missing.repos"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("missing.repos does not exist"))
+        .stderr(predicates::str::contains("--no-check"));
+    fs::write(dir.path().join("bad.repos"), "<html>404</html>\n").unwrap();
+    env.cmd(dir.path())
+        .args(["source", "add", "--name", "a", "--repos", "bad.repos"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("bad.repos is not a .repos file"));
+    let toml = fs::read_to_string(dir.path().join("rosup.toml")).unwrap();
+    assert!(!toml.contains("resolve.sources"), "{toml}");
+
+    fs::write(
+        dir.path().join("good.repos"),
+        "repositories:\n  x:\n    type: git\n    url: https://example.com/x.git\n    version: main\n",
+    )
+    .unwrap();
+    env.cmd(dir.path())
+        .args(["source", "add", "--name", "a", "--repos", "good.repos"])
+        .assert()
+        .success();
 }
 
 #[test]

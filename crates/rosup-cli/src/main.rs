@@ -275,6 +275,20 @@ Examples:
   rosup tree -d                           Dependencies shared by several packages"
     )]
     Tree(inspect::TreeArgs),
+    /// Find packages that launch files, xacro and URDF files name but that
+    /// will not be there at launch
+    #[command(
+        display_order = 13,
+        after_help = "\
+Scans the launch, xacro and URDF files of the workspace packages and of the
+fetched source dependencies for $(find pkg), $(find-pkg-share pkg),
+pkg=\"…\" / package=\"…\", FindPackageShare('pkg') and similar. A package
+named there that is neither in the workspace, in rosup.lock, nor installed
+would fail the launch. Plugin class names in parameter files are not
+covered: check the launch log for \"Failed to load node\" and
+\"plugin … is not available\"."
+    )]
+    Check,
     /// Search the ROS package index by name and keyword
     #[command(display_order = 14)]
     Search {
@@ -811,6 +825,9 @@ Examples:
         /// `[resolve.overrides]` pins)
         #[arg(long)]
         name: String,
+        /// Add a --repos file without fetching and parsing it first
+        #[arg(long)]
+        no_check: bool,
     },
     /// List the repositories in the order they are tried
     List,
@@ -1025,6 +1042,7 @@ fn try_main() -> Result<()> {
             static_script,
         } => cmd_completions(shell, install, print, static_script),
         Command::Tree(args) => inspect::cmd_tree(args),
+        Command::Check => inspect::cmd_check(),
         Command::List { what } => inspect::cmd_list(what),
         Command::Run {
             profile,
@@ -2028,6 +2046,7 @@ fn cmd_source(action: SourceAction) -> Result<()> {
             rev,
             packages,
             name,
+            no_check,
         } => {
             if name == rosup_core::config::STOCK_REPOSITORY {
                 color_eyre::eyre::bail!(
@@ -2049,6 +2068,22 @@ fn cmd_source(action: SourceAction) -> Result<()> {
                 color_eyre::eyre::bail!(
                     "say where the packages come from: pass one of --repos, --index or --git"
                 );
+            }
+
+            // A wrong URL is easy to give (Autoware moved its .repos file
+            // between releases): refuse it now, not on the next command.
+            if let Some(location) = repos.as_deref().filter(|_| !no_check) {
+                let global = GlobalStore::open().map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+                if let Err(e) = rosup_core::resolver::sources::check_repos_location(
+                    &name,
+                    location,
+                    &project.root,
+                    &global.cache,
+                ) {
+                    color_eyre::eyre::bail!(
+                        "{e}\nhint: check the location, or pass --no-check to add it anyway"
+                    );
+                }
             }
 
             let mut doc = toml_text
@@ -2366,19 +2401,39 @@ fn resolve_profile(
     Ok(resolved)
 }
 
-/// The `deps` profile for external deps, in projects that use profiles.
-fn deps_profile(project: &Project) -> Result<Option<profile::ResolvedProfile>> {
-    if !profile::uses_profiles(&project.config) {
-        return Ok(None);
+/// The settings for building source dependencies: the `deps` profile in
+/// projects that use profiles, else none. `-j` and `--compile-jobs` are
+/// machine limits, not build configuration: they apply here too (#8),
+/// unlike `--cmake-args` and the selected profile.
+fn deps_profile(
+    project: &Project,
+    limits: &profile::Selection,
+) -> Result<profile::ResolvedProfile> {
+    let machine = profile::Selection {
+        jobs: limits.jobs,
+        compile_jobs: limits.compile_jobs,
+        ..profile::Selection::default()
+    };
+    if profile::uses_profiles(&project.config) {
+        return profile::resolve_named(
+            &project.config,
+            Some(profile::DEPS_PROFILE),
+            &machine,
+            profile::Mixins::load_default(),
+        )
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"));
     }
-    let resolved = profile::resolve_named(
-        &project.config,
-        Some(profile::DEPS_PROFILE),
-        &profile::Selection::default(),
-        profile::Mixins::load_default(),
-    )
-    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    Ok(Some(resolved))
+    let build = &project.config.build;
+    Ok(profile::ResolvedProfile {
+        parallel_jobs: machine.jobs.or(build.parallel_jobs),
+        base: profile::Settings {
+            compile_jobs: machine.compile_jobs.or(build.compile_jobs),
+            // Environment such as PYTHONNOUSERSITE concerns every build.
+            env: build.env.clone(),
+            ..profile::Settings::default()
+        },
+        ..profile::ResolvedProfile::default()
+    })
 }
 
 fn cmd_build(
@@ -2443,6 +2498,7 @@ fn cmd_build(
         skip,
         rebuild_deps,
         engine.on_error(),
+        &selection,
     )?;
     if scope.is_some() {
         rosup_core::cache::DepLayer::load(&project_store.root)
@@ -2464,8 +2520,18 @@ fn cmd_build(
     }
     exclude_packages.extend(blocked.iter().map(|(m, _)| m.clone()));
     let dep_failure = (!unbuilt.is_empty()).then(|| {
+        let skipped = if blocked.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> = blocked.iter().map(|(m, _)| m.as_str()).collect();
+            format!(
+                "\n{} workspace package(s) skipped because of them: {}",
+                names.len(),
+                names.join(", ")
+            )
+        };
         color_eyre::eyre::eyre!(
-            "{} dependency build(s) did not finish: {}",
+            "{} dependency build(s) did not finish: {}{skipped}",
             unbuilt.len(),
             unbuilt.join(", ")
         )
@@ -2476,7 +2542,8 @@ fn cmd_build(
         selection
             .skip
             .extend(blocked.iter().map(|(m, _)| m.clone()));
-        let opts = native_options(&project, &build_profile, env, &engine, selection)?;
+        let mut opts = native_options(&project, &build_profile, env, &engine, selection)?;
+        opts.blocked.clone_from(&blocked);
         let built = rosup_core::build::engine::build(&opts);
         // Also after a partial build, so what did build is usable.
         builder::write_profile_forwarders(&project.root, &build_profile)
@@ -2584,6 +2651,32 @@ fn checkout_packages(
     Ok(packages)
 }
 
+/// Replace the directory of each source dependency that has
+/// `[resolve.patches]` with a patched copy in the cache.
+fn apply_patches(
+    project: &Project,
+    packages: &mut [(std::path::PathBuf, rosup_core::package_xml::PackageManifest)],
+) -> Result<()> {
+    let patches = &project.config.resolve.patches;
+    if patches.is_empty() {
+        return Ok(());
+    }
+    let root = GlobalStore::root_dir().map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    for (pkg, files) in patches {
+        let Some((dir, _)) = packages.iter_mut().find(|(_, m)| &m.name == pkg) else {
+            eprintln!(
+                "warning: [resolve.patches] {pkg}: not a source dependency of this project; \
+                 its patches are not applied"
+            );
+            continue;
+        };
+        let files: Vec<std::path::PathBuf> = files.iter().map(|f| project.root.join(f)).collect();
+        *dir = rosup_core::cache::patched_source(&root, pkg, dir, &files)
+            .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    }
+    Ok(())
+}
+
 /// Build the project's source dependencies into the shared artifact cache
 /// and record their prefixes in `.rosup/dep-prefixes`.
 fn build_dep_cache(
@@ -2593,6 +2686,7 @@ fn build_dep_cache(
     skip: std::collections::HashSet<String>,
     rebuild: bool,
     on_error: rosup_core::build::executor::OnError,
+    limits: &profile::Selection,
 ) -> Result<Vec<String>> {
     use rosup_core::cache::{ArtifactCache, DepBuildOptions, build_deps};
     // Pre-cache layout: per-project dependency build and install trees.
@@ -2607,7 +2701,8 @@ fn build_dep_cache(
         }
     }
 
-    let packages = checkout_packages(store)?;
+    let mut packages = checkout_packages(store)?;
+    apply_patches(project, &mut packages)?;
     let wanted: Vec<String> = wanted
         .iter()
         .filter(|w| packages.iter().any(|(_, m)| &m.name == *w))
@@ -2626,7 +2721,7 @@ fn build_dep_cache(
         .unwrap_or_else(|| "unknown".to_owned());
     let root = GlobalStore::root_dir().map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     let cache = ArtifactCache::new(&root);
-    let profile = deps_profile(project)?.unwrap_or_default();
+    let profile = deps_profile(project, limits)?;
     let layer = build_deps(&DepBuildOptions {
         cache: &cache,
         distro: &distro,
@@ -2676,6 +2771,7 @@ fn native_options<'a>(
         env,
         merge_install: engine.merge_install,
         on_error: engine.on_error(),
+        blocked: Vec::new(),
     })
 }
 

@@ -7,6 +7,7 @@ pub mod distro;
 pub mod distro_source;
 pub mod git;
 pub mod init;
+pub mod launch_refs;
 pub mod list;
 pub mod lockfile;
 pub mod manifest;

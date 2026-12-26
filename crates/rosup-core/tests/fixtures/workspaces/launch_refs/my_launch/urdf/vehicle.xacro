@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="vehicle">
+  <xacro:include filename="$(find imu_description)/urdf/imu.xacro"/>
+</robot>

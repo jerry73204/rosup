@@ -97,6 +97,20 @@ If that works, please open an issue with the package and the output of
 `rosup build -p that_pkg -vv`. Set `[build] engine = "colcon"` to keep
 working meanwhile.
 
+## The same Python warning from every package
+
+Packages installed with `pip install --user` (`~/.local/lib/python3.*`)
+are on `sys.path` of every build step, as with colcon. A user-site
+`setuptools-scm` 8 with Ubuntu 22.04's setuptools prints an `ERROR:` block
+from each message and Python package. rosup shows an identical block once
+(`--- stderr: pkg: the same as other_pkg's`). To keep the user site out of
+builds:
+
+```toml
+[build]
+env = { PYTHONNOUSERSITE = "1" }
+```
+
 ## Starting over
 
 ```sh

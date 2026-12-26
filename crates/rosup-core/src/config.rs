@@ -95,6 +95,11 @@ pub struct ResolveConfig {
     /// deps only available on other platforms.
     #[serde(default)]
     pub ignore_deps: Vec<String>,
+    /// Patch files applied to source dependencies before they are built:
+    /// package name to patch paths (relative to the project root, applied
+    /// with `git apply -p1` in the package's directory).
+    #[serde(default)]
+    pub patches: std::collections::BTreeMap<String, Vec<String>>,
     /// Extra rosdep rule files (URLs or paths, relative to the project root)
     /// for private rosdep keys. Applied through a rosup-managed sources
     /// directory; `/etc/ros/rosdep` is left untouched.

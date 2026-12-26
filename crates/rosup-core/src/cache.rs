@@ -50,6 +50,12 @@ pub enum CacheError {
     NotFound(String),
     #[error("{failed} dependency build(s) failed")]
     Failed { failed: usize },
+    #[error("patch {} does not apply to {pkg}: {detail}", patch.display())]
+    Patch {
+        pkg: String,
+        patch: PathBuf,
+        detail: String,
+    },
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,
@@ -409,6 +415,78 @@ pub fn build_deps(opts: &DepBuildOptions<'_>) -> Result<DepLayer, CacheError> {
         return Ok(layer);
     }
     Ok(layer)
+}
+
+/// A copy of the source dependency `pkg` in `dir` with `patches` applied
+/// (`git apply -p1` in the package directory), under
+/// `<root>/patched/<pkg>/<hash>`; the hash covers the original directory and
+/// the patch contents, so a changed patch gives a new copy (and, through the
+/// source hash, a new build).
+pub fn patched_source(
+    root: &Path,
+    pkg: &str,
+    dir: &Path,
+    patches: &[PathBuf],
+) -> Result<PathBuf, CacheError> {
+    let mut h = Sha256::new();
+    h.update(dir.as_os_str().as_encoded_bytes());
+    for p in patches {
+        h.update(b"\0");
+        h.update(std::fs::read(p).map_err(io(p))?);
+    }
+    let hash: String = h.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dest = root.join("patched").join(pkg).join(hash);
+    let marker = dest.join(".rosup-patched");
+    if marker.exists() {
+        return Ok(dest);
+    }
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest).map_err(io(&dest))?;
+    }
+    copy_tree(dir, &dest)?;
+    for p in patches {
+        let out = std::process::Command::new("git")
+            .args(["apply", "-p1", "--whitespace=nowarn"])
+            .arg(p)
+            .current_dir(&dest)
+            .output()
+            .map_err(io(p))?;
+        if !out.status.success() {
+            let _ = std::fs::remove_dir_all(&dest);
+            return Err(CacheError::Patch {
+                pkg: pkg.to_owned(),
+                patch: p.clone(),
+                detail: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            });
+        }
+    }
+    std::fs::write(&marker, "").map_err(io(&marker))?;
+    Ok(dest)
+}
+
+/// Copy `src` to `dest` (symlinks as symlinks, `.git` left out).
+fn copy_tree(src: &Path, dest: &Path) -> Result<(), CacheError> {
+    std::fs::create_dir_all(dest).map_err(io(dest))?;
+    for entry in std::fs::read_dir(src).map_err(io(src))? {
+        let entry = entry.map_err(io(src))?;
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        let kind = entry.file_type().map_err(io(&from))?;
+        if kind.is_symlink() {
+            let target = std::fs::read_link(&from).map_err(io(&from))?;
+            std::os::unix::fs::symlink(target, &to).map_err(io(&to))?;
+        } else if kind.is_dir() {
+            if entry.file_name() != ".git" {
+                copy_tree(&from, &to)?;
+            }
+        } else {
+            std::fs::copy(&from, &to).map_err(io(&from))?;
+        }
+    }
+    Ok(())
 }
 
 /// Packages `pkg` depends on (transitively) among `order`.

@@ -203,8 +203,8 @@ rosup build [options]
 | `--profile <name>` | Build profile (`[profile.<name>]`, or `dev`, `release`, `deps`) |
 | `--release`       | Same as `--profile release`                          |
 | `--debug`         | Same as `--profile dev`                              |
-| `-j, --jobs <N>`  | Packages built concurrently (overrides `parallel-jobs`) |
-| `--compile-jobs <N>` | Compiler jobs within one package (overrides `compile-jobs`) |
+| `-j, --jobs <N>`  | Packages built concurrently (overrides `parallel-jobs`), source dependencies included |
+| `--compile-jobs <N>` | Compiler jobs within one package (overrides `compile-jobs`), source dependencies included |
 | `--native`        | Build with rosup's own engine (the default unless `[build] engine = "colcon"` or `ROSUP_BUILD_ENGINE=colcon`; `docs/dev/design/task-plugins.md` for non-built-in build types) |
 | `--colcon`        | Build the whole workspace with colcon |
 | `--continue-on-error` | Keep building packages that do not depend on a failed one. A source dependency that fails skips only the dependencies and workspace packages that need it; the command still fails at the end |
@@ -518,6 +518,10 @@ rosup source remove <name>
 | `list`     | List registered sources                               |
 | `remove`   | Remove a source by name                               |
 
+`add --repos` reads the file first (fetching a URL) and refuses one that
+cannot be read or is not a vcstool file with at least one repository;
+`--no-check` adds it without that.
+
 **Examples:**
 
 ```bash
@@ -535,6 +539,25 @@ rosup source list
 
 # Remove a source
 rosup source remove my-nav2
+```
+
+---
+
+### `rosup check`
+
+Find packages that launch files, xacro and URDF files name but that will
+not be there at launch. Scans the workspace packages and the fetched source
+dependencies (`launch/` directories, `*.launch*`, `*.xacro`, `*.urdf`; not
+`test/`) for `$(find pkg)`, `$(find-pkg-share pkg)`, `$(find-pkg-prefix
+pkg)`, `pkg="…"` / `package="…"` (XML), `pkg:` / `package:` (YAML), and
+`FindPackageShare('pkg')`, `get_package_share_directory('pkg')`,
+`package='pkg'` (Python). A package is there when it is a workspace member,
+recorded in `rosup.lock`, or installed in the project environment. Exits 1
+when something is missing, listing where each package is referenced.
+Plugin class names in parameter files are not covered.
+
+```
+rosup check
 ```
 
 ---

@@ -4,6 +4,7 @@
 //! `AMENT_PREFIX_PATH` to `$SHIM_LOG_DIR/rosup-task-echo-<pid>.json`, then
 //! creates `<install_base>/share/<package>/echo_built`. Exits 1 when the
 //! package is listed in `$FAKE_TASK_FAIL` (comma-separated), else 0.
+//! `$FAKE_TASK_STDERR` is written to stderr by every run (a warning).
 
 use std::env;
 use std::fs;
@@ -49,6 +50,9 @@ fn main() {
         let _ = fs::write(path, record.to_string());
     }
 
+    if let Ok(text) = env::var("FAKE_TASK_STDERR") {
+        eprintln!("{text}");
+    }
     let fail = env::var("FAKE_TASK_FAIL").unwrap_or_default();
     if fail.split(',').any(|p| p == package) {
         eprintln!("rosup-task-echo: failing {package} on request");

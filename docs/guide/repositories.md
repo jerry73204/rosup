@@ -113,6 +113,22 @@ git = "https://github.com/me/navigation2.git"
 branch = "my-fix"
 ```
 
+## Patching one package
+
+To change one source dependency (a one-line upstream fix not yet
+released, say) without forking its repository, list patch files for it:
+
+```toml
+[resolve.patches]
+autoware_system_monitor = ["patches/system_monitor-include.patch"]
+```
+
+Each patch is applied with `git apply -p1` in the package's directory, to a
+copy of the checkout in rosup's cache (the shared checkout is left alone).
+Make one with `git diff --relative` from inside the package directory. A
+changed patch gives a new copy and a rebuild; a patch that no longer
+applies is an error naming it.
+
 ## Common setups
 
 **Vehicle project on stock ROS plus an Autoware release.** List Autoware's
@@ -133,6 +149,25 @@ repos = "https://raw.githubusercontent.com/autowarefoundation/autoware/2.1.0/rep
 Some Autoware packages need dependencies rosdep cannot install (acados,
 CUDA, TensorRT); Autoware's own setup (its Ansible playbooks) installs
 those.
+
+A build can succeed and the launch still fail: Autoware's `tier4_*_launch`
+packages load components, plugins and vehicle descriptions that their
+`package.xml` files do not declare, and a full Autoware install has always
+hidden that. rosup builds only what is declared, so add what your launch
+needs as `<exec_depend>` of your own launch package. `rosup check` lists the
+packages that launch files, xacro and URDF files name but that will not be
+there:
+
+```
+$ rosup check
+error: 2 package(s) referenced at launch time will not be there:
+  autoware_path_smoother  referenced by tier4_planning_launch (launch/…/motion_planning.launch.xml:12)
+  imu_description         referenced by my_sensor_kit_description (urdf/sensor_kit.xacro:4)
+```
+
+Plugin class names in parameter files are not covered; for those, look for
+`Failed to load node … of type '…'` and `The plugin '…' is not available`
+in the launch log and add the package that provides each class.
 
 **nano-ros application.** Take the nano-ros ports for the packages they
 replace, and stock ROS for message packages and everything else.

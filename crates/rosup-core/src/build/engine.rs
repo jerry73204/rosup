@@ -52,6 +52,9 @@ pub struct EngineOptions<'a> {
     /// One `install/` prefix for all packages instead of `install/<pkg>`.
     pub merge_install: bool,
     pub on_error: OnError,
+    /// Packages left out because a dependency outside the workspace did not
+    /// build, each with that dependency: counted as skipped in the summary.
+    pub blocked: Vec<(String, String)>,
 }
 
 impl EngineOptions<'_> {
@@ -207,7 +210,13 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
             }
         }
     };
-    let summary = executor.execute(&mut graph, build_fn, |e| progress(e, verb));
+    let mut summary = executor.execute(&mut graph, build_fn, |e| progress(e, verb));
+    summary
+        .results
+        .extend(opts.blocked.iter().map(|(name, dep)| BuildResult::Skipped {
+            name: name.clone(),
+            reason: format!("dependency {dep} did not build"),
+        }));
     print_summary(&summary, verb, &selected_names);
 
     if verb == Verb::Build {
@@ -367,6 +376,27 @@ impl RunLogs {
     }
 }
 
+/// The package that already showed exactly `stderr` in this run, if any;
+/// else `name` is recorded as showing it.
+fn first_with_same_stderr(name: &str, stderr: &str) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashMap<u64, String>>> = Mutex::new(None);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    stderr.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut seen = SEEN.lock().ok()?;
+    let seen = seen.get_or_insert_with(HashMap::new);
+    match seen.get(&key) {
+        Some(first) if first != name => Some(first.clone()),
+        Some(_) => None,
+        None => {
+            seen.insert(key, name.to_owned());
+            None
+        }
+    }
+}
+
 /// Lines of output shown when a package fails.
 const FAILURE_LINES: usize = 60;
 
@@ -387,10 +417,15 @@ pub(crate) fn run_logged<T>(
         Ok(_) => {
             let stderr = log.stderr_text();
             if show_warnings && !output::streaming() && !stderr.trim().is_empty() {
-                eprint!(
-                    "--- stderr: {name}\n{}---\n",
-                    PackageLog::tail(&stderr, 200)
-                );
+                match first_with_same_stderr(name, &stderr) {
+                    // The same block over and over (a user-site Python
+                    // package warning on every package, say) hides the rest.
+                    Some(first) => eprintln!("--- stderr: {name}: the same as {first}'s"),
+                    None => eprint!(
+                        "--- stderr: {name}\n{}---\n",
+                        PackageLog::tail(&stderr, 200)
+                    ),
+                }
             }
         }
         Err(_) => {

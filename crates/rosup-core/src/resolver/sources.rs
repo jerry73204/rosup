@@ -146,9 +146,64 @@ pub fn fetch_remote(
         }
         Err(e) => Err(ResolverError::RemoteSource {
             url: url.to_owned(),
-            detail: e.to_string(),
+            detail: fetch_detail(&e),
         }),
     }
+}
+
+/// Why a file could not be fetched, without wording that belongs to
+/// rosdistro indexes ("distro … not found in rosdistro index").
+fn fetch_detail(e: &rosdistro::RosdistroError) -> String {
+    match e {
+        rosdistro::RosdistroError::DistroNotFound(_, code)
+        | rosdistro::RosdistroError::IndexFetch(_, code) => format!("HTTP {code}"),
+        other => other.to_string(),
+    }
+}
+
+/// Fetch a remote `.repos` file of source `name`; the error names the
+/// source and what it is.
+pub fn fetch_repos_file(
+    name: &str,
+    url: &str,
+    cache_root: &Path,
+    force_refresh: bool,
+    offline: bool,
+) -> Result<PathBuf, ResolverError> {
+    fetch_remote(url, cache_root, force_refresh, offline).map_err(|e| match e {
+        ResolverError::RemoteSource { url, detail } => ResolverError::ReposFetch {
+            source_name: name.to_owned(),
+            url,
+            detail,
+        },
+        other => other,
+    })
+}
+
+/// Check a `.repos` location before it is added as source `name`: it can
+/// be read (fetched, for a URL) and parses as a vcstool file with at least
+/// one repository. Returns the number of repositories.
+pub fn check_repos_location(
+    name: &str,
+    location: &str,
+    project_root: &Path,
+    cache_root: &Path,
+) -> Result<usize, String> {
+    let path = if is_remote(location) {
+        fetch_repos_file(name, location, cache_root, true, false).map_err(|e| e.to_string())?
+    } else {
+        let path = local_path(location, project_root);
+        if !path.exists() {
+            return Err(format!("{} does not exist", path.display()));
+        }
+        path
+    };
+    let repos = ReposFile::parse(&path, name)
+        .map_err(|e| format!("{location} is not a .repos file: {e}"))?;
+    if repos.repos.is_empty() {
+        return Err(format!("{location} lists no repositories"));
+    }
+    Ok(repos.repos.len())
 }
 
 /// Inputs shared by every repository load.
@@ -187,7 +242,13 @@ pub fn load_all(
 fn load_one(src: &SourceRepo, ctx: &LoadContext<'_>) -> Result<Option<Contents>, ResolverError> {
     if let Some(location) = &src.repos {
         let path = if is_remote(location) {
-            fetch_remote(location, ctx.cache_root, ctx.force_refresh, ctx.offline)?
+            fetch_repos_file(
+                &src.name,
+                location,
+                ctx.cache_root,
+                ctx.force_refresh,
+                ctx.offline,
+            )?
         } else {
             let path = local_path(location, ctx.project_root);
             if !path.exists() {
@@ -386,6 +447,15 @@ mod tests {
             fetch_remote(&url, tmp.path(), false, false),
             Err(ResolverError::RemoteSource { .. })
         ));
+        // The error says what failed, not "distro … not found in rosdistro
+        // index", and names the source (#7).
+        let err = fetch_repos_file("autoware", &url, tmp.path(), false, false)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            format!("cannot fetch the .repos file of source \"autoware\" from {url}: HTTP 500")
+        );
         assert!(matches!(
             fetch_remote("https://example.invalid/x.repos", tmp.path(), false, true),
             Err(ResolverError::RemoteSource { .. })

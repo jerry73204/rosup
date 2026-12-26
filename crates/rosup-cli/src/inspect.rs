@@ -164,6 +164,99 @@ fn source_deps(project: &Project, kinds: &[EdgeKind]) -> Result<Vec<tree::Member
         .collect())
 }
 
+// ── check ─────────────────────────────────────────────────────────────────────
+
+/// `rosup check`: packages referenced at launch time that will be missing.
+pub fn cmd_check() -> Result<()> {
+    use std::collections::{BTreeMap, HashSet};
+    let cwd = std::env::current_dir().wrap_err("failed to get current directory")?;
+    let project = Project::load_from(&cwd)?;
+    let env = crate::activate_env(crate::EnvLayers::Deps)?;
+
+    // What will be there: workspace members, everything rosup.lock records,
+    // fetched source dependencies, and packages installed in the environment.
+    let members = project.package_dirs().map_err(|e| eyre!("{e}"))?;
+    let store = rosup_core::resolver::store::ProjectStore::open(&project.root);
+    let checkouts = crate::checkout_packages(&store)?;
+    let lock = rosup_core::lockfile::Lockfile::load(&project.root)
+        .ok()
+        .flatten();
+    let locked: HashSet<String> = lock
+        .iter()
+        .flat_map(|l| l.dependencies.iter().map(|d| d.name.clone()))
+        .collect();
+    let mut available: HashSet<String> = members.iter().map(|(_, m)| m.name.clone()).collect();
+    available.extend(locked.iter().cloned());
+    let prefixes: Vec<std::path::PathBuf> = env
+        .get("AMENT_PREFIX_PATH")
+        .map(|v| {
+            v.split(':')
+                .filter(|p| !p.is_empty())
+                .map(Into::into)
+                .collect()
+        })
+        .unwrap_or_default();
+    let installed = |pkg: &str| {
+        prefixes.iter().any(|p| {
+            p.join("share/ament_index/resource_index/packages")
+                .join(pkg)
+                .exists()
+        })
+    };
+
+    // Scanned: the workspace and the source dependencies it uses.
+    let mut scanned: Vec<(&std::path::PathBuf, &str)> =
+        members.iter().map(|(d, m)| (d, m.name.as_str())).collect();
+    scanned.extend(
+        checkouts
+            .iter()
+            .filter(|(_, m)| lock.is_none() || locked.contains(&m.name))
+            .map(|(d, m)| (d, m.name.as_str())),
+    );
+    let mut files = 0usize;
+    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (dir, name) in &scanned {
+        let refs = rosup_core::launch_refs::scan_package(dir);
+        files += refs.iter().map(|r| &r.file).collect::<HashSet<_>>().len();
+        for r in refs {
+            if r.package == *name || available.contains(&r.package) || installed(&r.package) {
+                continue;
+            }
+            missing.entry(r.package).or_default().push(format!(
+                "{name} ({}:{})",
+                r.file.display(),
+                r.line
+            ));
+        }
+    }
+    if missing.is_empty() {
+        println!(
+            "Every package referenced at launch time is available ({} packages, {files} files with references).",
+            scanned.len()
+        );
+        return Ok(());
+    }
+    let width = missing.keys().map(String::len).max().unwrap_or(0);
+    let mut lines = Vec::new();
+    for (pkg, by) in &missing {
+        let more = if by.len() > 1 {
+            format!(" and {} more", by.len() - 1)
+        } else {
+            String::new()
+        };
+        lines.push(format!("  {pkg:width$}  referenced by {}{more}", by[0]));
+    }
+    Err(eyre!(
+        "{} package(s) referenced at launch time will not be there:\n{}\n\
+         hint: add them as <exec_depend> of the package that launches them \
+         (rosup add <pkg> --exec -p <launch package>), then rosup build\n\
+         note: plugins named only in parameter files are not covered; check the \
+         launch log for \"Failed to load node\" and \"plugin … is not available\"",
+        missing.len(),
+        lines.join("\n")
+    ))
+}
+
 // ── list ──────────────────────────────────────────────────────────────────────
 
 #[derive(clap::Args, Debug)]

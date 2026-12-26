@@ -383,3 +383,43 @@ fn tree_evaluates_ros_distro_conditions() {
     assert!(!out.contains("jazzy_only_pkg"), "{out}");
     assert!(!out.contains("roscpp"), "{out}");
 }
+
+// ── check ─────────────────────────────────────────────────────────────────────
+
+/// Packages named in launch, xacro and URDF files that will not be there
+/// are reported with where they are referenced (#10).
+#[test]
+fn check_reports_packages_missing_at_launch() {
+    let te = TestEnv::new();
+    let dir = TempDir::new().unwrap();
+    copy_dir(
+        &core_fixture("workspaces/launch_refs"),
+        &dir.path().join("src"),
+    );
+    // lidar_driver is a workspace member: available.
+    let driver = dir.path().join("src/lidar_driver");
+    std::fs::create_dir_all(&driver).unwrap();
+    rosup_tests::project::write_package_xml(&driver, "lidar_driver", &[]);
+    std::fs::write(
+        dir.path().join("rosup.toml"),
+        "[workspace]\n\n[resolve]\nros-distro = \"humble\"\n",
+    )
+    .unwrap();
+    let out = te
+        .cmd(dir.path())
+        .args(["check"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("imu_description")
+            && stderr.contains("referenced by my_launch (urdf/vehicle.xacro:3)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("path_smoother"), "{stderr}");
+    assert!(!stderr.contains("  lidar_driver"), "{stderr}");
+    assert!(!stderr.contains("test_only_pkg"), "{stderr}");
+    assert!(stderr.contains("<exec_depend>"), "{stderr}");
+}
