@@ -7,6 +7,12 @@
   </node_container>
   <!-- A substitution is not a package name. -->
   <include file="$(find-pkg-share $(var vehicle_model)_description)/launch/x.launch.xml"/>
+  <group if="$(var use_sim)">
+    <node pkg="sim_pkg" exec="sim"/>
+  </group>
+  <include
+    file="$(find-pkg-share optional_launch)/launch/x.launch.xml"
+    unless="$(var minimal)"/>
   <!--
     A commented-out node is not launched:
     <node pkg="commented_pkg" exec="x"/>

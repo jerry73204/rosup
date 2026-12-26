@@ -27,6 +27,10 @@ pub struct Reference {
     pub file: PathBuf,
     /// 1-based line number.
     pub line: usize,
+    /// Inside a part of the launch that an argument turns on or off
+    /// (`if=` / `unless=`, `<xacro:if>`, `condition=IfCondition(…)`): needed
+    /// only when that part runs.
+    pub conditional: bool,
 }
 
 /// The package references in the launch, xacro and URDF files of the
@@ -47,12 +51,14 @@ pub fn scan_package(dir: &Path) -> Vec<Reference> {
             .unwrap_or_default();
         let python = ext == "py";
         let text = strip_comments(&text, &ext);
+        let conditional = conditional_lines(&text, &ext);
         for (i, line) in text.lines().enumerate() {
             for package in references_in_line(line, python) {
                 refs.push(Reference {
                     package,
                     file: rel.clone(),
                     line: i + 1,
+                    conditional: conditional.get(i).copied().unwrap_or(false),
                 });
             }
         }
@@ -101,6 +107,10 @@ fn collect_files(root: &Path, dir: &Path, in_launch: bool, out: &mut Vec<PathBuf
             && matches!(ext.as_str(), "py" | "xml" | "yaml" | "yml" | "launch")
             && name != "__init__.py")
             || name.contains(".launch");
+        // `example.launch.py` and the like are examples, wherever they sit.
+        if name.starts_with("example") {
+            continue;
+        }
         if (launch_file || matches!(ext.as_str(), "xacro" | "urdf"))
             && let Ok(rel) = path.strip_prefix(root)
         {
@@ -127,6 +137,156 @@ fn strip_comments(text: &str, ext: &str) -> String {
             .join("\n"),
         _ => strip_between(text, "<!--", "-->"),
     }
+}
+
+/// For each line of `text` (comments already blanked), whether it lies in a
+/// part of the launch that an argument turns on or off.
+fn conditional_lines(text: &str, ext: &str) -> Vec<bool> {
+    let n = text.lines().count();
+    let mut marks = vec![false; n];
+    let line_of = |offset: usize| text[..offset].matches('\n').count();
+    let mut mark = |from: usize, to: usize| {
+        for m in marks
+            .iter_mut()
+            .take((line_of(to) + 1).min(n))
+            .skip(line_of(from))
+        {
+            *m = true;
+        }
+    };
+    match ext {
+        "py" => {
+            // The call that has `condition=…`: `Node(…, condition=IfCondition(…))`,
+            // `GroupAction([…], condition=…)`.
+            let bytes = text.as_bytes();
+            let mut from = 0;
+            while let Some(i) = text[from..].find("condition") {
+                let at = from + i;
+                from = at + "condition".len();
+                let rest = text[from..].trim_start();
+                if !rest.starts_with('=') || rest.starts_with("==") {
+                    continue;
+                }
+                // The innermost open parenthesis before it, and its match.
+                let mut depth = 0i32;
+                let mut open = None;
+                for j in (0..at).rev() {
+                    match bytes[j] {
+                        b')' | b']' => depth += 1,
+                        b'(' | b'[' if depth == 0 => {
+                            open = Some(j);
+                            break;
+                        }
+                        b'(' | b'[' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                let Some(open) = open else { continue };
+                let mut depth = 0i32;
+                let mut close = text.len();
+                for (j, b) in bytes.iter().enumerate().skip(open) {
+                    match b {
+                        b'(' | b'[' => depth += 1,
+                        b')' | b']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = j;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                mark(open, close);
+            }
+        }
+        "yaml" | "yml" => {
+            // `if:` / `unless:` makes the mapping it sits in conditional.
+            let lines: Vec<&str> = text.lines().collect();
+            let indent = |l: &str| l.len() - l.trim_start_matches([' ', '-']).len();
+            for (i, l) in lines.iter().enumerate() {
+                let t = l.trim_start_matches([' ', '-']);
+                if !(t.starts_with("if:") || t.starts_with("unless:")) {
+                    continue;
+                }
+                let level = indent(l);
+                let mut start = i;
+                while start > 0 && (lines[start].trim().is_empty() || indent(lines[start]) >= level)
+                {
+                    if lines[start].trim_start().starts_with('-') && indent(lines[start]) <= level {
+                        break;
+                    }
+                    start -= 1;
+                }
+                let mut end = i;
+                while end + 1 < lines.len()
+                    && (lines[end + 1].trim().is_empty() || indent(lines[end + 1]) >= level)
+                    && !lines[end + 1].trim_start().starts_with('-')
+                {
+                    end += 1;
+                }
+                for m in marks.iter_mut().take(end + 1).skip(start) {
+                    *m = true;
+                }
+            }
+        }
+        _ => {
+            // XML: elements with `if=` / `unless=` (launch) and
+            // `<xacro:if>` / `<xacro:unless>`, from their start tag to their
+            // end tag.
+            let mut stack: Vec<(String, bool, usize)> = Vec::new();
+            let mut from = 0;
+            while let Some(i) = text[from..].find('<') {
+                let start = from + i;
+                let Some(len) = text[start..].find('>') else {
+                    break;
+                };
+                let end = start + len;
+                from = end + 1;
+                let tag = &text[start + 1..end];
+                if tag.starts_with('?') || tag.starts_with('!') {
+                    continue;
+                }
+                if let Some(name) = tag.strip_prefix('/') {
+                    let name = name.trim();
+                    if let Some(pos) = stack.iter().rposition(|(n, _, _)| n == name) {
+                        for (_, own, open) in stack.drain(pos..) {
+                            if own {
+                                mark(open, end);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let name: String = tag
+                    .chars()
+                    .take_while(|c| !c.is_whitespace() && *c != '/')
+                    .collect();
+                let has_attr = |attr: &str| {
+                    tag.split_whitespace()
+                        .any(|w| w.starts_with(&format!("{attr}=")))
+                };
+                let own = has_attr("if")
+                    || has_attr("unless")
+                    || name == "xacro:if"
+                    || name == "xacro:unless";
+                if tag.trim_end().ends_with('/') {
+                    if own {
+                        mark(start, end);
+                    }
+                } else {
+                    stack.push((name, own, start));
+                }
+            }
+            // An element left open runs to the end of the file.
+            for (_, own, open) in stack {
+                if own {
+                    mark(open, text.len());
+                }
+            }
+        }
+    }
+    marks
 }
 
 /// Blank everything from each `open` to the next `close` (inclusive),
@@ -265,23 +425,30 @@ mod tests {
     #[test]
     fn finds_references_in_launch_xacro_and_python() {
         let dir = fixture_path("workspaces/launch_refs/my_launch");
-        let found: Vec<(String, String)> = scan_package(&dir)
+        let found: Vec<(String, String, bool)> = scan_package(&dir)
             .into_iter()
-            .map(|r| (r.package, r.file.display().to_string()))
+            .map(|r| (r.package, r.file.display().to_string(), r.conditional))
             .collect();
-        let expect = |pkg: &str, file: &str| (pkg.to_owned(), file.to_owned());
+        let expect = |pkg: &str, file: &str, cond: bool| (pkg.to_owned(), file.to_owned(), cond);
+        let xml = "launch/planning.launch.xml";
+        let py = "launch/sensing.launch.py";
         assert_eq!(
             found,
             vec![
-                expect("planning_launch", "launch/planning.launch.xml"),
-                expect("declared_pkg", "launch/planning.launch.xml"),
-                expect("rclcpp_components", "launch/planning.launch.xml"),
-                expect("path_smoother", "launch/planning.launch.xml"),
-                expect("sensor_config", "launch/sensing.launch.py"),
-                expect("lidar_driver", "launch/sensing.launch.py"),
-                expect("lidar_description", "launch/sensing.launch.py"),
-                expect("rviz2", "launch/tools.launch.yaml"),
-                expect("imu_description", "urdf/vehicle.xacro"),
+                expect("planning_launch", xml, false),
+                expect("declared_pkg", xml, false),
+                expect("rclcpp_components", xml, false),
+                expect("path_smoother", xml, false),
+                expect("sim_pkg", xml, true),
+                expect("optional_launch", xml, true),
+                expect("sensor_config", py, false),
+                expect("lidar_driver", py, false),
+                expect("lidar_description", py, false),
+                expect("camera_driver", py, true),
+                expect("rviz2", "launch/tools.launch.yaml", false),
+                expect("plotjuggler", "launch/tools.launch.yaml", true),
+                expect("imu_description", "urdf/vehicle.xacro", false),
+                expect("gnss_description", "urdf/vehicle.xacro", true),
             ]
         );
     }

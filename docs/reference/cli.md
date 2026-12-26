@@ -548,15 +548,21 @@ rosup source remove my-nav2
 Find packages that launch files, xacro and URDF files name but that will
 not be there at launch. Scans the workspace packages and the fetched source
 dependencies (`launch/` directories, `*.launch*`, `*.xacro`, `*.urdf`; not
-`test/`, `example(s)/`, `deprecated/` or `doc(s)/`, and not comments or
-Python docstrings) for `$(find pkg)`, `$(find-pkg-share pkg)`, `$(find-pkg-prefix
+`test/`, `example(s)/`, `deprecated/` or `doc(s)/`, not files named
+`example*`, and not comments or Python docstrings) for `$(find pkg)`, `$(find-pkg-share pkg)`, `$(find-pkg-prefix
 pkg)`, `pkg="…"` / `package="…"` (XML), `pkg:` / `package:` (YAML), and
 `FindPackageShare('pkg')`, `get_package_share_directory('pkg')`,
 `package='pkg'` (Python). A package is there when it is a workspace member,
 recorded in the current `rosup.lock`, or installed outside rosup (the
 distro, overlays); what the last build put in the environment does not
 count. `rosup resolve` also drops a removed source dependency from the
-environment of `env`, `run` and `launch` before the next build. Exits 1
+environment of `env`, `run` and `launch` before the next build.
+
+A reference inside a part of the launch that an argument turns on or off
+(an element with `if=` / `unless=`, `<xacro:if>` / `<xacro:unless>`, a call
+with `condition=IfCondition(…)`, a YAML entry with `if:` / `unless:`) is
+conditional. Packages referenced only conditionally are listed in a note
+and do not fail the check; the others do. Exits 1
 when something is missing, listing where each package is referenced.
 Plugin class names in parameter files are not covered.
 

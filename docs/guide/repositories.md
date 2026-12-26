@@ -165,6 +165,10 @@ error: 2 package(s) referenced at launch time will not be there:
   imu_description         referenced by my_sensor_kit_description (urdf/sensor_kit.xacro:4)
 ```
 
+Packages that only optional parts of a launch need (behind `if=` /
+`unless=` or `IfCondition`, such as a simulator bridge) are listed
+separately in a note; add those when you turn the part on.
+
 Plugin class names in parameter files are not covered; for those, look for
 `Failed to load node … of type '…'` and `The plugin '…' is not available`
 in the launch log and add the package that provides each class.

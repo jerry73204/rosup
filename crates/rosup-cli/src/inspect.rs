@@ -223,7 +223,9 @@ pub fn cmd_check() -> Result<()> {
             .map(|(d, m)| (d, m.name.as_str())),
     );
     let mut files = 0usize;
-    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // Package to (where it is referenced, whether that reference is in a
+    // part an argument turns on or off).
+    let mut missing: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for (dir, name) in &scanned {
         let refs = rosup_core::launch_refs::scan_package(dir);
         files += refs.iter().map(|r| &r.file).collect::<HashSet<_>>().len();
@@ -231,29 +233,50 @@ pub fn cmd_check() -> Result<()> {
             if r.package == *name || available.contains(&r.package) || installed(&r.package) {
                 continue;
             }
-            missing.entry(r.package).or_default().push(format!(
-                "{name} ({}:{})",
-                r.file.display(),
-                r.line
+            missing.entry(r.package).or_default().push((
+                format!("{name} ({}:{})", r.file.display(), r.line),
+                r.conditional,
             ));
         }
     }
-    if missing.is_empty() {
+    // Needed when any reference to it is unconditional.
+    let (always, optional): (Vec<_>, Vec<_>) = missing
+        .iter()
+        .partition(|(_, by)| by.iter().any(|(_, cond)| !cond));
+    let width = missing.keys().map(String::len).max().unwrap_or(0);
+    let list = |entries: &[(&String, &Vec<(String, bool)>)], cond: bool| -> Vec<String> {
+        entries
+            .iter()
+            .map(|(pkg, by)| {
+                let shown: Vec<&String> = by
+                    .iter()
+                    .filter(|(_, c)| *c == cond)
+                    .map(|(w, _)| w)
+                    .collect();
+                let more = if shown.len() > 1 {
+                    format!(" and {} more", shown.len() - 1)
+                } else {
+                    String::new()
+                };
+                format!("  {pkg:width$}  referenced by {}{more}", shown[0])
+            })
+            .collect()
+    };
+    if !optional.is_empty() {
+        eprintln!(
+            "note: {} package(s) are needed only by parts of a launch that an argument \
+             turns on (if= / unless=, <xacro:if>, IfCondition):\n{}",
+            optional.len(),
+            list(&optional, true).join("\n")
+        );
+    }
+    if always.is_empty() {
         println!(
-            "Every package referenced at launch time is available ({} packages, {files} files with references).",
+            "Every package that is always needed at launch time is available \
+             ({} packages, {files} files with references).",
             scanned.len()
         );
         return Ok(());
-    }
-    let width = missing.keys().map(String::len).max().unwrap_or(0);
-    let mut lines = Vec::new();
-    for (pkg, by) in &missing {
-        let more = if by.len() > 1 {
-            format!(" and {} more", by.len() - 1)
-        } else {
-            String::new()
-        };
-        lines.push(format!("  {pkg:width$}  referenced by {}{more}", by[0]));
     }
     Err(eyre!(
         "{} package(s) referenced at launch time will not be there:\n{}\n\
@@ -261,8 +284,8 @@ pub fn cmd_check() -> Result<()> {
          (rosup add <pkg> --exec -p <launch package>), then rosup build\n\
          note: plugins named only in parameter files are not covered; check the \
          launch log for \"Failed to load node\" and \"plugin … is not available\"",
-        missing.len(),
-        lines.join("\n")
+        always.len(),
+        list(&always, false).join("\n")
     ))
 }
 

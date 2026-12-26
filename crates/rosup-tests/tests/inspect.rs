@@ -422,4 +422,10 @@ fn check_reports_packages_missing_at_launch() {
     assert!(!stderr.contains("  lidar_driver"), "{stderr}");
     assert!(!stderr.contains("test_only_pkg"), "{stderr}");
     assert!(stderr.contains("<exec_depend>"), "{stderr}");
+    // Needed only when an argument turns that part on: a note, not an error.
+    let (note, error) = stderr.split_once("error:").unwrap();
+    assert!(note.contains("  sim_pkg "), "{stderr}");
+    assert!(!error.contains("sim_pkg"), "{stderr}");
+    // Example files are skipped wherever they are.
+    assert!(!stderr.contains("example_file_pkg"), "{stderr}");
 }

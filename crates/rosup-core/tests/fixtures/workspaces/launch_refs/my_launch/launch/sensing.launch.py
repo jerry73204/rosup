@@ -11,4 +11,8 @@ def generate_launch_description():
     return LaunchDescription([
         Node(package='lidar_driver', executable='driver'),
         FindPackageShare(package="lidar_description"),
+        Node(
+            package='camera_driver',
+            condition=IfCondition(LaunchConfiguration('use_camera')),
+        ),
     ])
