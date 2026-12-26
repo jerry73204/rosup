@@ -30,6 +30,18 @@ impl BuildTask for AmentCmakeBuildTask {
         // Phase 1: configure, when colcon would: no cache, no build file
         // (removed after a failed configure), or different arguments.
         let args = configure_args(ctx);
+        // CMakeCache.txt keeps absolute `<pkg>_DIR` paths from the first
+        // configure; a reconfigure does not look again. When the prefixes
+        // the package builds against changed (an overlay replaced by source
+        // dependencies, say), start from a fresh cache (#6).
+        let env_key = super::dep_env_key(&cmake_env(&ctx.env));
+        if dep_env_changed(&ctx.build_base, &env_key) {
+            info!(
+                "{}: dependency environment changed since the last configure; configuring from scratch",
+                ctx.pkg_name
+            );
+            let _ = std::fs::remove_file(ctx.build_base.join("CMakeCache.txt"));
+        }
         if needs_configure(&ctx.build_base, &args) {
             info!("{}: cmake configure", ctx.pkg_name);
             self.configure(ctx, &args)?;
@@ -136,6 +148,19 @@ fn make_job_args(env: &HashMap<String, String>) -> Vec<String> {
 /// The arguments of the last successful configure, one per line.
 const LAST_ARGS: &str = "rosup_cmake_args.last";
 
+/// The dependency environment of the last successful configure.
+const LAST_ENV: &str = "rosup_cmake_env.last";
+
+/// Whether `build_base` was configured in another dependency environment.
+/// A cache from before this was recorded counts as changed.
+fn dep_env_changed(build_base: &Path, key: &str) -> bool {
+    build_base.join("CMakeCache.txt").exists()
+        && std::fs::read_to_string(build_base.join(LAST_ENV))
+            .ok()
+            .as_deref()
+            != Some(key)
+}
+
 /// The build files a configure writes (Makefiles or Ninja).
 const BUILD_FILES: [&str; 2] = ["Makefile", "build.ninja"];
 
@@ -191,6 +216,10 @@ impl AmentCmakeBuildTask {
         match &result {
             Ok(()) => {
                 let _ = std::fs::write(&last, args.join("\n"));
+                let _ = std::fs::write(
+                    ctx.build_base.join(LAST_ENV),
+                    super::dep_env_key(&cmake_env(&ctx.env)),
+                );
             }
             Err(_) => {
                 // Make the next build configure again, as colcon does.
@@ -382,6 +411,27 @@ mod tests {
         assert!(needs_configure(&build, &configure_args(&ctx)));
         task.build(&ctx).unwrap();
         assert!(!needs_configure(&build, &configure_args(&ctx)));
+    }
+
+    #[test]
+    fn changed_dependency_environment_is_detected() {
+        let tmp = TempDir::new().unwrap();
+        let build = tmp.path();
+        let overlay = HashMap::from([("AMENT_PREFIX_PATH".to_owned(), "/opt/aw".to_owned())]);
+        let sources = HashMap::from([("AMENT_PREFIX_PATH".to_owned(), "/c/aw".to_owned())]);
+        let key = crate::build::task::dep_env_key(&overlay);
+        // Nothing configured yet: nothing stale.
+        assert!(!dep_env_changed(build, &key));
+        // A cache from a rosup that did not record the environment.
+        std::fs::write(build.join("CMakeCache.txt"), "").unwrap();
+        assert!(dep_env_changed(build, &key));
+        std::fs::write(build.join(LAST_ENV), &key).unwrap();
+        assert!(!dep_env_changed(build, &key));
+        // The overlay replaced by source dependencies (#6).
+        assert!(dep_env_changed(
+            build,
+            &crate::build::task::dep_env_key(&sources)
+        ));
     }
 
     #[test]

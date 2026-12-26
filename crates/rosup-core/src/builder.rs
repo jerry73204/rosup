@@ -106,10 +106,45 @@ pub fn build_workspace(
     opts: &BuildOptions<'_>,
     overlay_env: &HashMap<String, String>,
 ) -> Result<(), BuildError> {
+    drop_stale_cmake_caches(&opts.profile.build_base(project_root), overlay_env);
     let result = run_colcon_builds(project_root, project_store, opts, overlay_env);
     // Also after a partial build, so what did build is usable.
     let forwarders = write_profile_forwarders(project_root, opts.profile);
     result.and(forwarders)
+}
+
+/// The dependency environment of the last colcon build, in `build/`.
+const LAST_DEP_ENV: &str = ".rosup-dep-env";
+
+/// colcon reuses each package's `CMakeCache.txt`, whose `<pkg>_DIR` entries
+/// keep pointing at the prefixes of the first configure. When the
+/// dependency environment changed since the last build (an overlay replaced
+/// by source dependencies, say), remove the caches so every package
+/// configures against the new prefixes (#6).
+fn drop_stale_cmake_caches(build_base: &Path, env: &HashMap<String, String>) {
+    let key = crate::build::task::dep_env_key(env);
+    let record = build_base.join(LAST_DEP_ENV);
+    let caches: Vec<std::path::PathBuf> = std::fs::read_dir(build_base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("CMakeCache.txt"))
+        .filter(|p| p.is_file())
+        .collect();
+    let previous = std::fs::read_to_string(&record).ok();
+    if !caches.is_empty() && previous.as_deref() != Some(key.as_str()) {
+        info!(
+            "dependency environment changed since the last build; \
+             {} package(s) configure from scratch",
+            caches.len()
+        );
+        for cache in &caches {
+            let _ = std::fs::remove_file(cache);
+        }
+    }
+    if previous.as_deref() != Some(key.as_str()) {
+        let _ = std::fs::create_dir_all(build_base).and_then(|()| std::fs::write(&record, &key));
+    }
 }
 
 fn run_colcon_builds(

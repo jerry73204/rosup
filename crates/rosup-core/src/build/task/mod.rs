@@ -134,3 +134,22 @@ pub fn run_command(
     }
     Ok(())
 }
+
+/// The variables that say which prefixes a package builds against.
+const DEP_ENV_VARS: [&str; 3] = [
+    "AMENT_PREFIX_PATH",
+    "CMAKE_PREFIX_PATH",
+    "COLCON_PREFIX_PATH",
+];
+
+/// The dependency environment of a build, one `NAME=value` line per
+/// variable of [`DEP_ENV_VARS`]: overlays, the distro prefix and the source
+/// dependency prefixes. When it changes, results configured against the old
+/// prefixes are stale even if the arguments are not.
+pub fn dep_env_key(env: &std::collections::HashMap<String, String>) -> String {
+    DEP_ENV_VARS
+        .iter()
+        .map(|k| format!("{k}={}", env.get(*k).map(String::as_str).unwrap_or("")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}

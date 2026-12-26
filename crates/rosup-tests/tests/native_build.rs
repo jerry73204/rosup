@@ -387,3 +387,50 @@ fn native_is_the_default_engine() {
         .success();
     assert_eq!(te.colcon_calls().len(), 1, "ROSUP_BUILD_ENGINE=colcon");
 }
+
+/// Replacing an overlay changes what the packages build against: they are
+/// rebuilt, not reported up to date (#6). With colcon, the stale
+/// `CMakeCache.txt` files are removed so every package configures again.
+#[test]
+fn changed_dependency_environment_rebuilds() {
+    let ws = workspace();
+    let overlay = TempDir::new().unwrap();
+    std::fs::write(
+        overlay.path().join("setup.bash"),
+        format!("export AMENT_PREFIX_PATH={}\n", overlay.path().display()),
+    )
+    .unwrap();
+    let te = TestEnv::new();
+    let build = |extra: &[&str]| {
+        te.cmd(ws.path())
+            .args(["build", "--no-resolve"])
+            .args(extra)
+            .assert()
+            .success();
+    };
+    build(&["--native"]);
+    let first = built(&te).len();
+    build(&["--native"]);
+    assert_eq!(built(&te).len(), first, "up to date");
+
+    std::fs::write(
+        ws.path().join("rosup.toml"),
+        format!(
+            "[workspace]\n\n[resolve]\noverlays = [\"{}\"]\n",
+            overlay.path().display()
+        ),
+    )
+    .unwrap();
+    build(&["--native"]);
+    assert_eq!(built(&te).len(), 2 * first, "rebuilt after the change");
+
+    // colcon: a cache configured in the old environment is removed.
+    build(&["--colcon"]);
+    let cache = ws.path().join("build/a/CMakeCache.txt");
+    std::fs::write(&cache, "a_DIR:PATH=/old/share/a/cmake\n").unwrap();
+    build(&["--colcon"]);
+    assert!(cache.exists(), "same environment: kept");
+    std::fs::write(ws.path().join("rosup.toml"), "[workspace]\n").unwrap();
+    build(&["--colcon"]);
+    assert!(!cache.exists(), "environment changed: removed");
+}

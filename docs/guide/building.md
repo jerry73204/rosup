@@ -18,6 +18,12 @@ workspace packages they depend on need. It uses `rosup.lock` but does
 not rewrite it; a build or `rosup resolve` of the whole workspace does. Output goes to the
 usual `build/`, `install/` and `log/`, with symlink install on by default.
 
+Packages that are up to date are not built again. A change to what they
+build against counts: when the overlays, the base distro or the source
+dependencies change (an Autoware overlay replaced by Autoware's `.repos`,
+say), the packages are rebuilt and CMake configures them from scratch, so
+no `<pkg>_DIR` from the old prefixes stays in `CMakeCache.txt`.
+
 ## Output and logs
 
 Each package gets a `Starting` and a `Finished` or `Failed` line. What

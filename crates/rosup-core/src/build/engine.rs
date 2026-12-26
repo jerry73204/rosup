@@ -446,6 +446,13 @@ fn build_one(
     ));
     config.push(format!("merge_install:{}", opts.merge_install));
     config.extend(ctx.cargo_args.iter().map(|a| format!("cargo:{a}")));
+    // Switching overlays or source dependencies changes what the package
+    // builds against: rebuild it (#6).
+    config.extend(
+        task::dep_env_key(&ctx.env)
+            .lines()
+            .map(|l| format!("depenv:{l}")),
+    );
     let inputs = FingerprintInputs {
         source_path: &node.path,
         cmake_args: &config,
