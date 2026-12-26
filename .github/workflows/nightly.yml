@@ -1,0 +1,127 @@
+name: Nightly
+
+# Build Linux binaries of main every night and publish them as the
+# `nightly` prerelease (the tag moves to the built commit). Nothing is
+# built when main has not changed since the last nightly or its CI did
+# not pass. install.sh installs it with ROSUP_VERSION=nightly. Run by hand
+# to build now.
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build even if main has not changed'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Changes since the last nightly
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          sha=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          last=$(gh api "repos/$GH_REPO/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$last" ] && [ "$FORCE" != "true" ]; then
+            echo "main is still at the last nightly ($sha); nothing to build"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Only a commit that passed CI becomes the nightly.
+          ci=$(gh run list -w ci.yml -c "$sha" -b main --json conclusion -q '.[0].conclusion')
+          if [ "$ci" != "success" ]; then
+            echo "CI on $sha is '${ci:-missing}'; no nightly"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install zig and cargo-zigbuild
+        run: |
+          pip install ziglang
+          cargo install cargo-zigbuild --locked
+
+      # glibc 2.28: Ubuntu 20.04+, Debian 11+, RHEL 8+.
+      - name: Build
+        run: cargo zigbuild --release --locked -p rosup --target ${{ matrix.target }}.2.28
+
+      - name: Package
+        run: |
+          asset=rosup-${{ matrix.target }}.tar.gz
+          tar -czf "$asset" -C target/${{ matrix.target }}/release rosup
+          sha256sum "$asset" > "$asset.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rosup-${{ matrix.target }}
+          path: rosup-${{ matrix.target }}.tar.gz*
+
+  publish:
+    name: Publish the nightly prerelease
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Move the tag and replace the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          if gh api "repos/$GH_REPO/git/ref/tags/nightly" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/tags/nightly -f sha="$SHA" >/dev/null
+          fi
+          notes="Nightly build of main at ${SHA:0:12} ($(date -u +%Y-%m-%d)). Not a release: it may break.
+
+          Install: \`curl -fsSL https://raw.githubusercontent.com/${GH_REPO}/main/install.sh | ROSUP_VERSION=nightly sh\`"
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly --prerelease --latest=false --notes "$notes"
+          else
+            gh release create nightly --title "rosup nightly" --prerelease --latest=false \
+              --notes "$notes" --verify-tag
+          fi
+          gh release upload nightly rosup-*.tar.gz rosup-*.tar.gz.sha256 --clobber

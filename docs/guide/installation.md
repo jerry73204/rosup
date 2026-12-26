@@ -42,8 +42,10 @@ curl -fsSL https://raw.githubusercontent.com/jerry73204/rosup/main/install.sh | 
 rosup --version
 ```
 
-Set `ROSUP_VERSION=0.3.2` for a specific release, or `ROSUP_INSTALL_DIR`
-for another directory. If `~/.local/bin` is not on your `PATH`, the
+Set `ROSUP_VERSION=0.3.2` for a specific release, `ROSUP_VERSION=nightly`
+for the latest build of `main` (rebuilt each night when `main` changed and
+its CI passed; it may break), or `ROSUP_INSTALL_DIR` for another
+directory. If `~/.local/bin` is not on your `PATH`, the
 script says how to add it.
 
 From source instead (needs [Rust](https://rustup.rs) and a C compiler):

@@ -4,7 +4,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/jerry73204/rosup/main/install.sh | sh
 #
 # Environment:
-#   ROSUP_VERSION      release to install, e.g. 0.3.2 (default: latest)
+#   ROSUP_VERSION      release to install, e.g. 0.3.2, or nightly for the
+#                      latest build of main (default: latest release)
 #   ROSUP_INSTALL_DIR  where to put the binary (default: ~/.local/bin)
 #
 # No root needed. The binary is checked against the release's SHA-256 file.
@@ -35,7 +36,9 @@ else
     die "needs curl or wget"
 fi
 
-if [ -n "${ROSUP_VERSION:-}" ]; then
+if [ "${ROSUP_VERSION:-}" = nightly ]; then
+    base="https://github.com/$REPO/releases/download/nightly"
+elif [ -n "${ROSUP_VERSION:-}" ]; then
     base="https://github.com/$REPO/releases/download/rosup%40${ROSUP_VERSION#v}"
 else
     base="https://github.com/$REPO/releases/latest/download"
