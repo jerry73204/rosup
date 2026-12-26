@@ -66,10 +66,15 @@ impl PackageLog {
     }
 
     /// The last `lines` lines of `text`, with a note when some are left out.
+    /// The first error line comes first when it is among those left out:
+    /// it is usually the cause, the tail only its consequences.
     pub fn tail(text: &str, lines: usize) -> String {
         let all: Vec<&str> = text.lines().collect();
         let skipped = all.len().saturating_sub(lines);
         let mut out = String::new();
+        if let Some(i) = all[..skipped].iter().position(|l| is_error_line(l)) {
+            out.push_str(&format!("first error (line {}): {}\n", i + 1, all[i]));
+        }
         if skipped > 0 {
             out.push_str(&format!("... ({skipped} earlier lines in the log)\n"));
         }
@@ -84,6 +89,14 @@ impl PackageLog {
     pub fn combined_tail(&self, lines: usize) -> String {
         Self::tail(&read_lossy(&self.combined_path()), lines)
     }
+}
+
+/// A compiler, CMake or make error line.
+fn is_error_line(line: &str) -> bool {
+    line.contains("error:")
+        || line.contains("Error:")
+        || line.starts_with("CMake Error")
+        || (line.starts_with("make") && line.contains("Error "))
 }
 
 fn read_lossy(path: &Path) -> String {
@@ -189,6 +202,11 @@ mod tests {
         assert_eq!(
             PackageLog::tail("a\nb\nc\n", 1),
             "... (2 earlier lines in the log)\nc\n"
+        );
+        assert_eq!(
+            PackageLog::tail("a\nx.cpp:3:5: error: bad\nnote: here\nb\nc\n", 2),
+            "first error (line 2): x.cpp:3:5: error: bad\n\
+             ... (3 earlier lines in the log)\nb\nc\n"
         );
     }
 }

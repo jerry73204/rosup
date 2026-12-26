@@ -204,7 +204,9 @@ impl AmentCmakeBuildTask {
     }
 
     fn cmake_build(&self, ctx: &BuildContext) -> Result<(), TaskError> {
-        let mut args: Vec<String> = vec!["--build".into(), ctx.build_base.display().to_string()];
+        // Run from the build directory, as colcon does: scripts that cmake
+        // runs see it as their working directory.
+        let mut args: Vec<String> = vec!["--build".into(), ".".into()];
         if let Some(jobs) = ctx.parallel_jobs {
             args.push("--parallel".into());
             args.push(jobs.to_string());
@@ -212,14 +214,17 @@ impl AmentCmakeBuildTask {
             args.extend(make_job_args(&ctx.env));
         }
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_command("cmake", &arg_refs, &ctx.source_path, &cmake_env(&ctx.env))
+        run_command("cmake", &arg_refs, &ctx.build_base, &cmake_env(&ctx.env))
     }
 
     fn cmake_install(&self, ctx: &BuildContext) -> Result<(), TaskError> {
+        // From the build directory: ament's symlink install writes
+        // `symlink_install_manifest.txt` to the working directory, which
+        // must not be the source tree.
         run_command(
             "cmake",
-            &["--install", ctx.build_base.to_str().unwrap_or(".")],
-            &ctx.source_path,
+            &["--install", "."],
+            &ctx.build_base,
             &cmake_env(&ctx.env),
         )
     }

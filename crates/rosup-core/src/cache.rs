@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::build::executor::{BuildOutcome, Executor, OnError, ProgressEvent};
+use crate::build::executor::{BuildOutcome, BuildResult, Executor, OnError, ProgressEvent};
 use crate::build::fingerprint;
 use crate::build::task::{self, BuildContext, BuildTask, TaskError};
 use crate::build::topo::{BuildGraph, PackageNode, TopoError};
@@ -206,18 +206,30 @@ pub struct DepBuildOptions<'a> {
     /// The source dependencies the project needs; they and their
     /// dependencies among `packages` are built.
     pub wanted: &'a [String],
+    /// Packages never built here although a checkout holds them: ignored
+    /// deps and deps the plan provides another way (a binary, an
+    /// installed package, an override).
+    pub skip: HashSet<String>,
     /// The `deps` profile (or the default settings).
     pub profile: &'a ResolvedProfile,
     /// The build environment without any dependency prefixes.
     pub env: HashMap<String, String>,
     /// Rebuild the needed prefixes even when complete.
     pub rebuild: bool,
+    /// `Stop`: the first failure fails the build. `SkipDownstream`
+    /// (`--continue-on-error`): build what does not depend on a failed
+    /// package and report the rest in [`DepLayer::unbuilt`].
+    pub on_error: OnError,
 }
 
 /// The prefixes a project uses, in topological order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DepLayer {
     pub prefixes: Vec<(String, PathBuf)>,
+    /// Dependencies that failed to build, or were skipped because one of
+    /// their dependencies failed (only with `OnError::SkipDownstream`).
+    /// Not saved.
+    pub unbuilt: Vec<String>,
 }
 
 impl DepLayer {
@@ -232,6 +244,7 @@ impl DepLayer {
                 .filter_map(|l| l.split_once('\t'))
                 .map(|(p, path)| (p.to_owned(), PathBuf::from(path)))
                 .collect(),
+            unbuilt: Vec::new(),
         }
     }
 
@@ -290,7 +303,7 @@ pub fn build_deps(opts: &DepBuildOptions<'_>) -> Result<DepLayer, CacheError> {
         let (dir, m) = by_name[n.as_str()];
         let node = crate::build::engine::node_for(dir, m, false);
         for d in &node.all_deps {
-            if by_name.contains_key(d.as_str()) {
+            if by_name.contains_key(d.as_str()) && !opts.skip.contains(d) {
                 stack.push(d.clone());
             }
         }
@@ -327,6 +340,7 @@ pub fn build_deps(opts: &DepBuildOptions<'_>) -> Result<DepLayer, CacheError> {
                 )
             })
             .collect(),
+        unbuilt: Vec::new(),
     };
     let prefix_of: HashMap<&str, &PathBuf> = layer
         .prefixes
@@ -366,7 +380,7 @@ pub fn build_deps(opts: &DepBuildOptions<'_>) -> Result<DepLayer, CacheError> {
         .map_err(|e| e.to_string())
     };
     let summary =
-        Executor::new(workers.max(1), OnError::Stop).execute(&mut graph, build_fn, |e| match e {
+        Executor::new(workers.max(1), opts.on_error).execute(&mut graph, build_fn, |e| match e {
             // Cached prefixes are silent; only real builds are reported.
             ProgressEvent::Starting { .. } | ProgressEvent::Finished { cached: true, .. } => {}
             ProgressEvent::Finished { name, duration, .. } => eprintln!(
@@ -379,9 +393,20 @@ pub fn build_deps(opts: &DepBuildOptions<'_>) -> Result<DepLayer, CacheError> {
             ),
         });
     if summary.has_failures() {
-        return Err(CacheError::Failed {
-            failed: summary.failed(),
-        });
+        if opts.on_error == OnError::Stop {
+            return Err(CacheError::Failed {
+                failed: summary.failed(),
+            });
+        }
+        let mut layer = layer;
+        layer.unbuilt = summary
+            .results
+            .iter()
+            .filter(|r| matches!(r, BuildResult::Failed { .. } | BuildResult::Skipped { .. }))
+            .map(|r| r.name().to_owned())
+            .collect();
+        layer.prefixes.retain(|(n, _)| !layer.unbuilt.contains(n));
+        return Ok(layer);
     }
     Ok(layer)
 }
@@ -654,6 +679,7 @@ mod tests {
                 ("a".into(), PathBuf::from("/c/install/humble/a/1")),
                 ("b".into(), PathBuf::from("/c/install/humble/b/2")),
             ],
+            unbuilt: Vec::new(),
         };
         layer.save(tmp.path()).unwrap();
         assert_eq!(DepLayer::load(tmp.path()), layer);

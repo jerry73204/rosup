@@ -253,6 +253,40 @@ fn package_output_is_logged_and_shown_on_failure() {
         .stderr(predicate::str::contains("skipped, a dependency failed: c"));
 }
 
+/// After a partial build the install forwarders are written, so the
+/// packages that built are usable (#4).
+#[test]
+fn partial_build_writes_the_forwarders() {
+    let ws = workspace();
+    std::fs::write(
+        ws.path().join("rosup.toml"),
+        "[workspace]\n\n[build]\nengine = \"native\"\nprofile-dirs = true\n",
+    )
+    .unwrap();
+    let te = TestEnv::new();
+    te.cmd(ws.path())
+        .env("FAKE_TASK_FAIL", "b")
+        .args(["build", "--no-resolve", "--release", "--continue-on-error"])
+        .assert()
+        .failure();
+    assert!(
+        ws.path()
+            .join("install/release/a/share/a/echo_built")
+            .exists()
+    );
+    assert!(ws.path().join("install/setup.bash").exists(), "forwarder");
+    let env = te
+        .cmd(ws.path())
+        .args(["env"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let env = String::from_utf8(env).unwrap();
+    assert!(env.contains("install/release';"), "{env}");
+}
+
 #[test]
 fn engine_from_rosup_toml_and_colcon_override() {
     let ws = workspace();

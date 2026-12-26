@@ -596,6 +596,9 @@ fn prepend_unique(env: &mut Env, name: &str, value: &str) {
 /// when an overlay is rebuilt.
 pub fn overlay_cache_key(overlays: &[PathBuf], base: &Env) -> String {
     let mut h = Sha256::new();
+    // Bump when the capture changes, so older cache files are not reused
+    // (v2: setup script output no longer mixed into the environment).
+    h.update(b"v2\0");
     for (k, v) in base {
         h.update(k.as_bytes());
         h.update(b"=");

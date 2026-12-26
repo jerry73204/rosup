@@ -216,3 +216,156 @@ fn a_repository_that_cannot_be_scanned_is_an_error() {
         "{err}"
     );
 }
+
+/// Packages the dep layer built, by name.
+fn built_deps(te: &TestEnv) -> Vec<String> {
+    let mut names: Vec<String> = rosup_tests::echo_task_runs(te.log.path())
+        .into_iter()
+        .filter(|(verb, _)| verb == "build")
+        .filter_map(|(_, req)| req["package"].as_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn ignored_dependency_of_a_repos_package_is_not_built() {
+    // The planner also names a package of its own repository, which the
+    // project ignores (it does not build on this host, say). The checkout
+    // holds it, but the dep layer must leave it out (issue #2).
+    let repos = serde_json::json!({
+        CORE: [
+            {"name": "vendor_msgs", "path": "vendor_msgs"},
+            {"name": "vendor_utils", "path": "common/vendor_utils",
+             "deps": ["vendor_msgs"]},
+        ],
+        UNIVERSE: [
+            {"name": "vendor_planner", "path": "planning/vendor_planner",
+             "deps": ["vendor_utils", "vendor_broken"]},
+            {"name": "vendor_broken", "path": "tools/vendor_broken"},
+        ],
+    })
+    .to_string();
+    let te = TestEnv::new().with_cache();
+    let proj = project();
+    write_rosup_toml(
+        proj.path(),
+        "[package]\nname = \"my_pkg\"\n\n[resolve]\nros-distro = \"humble\"\n\
+         ignore-deps = [\"vendor_broken\"]\n\n\
+         [[resolve.sources]]\nname = \"vendor\"\nrepos = \"vendor.repos\"\n",
+    );
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", &repos)
+        .args(["build", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(
+        built_deps(&te),
+        ["vendor_msgs", "vendor_planner", "vendor_utils"]
+    );
+}
+
+#[test]
+fn tree_follows_dependents_through_source_dependencies() {
+    let te = TestEnv::new().with_cache();
+    let proj = project();
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["resolve", "--yes"])
+        .assert()
+        .success();
+    let out = te
+        .cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["tree", "-i", "vendor_msgs"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let out = stdout_of(&out);
+    assert!(
+        out.contains(
+            "└── vendor_utils v1.0.0 (source dependency)\n    \
+             └── vendor_planner v1.0.0 (source dependency)\n        \
+             └── my_pkg v0.0.0\n"
+        ),
+        "{out}"
+    );
+
+    // A source dependency can be shown with -p.
+    let out = te
+        .cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .args(["tree", "-p", "vendor_utils"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let out = stdout_of(&out);
+    assert!(out.starts_with("vendor_utils v1.0.0\n"), "{out}");
+    assert!(out.contains("vendor_msgs"), "{out}");
+}
+
+#[test]
+fn failed_dependency_skips_only_the_members_that_need_it() {
+    // vendor_utils fails to build: vendor_planner and app_planner (which
+    // need it) are skipped; vendor_msgs and app_msgs still build (#4).
+    let te = TestEnv::new().with_cache();
+    let dir = TempDir::new().unwrap();
+    for (name, dep) in [
+        ("app_planner", "vendor_planner"),
+        ("app_msgs", "vendor_msgs"),
+    ] {
+        let pkg = dir.path().join("src").join(name);
+        fs::create_dir_all(&pkg).unwrap();
+        write_package_xml(&pkg, name, &[dep]);
+    }
+    write_repos(dir.path(), "");
+    write_rosup_toml(
+        dir.path(),
+        "[workspace]\n\n[resolve]\nros-distro = \"humble\"\n\n\
+         [[resolve.sources]]\nname = \"vendor\"\nrepos = \"vendor.repos\"\n",
+    );
+    let out = te
+        .cmd(dir.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .env("FAKE_TASK_FAIL", "vendor_utils")
+        .args(["build", "--yes", "--continue-on-error"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Skipped  <<< app_planner (a dependency failed: vendor_planner)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("2 dependency build(s) did not finish: "),
+        "{stderr}"
+    );
+    assert_eq!(built_deps(&te), ["vendor_msgs", "vendor_utils"]);
+    // The workspace was built, without the blocked member.
+    let calls = te.colcon_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let args = &calls[0].args;
+    let skip = args.iter().position(|a| a == "--packages-skip").unwrap();
+    assert_eq!(args[skip + 1], "app_planner", "{args:?}");
+}
+
+#[test]
+fn no_install_still_fetches_sources() {
+    // std_msgs needs apt; the vendor sources need no root and are fetched
+    // before --no-install fails on the binary (#5).
+    let te = TestEnv::new().with_cache();
+    let proj = project();
+    te.cmd(proj.path())
+        .env("FAKE_GIT_REPOS", fake_repos())
+        .env("FAKE_DPKG_INSTALLED", "")
+        .args(["resolve", "--no-install"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("ros-humble-std-msgs"));
+    assert!(proj.path().join(".rosup/src/vendor_core").exists());
+    assert!(proj.path().join(".rosup/src/vendor_universe").exists());
+}

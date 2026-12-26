@@ -27,6 +27,8 @@ pub struct RepoPackage {
     pub path: String,
     pub package_version: String,
     pub xml: String,
+    /// The entry's `version` is a branch and no lock pins the commit yet.
+    pub follows_branch: bool,
 }
 
 /// What a loaded repository holds.
@@ -282,14 +284,6 @@ fn scan_repos(
             url: entry.url.clone(),
             detail: format!("repository {} of {source}: {detail}", entry.path),
         })?;
-        if branch {
-            warn!(
-                "{source}: {} follows branch {}; rosup.lock pins commit {}",
-                entry.path,
-                entry.version,
-                &scan.commit[..scan.commit.len().min(12)]
-            );
-        }
         let repo = entry
             .path
             .rsplit('/')
@@ -314,6 +308,7 @@ fn scan_repos(
                     path: p.path,
                     package_version: p.version,
                     xml: p.xml,
+                    follows_branch: branch,
                 },
             );
         }

@@ -66,4 +66,26 @@ case ":$PATH:" in
     *":$INSTALL_DIR:"*) ;;
     *) say "Add $INSTALL_DIR to PATH, e.g.: echo 'export PATH=\"$INSTALL_DIR:\$PATH\"' >> ~/.bashrc" ;;
 esac
-say "Next: rosup distro install jazzy   (see https://github.com/$REPO/blob/main/docs/guide/installation.md)"
+# Suggest a distro: nothing when one is installed, else the one this
+# Ubuntu release has binaries for.
+guide="https://github.com/$REPO/blob/main/docs/guide/installation.md"
+installed=""
+for d in /opt/ros/*/setup.sh; do
+    [ -e "$d" ] && installed="$installed $(basename "$(dirname "$d")")"
+done
+if [ -n "$installed" ]; then
+    say "ROS 2 found in /opt/ros:$installed. Next: rosup new my_pkg   (see $guide)"
+else
+    codename=""
+    [ -r /etc/os-release ] && codename="$(. /etc/os-release && echo "${UBUNTU_CODENAME:-}")"
+    case "$codename" in
+        jammy) distro=humble ;;
+        noble) distro=jazzy ;;
+        *) distro="" ;;
+    esac
+    if [ -n "$distro" ]; then
+        say "Next: rosup distro install $distro   (see $guide)"
+    else
+        say "Next: rosup distro list, then rosup distro install <distro>   (see $guide)"
+    fi
+fi

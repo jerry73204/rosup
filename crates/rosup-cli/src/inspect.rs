@@ -77,12 +77,23 @@ pub fn cmd_tree(args: TreeArgs) -> Result<()> {
             deps: tree::direct_deps(m, &kinds),
         })
         .collect();
+    let source_deps = source_deps(&project, &kinds)?;
     // Member names classify as workspace members even when filtered out.
     let mut members = all.clone();
     if let Some(p) = &args.package {
         members.retain(|m| &m.name == p);
         if members.is_empty() {
-            return Err(eyre!("package `{p}` not found in the project"));
+            // A source dependency of the project can be shown too.
+            members = source_deps
+                .iter()
+                .filter(|m| &m.name == p)
+                .cloned()
+                .collect();
+        }
+        if members.is_empty() {
+            return Err(eyre!(
+                "package `{p}` is neither in the project nor a fetched source dependency"
+            ));
         }
     }
     if members.is_empty() {
@@ -108,8 +119,11 @@ pub fn cmd_tree(args: TreeArgs) -> Result<()> {
     .map_err(|e| eyre!("{e}"))?;
 
     if let Some(dep) = &args.invert {
-        match tree::render_inverted(dep, &members, &labels) {
+        match tree::render_inverted(dep, &members, &source_deps, &labels) {
             Some(out) => print!("{out}"),
+            None if source_deps.is_empty() => println!(
+                "No package depends on `{dep}` (source dependencies are included once fetched)."
+            ),
             None => println!("No package depends on `{dep}`."),
         }
     } else if args.duplicates {
@@ -123,6 +137,31 @@ pub fn cmd_tree(args: TreeArgs) -> Result<()> {
         print!("{}", tree::render(&members, &labels));
     }
     Ok(())
+}
+
+/// The project's source dependencies: the packages in its checkouts that
+/// `rosup.lock` records as built from source (every package in the
+/// checkouts when there is no lock yet).
+fn source_deps(project: &Project, kinds: &[EdgeKind]) -> Result<Vec<tree::Member>> {
+    use rosup_core::lockfile::{LockedSource, Lockfile};
+    let store = rosup_core::resolver::store::ProjectStore::open(&project.root);
+    let locked: Option<std::collections::HashSet<String>> =
+        Lockfile::load(&project.root).ok().flatten().map(|l| {
+            l.dependencies
+                .into_iter()
+                .filter(|d| d.source != LockedSource::System)
+                .map(|d| d.name)
+                .collect()
+        });
+    Ok(crate::checkout_packages(&store)?
+        .into_iter()
+        .filter(|(_, m)| locked.as_ref().is_none_or(|l| l.contains(&m.name)))
+        .map(|(_, m)| tree::Member {
+            name: m.name.clone(),
+            version: m.version.clone(),
+            deps: tree::direct_deps(&m, kinds),
+        })
+        .collect())
 }
 
 // ── list ──────────────────────────────────────────────────────────────────────

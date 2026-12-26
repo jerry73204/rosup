@@ -170,3 +170,29 @@ fn overlay_environment_is_cached() {
     let out = env_output(&te, &proj, &[("OVERLAY_COUNTER", &counter_env)]);
     assert!(out.contains("export MY_OVERLAY='again';"));
 }
+
+#[test]
+fn overlay_that_prints_does_not_break_the_environment() {
+    // Autoware's setup.bash echoes "Autoware <v> environment loaded." (#3).
+    let te = TestEnv::new();
+    let overlay = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        overlay.path().join("setup.bash"),
+        "echo \"Overlay 1.0 environment loaded.\"\nexport MY_OVERLAY=on\n",
+    )
+    .unwrap();
+    let proj = project(&format!(
+        "ros-distro = \"humble\"\noverlays = [\"{}\"]\n",
+        overlay.path().display()
+    ));
+    let out = env_output(&te, &proj, &[("SHELL", "/bin/zsh")]);
+    assert!(out.contains("export MY_OVERLAY='on';"), "{out}");
+    assert!(!out.contains("loaded"), "{out}");
+    assert!(!out.contains("unset SHELL"), "{out}");
+    for line in out.lines() {
+        assert!(
+            line.starts_with("export ") && line.contains("='") || line.starts_with("unset "),
+            "{line}"
+        );
+    }
+}

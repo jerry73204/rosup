@@ -76,7 +76,10 @@ repositories take a few seconds the first time and no network afterwards.
 - **Pinned.** `rosup.lock` records each repository's commit and the
   file's sha256. A tag that moves or a branch that gets new commits changes
   nothing until `rosup resolve --update`. Entries that name a branch get a
-  note, since a new lock follows the branch.
+  note when the lock first pins them, since a new lock follows the branch.
+- **Shadowing is noted once.** A package from the file that replaces a
+  stock ROS binary gets a `note: … shadowing ros` line when it first enters
+  the lock; `-v` lists them all again.
 - **No guessing.** A repository that cannot be reached is an error naming
   it, not a silent fallback to stock ROS.
 

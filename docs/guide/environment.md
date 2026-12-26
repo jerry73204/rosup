@@ -49,7 +49,8 @@ ros-distro = "humble"
 overlays = ["/opt/autoware/1.5.0"]
 ```
 
-Overlays are sourced with `bash` once and cached; the other layers are
+Overlays are sourced with `bash` once and cached (what their setup scripts
+print is discarded, so `eval "$(rosup env)"` stays valid); the other layers are
 applied directly from the packages' environment hook files, the same way
 `setup.bash` does it, so starting a command is fast.
 

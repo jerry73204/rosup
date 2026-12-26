@@ -106,6 +106,18 @@ pub fn build_workspace(
     opts: &BuildOptions<'_>,
     overlay_env: &HashMap<String, String>,
 ) -> Result<(), BuildError> {
+    let result = run_colcon_builds(project_root, project_store, opts, overlay_env);
+    // Also after a partial build, so what did build is usable.
+    let forwarders = write_profile_forwarders(project_root, opts.profile);
+    result.and(forwarders)
+}
+
+fn run_colcon_builds(
+    project_root: &Path,
+    project_store: &ProjectStore,
+    opts: &BuildOptions<'_>,
+    overlay_env: &HashMap<String, String>,
+) -> Result<(), BuildError> {
     let profile = opts.profile;
     let special: Vec<&String> = profile
         .packages
@@ -171,8 +183,7 @@ pub fn build_workspace(
         }
         run_colcon(&mut cmd)?;
     }
-
-    write_profile_forwarders(project_root, profile)
+    Ok(())
 }
 
 fn colcon_build_cmd(

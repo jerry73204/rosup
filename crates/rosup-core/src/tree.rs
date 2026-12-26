@@ -212,27 +212,77 @@ pub fn render(members: &[Member], labels: &HashMap<String, Label>) -> String {
 }
 
 /// The members that depend on `dep` (`-i`); `None` when none does.
+///
+/// `source_deps` are the project's source dependencies (packages built from
+/// a checkout). A source dependency that depends on `dep` is shown with the
+/// packages that depend on it in turn, down to the workspace members, so
+/// `dep` is found however deep it sits under a source dependency.
 pub fn render_inverted(
     dep: &str,
     members: &[Member],
+    source_deps: &[Member],
     labels: &HashMap<String, Label>,
 ) -> Option<String> {
-    let users: Vec<&Member> = members
-        .iter()
-        .filter(|m| m.deps.iter().any(|d| d == dep))
-        .collect();
-    if users.is_empty() {
+    let mut out = format!("{}\n", describe(dep, labels));
+    let mut path = vec![dep.to_owned()];
+    if !dependents(&mut out, "", dep, members, source_deps, &mut path) {
         return None;
     }
-    let mut out = format!("{}\n", describe(dep, labels));
-    for (i, m) in users.iter().enumerate() {
-        branch(
-            &mut out,
-            i + 1 == users.len(),
-            &format!("{} v{}", m.name, m.version),
-        );
-    }
     Some(out)
+}
+
+/// Write the dependents of `dep` under `prefix`; false when there are none
+/// that lead to a workspace member.
+fn dependents(
+    out: &mut String,
+    prefix: &str,
+    dep: &str,
+    members: &[Member],
+    source_deps: &[Member],
+    path: &mut Vec<String>,
+) -> bool {
+    // Each dependent with the line that shows it.
+    let mut users: Vec<(&Member, String)> = Vec::new();
+    for m in members.iter().filter(|m| m.deps.iter().any(|d| d == dep)) {
+        users.push((m, format!("{} v{}", m.name, m.version)));
+    }
+    for s in source_deps.iter().filter(|s| {
+        s.deps.iter().any(|d| d == dep)
+            && !path.contains(&s.name)
+            && !members.iter().any(|m| m.name == s.name)
+    }) {
+        users.push((s, format!("{} v{} (source dependency)", s.name, s.version)));
+    }
+    let mut shown: Vec<(String, Option<String>)> = Vec::new();
+    for (m, text) in users {
+        if source_deps.iter().any(|s| std::ptr::eq(s, m)) {
+            let mut sub = String::new();
+            path.push(m.name.clone());
+            let found = dependents(&mut sub, "", &m.name, members, source_deps, path);
+            path.pop();
+            if found {
+                shown.push((text, Some(sub)));
+            }
+        } else {
+            shown.push((text, None));
+        }
+    }
+    let n = shown.len();
+    for (i, (text, sub)) in shown.into_iter().enumerate() {
+        let last = i + 1 == n;
+        out.push_str(prefix);
+        branch(out, last, &text);
+        if let Some(sub) = sub {
+            let indent = if last { "    " } else { "│   " };
+            for line in sub.lines() {
+                out.push_str(prefix);
+                out.push_str(indent);
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    n > 0
 }
 
 /// Deps shared by two or more members (`-d`), most used first.
@@ -342,12 +392,36 @@ mod tests {
             member("pkg_b", &[]),
             member("pkg_c", &["rclcpp"]),
         ];
-        let out = render_inverted("rclcpp", &members, &labels()).unwrap();
+        let out = render_inverted("rclcpp", &members, &[], &labels()).unwrap();
         assert_eq!(
             out,
             "rclcpp v16.0.1 [ament]\n├── pkg_a v0.1.0\n└── pkg_c v0.1.0\n"
         );
-        assert!(render_inverted("cgal", &members, &labels()).is_none());
+        assert!(render_inverted("cgal", &members, &[], &labels()).is_none());
+    }
+
+    #[test]
+    fn inverted_follows_source_dependencies() {
+        let members = vec![member("app", &["launch_a", "rclcpp"]), member("tool", &[])];
+        let source_deps = vec![
+            member("launch_a", &["monitor", "launch_b"]),
+            member("launch_b", &["monitor"]),
+            // Fetched, but no member needs it: not shown.
+            member("unused", &["monitor"]),
+        ];
+        let out = render_inverted("monitor", &members, &source_deps, &labels()).unwrap();
+        assert_eq!(
+            out,
+            concat!(
+                "monitor\n",
+                "├── launch_a v0.1.0 (source dependency)\n",
+                "│   └── app v0.1.0\n",
+                "└── launch_b v0.1.0 (source dependency)\n",
+                "    └── launch_a v0.1.0 (source dependency)\n",
+                "        └── app v0.1.0\n",
+            )
+        );
+        assert!(render_inverted("cgal", &members, &source_deps, &labels()).is_none());
     }
 
     #[test]

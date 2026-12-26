@@ -123,7 +123,9 @@ fn tree_unknown_package_fails() {
         .args(["tree", "-p", "nope"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("`nope` not found"));
+        .stderr(predicate::str::contains(
+            "`nope` is neither in the project nor a fetched source dependency",
+        ));
 }
 
 // ── list ──────────────────────────────────────────────────────────────────────

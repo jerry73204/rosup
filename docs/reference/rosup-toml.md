@@ -140,6 +140,12 @@ erroneous in upstream `package.xml` files you cannot modify, or deps only
 available on other platforms. Only affects external deps — workspace members
 cannot be ignored this way (use `[workspace] exclude` instead).
 
+It applies to every edge, including dependencies of source dependencies:
+an ignored package is neither fetched nor built, even when a `.repos`
+package's `package.xml` names it and its checkout holds it. Use it also for
+a dependency that is installed by other means but has no rosdep key (a
+vendor SDK `.deb`, say): rosup then does not try to resolve it.
+
 ```toml
 [resolve]
 ignore-deps = ["roscpp", "catkin", "blickfeld-scanner"]

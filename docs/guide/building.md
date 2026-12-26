@@ -25,8 +25,14 @@ its commands print goes to `log/latest_build/<pkg>/` in colcon's layout
 (`stdout_stderr.log`, `command.log`, …; `log/latest_test/` for tests).
 Compiler warnings are shown when the package finishes. When a package
 fails, the end of its output and the path of its log are shown, and the
-summary lists the packages that were not built because of it. `-v` shows
-all output as it comes.
+summary lists the packages that were not built because of it. When the
+first error line scrolled out of the shown end, it is printed first. `-v`
+shows all output as it comes.
+
+With `--continue-on-error`, a failed package (a source dependency
+included) skips only what depends on it; the rest is built, the command
+fails at the end, and `install/setup.bash` and `rosup env` cover what did
+build.
 
 ## Profiles
 

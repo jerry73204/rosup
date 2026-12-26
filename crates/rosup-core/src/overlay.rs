@@ -55,9 +55,11 @@ pub fn source_overlays(
         .map(|i| format!("source \"${i}/setup.bash\""))
         .collect::<Vec<_>>()
         .join(" && ");
+    // Setup scripts may print (Autoware's says "environment loaded"): send
+    // their output to stderr so stdout carries only the environment.
     let mut cmd = std::process::Command::new("bash");
     cmd.arg("-c")
-        .arg(format!("{script} && env -0"))
+        .arg(format!("{{ {script}; }} >&2 && env -0"))
         .arg("--")
         .args(overlays)
         .env_clear()
@@ -93,8 +95,17 @@ fn parse_env0(bytes: &[u8]) -> HashMap<String, String> {
     String::from_utf8_lossy(bytes)
         .split('\0')
         .filter_map(|entry| entry.split_once('='))
+        .filter(|(k, _)| is_env_name(k))
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect()
+}
+
+/// Whether `name` can be exported by a shell (letters, digits and `_`, not
+/// starting with a digit).
+fn is_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Extract `AMENT_PREFIX_PATH` from an environment map, falling back to the

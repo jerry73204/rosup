@@ -28,6 +28,10 @@ pub struct InitResult {
     pub mode: InitMode,
     /// `[workspace] base-paths` written ([`suggest_base_paths`]).
     pub base_paths: Vec<String>,
+    /// `.rosup/` was added to `.gitignore`.
+    pub gitignore_updated: bool,
+    /// `[build] profile-dirs = true` was written.
+    pub profile_dirs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,17 +93,20 @@ pub fn init(
         InitMode::WorkspaceLocked => generate_locked_workspace_toml(dir, ros_distro, &base_paths)?,
     };
 
-    std::fs::write(&rosup_toml, content).map_err(|e| InitError::Io {
+    std::fs::write(&rosup_toml, &content).map_err(|e| InitError::Io {
         path: rosup_toml.clone(),
         source: e,
     })?;
 
-    update_gitignore(dir)?;
+    let gitignore_updated = update_gitignore(dir)?;
+    let profile_dirs = content.contains("\nprofile-dirs = true\n");
 
     Ok(InitResult {
         rosup_toml_path: rosup_toml,
         mode,
         base_paths,
+        gitignore_updated,
+        profile_dirs,
     })
 }
 
@@ -371,7 +378,8 @@ pub fn string_array(values: &[String]) -> toml_edit::Array {
 // ── gitignore helper ───────────────────────────────────────────────────────────
 
 /// Ensure `.rosup/` is listed in `<dir>/.gitignore`, appending if necessary.
-fn update_gitignore(dir: &Path) -> Result<(), InitError> {
+/// True when the file was changed.
+fn update_gitignore(dir: &Path) -> Result<bool, InitError> {
     let gitignore = dir.join(".gitignore");
     let entry = ".rosup/";
 
@@ -384,7 +392,7 @@ fn update_gitignore(dir: &Path) -> Result<(), InitError> {
             .lines()
             .any(|l| l.trim() == ".rosup" || l.trim() == ".rosup/")
         {
-            return Ok(());
+            return Ok(false);
         }
         let separator = if content.ends_with('\n') { "" } else { "\n" };
         let new_content = format!("{content}{separator}{entry}\n");
@@ -399,7 +407,7 @@ fn update_gitignore(dir: &Path) -> Result<(), InitError> {
         })?;
     }
 
-    Ok(())
+    Ok(true)
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────

@@ -864,6 +864,7 @@ fn try_main() -> Result<()> {
 
     // -v shows the output of build commands as it comes.
     rosup_core::build::task::output::set_stream(cli.verbose > 0);
+    VERBOSE.store(cli.verbose > 0, std::sync::atomic::Ordering::Relaxed);
 
     let log_level = match cli.verbose {
         0 => tracing::Level::WARN,
@@ -1178,6 +1179,9 @@ Add to your PowerShell profile ($PROFILE):
 
 /// `--inherit-env`, set once in `main`.
 static INHERIT_ENV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `-v` was given.
+static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Which layers of the project environment a command needs
 /// (`docs/dev/design/build-environment.md`).
@@ -1551,6 +1555,16 @@ fn cmd_init(
             "Packages are searched only under {} (base-paths in rosup.toml); \
              the project root holds other package trees outside it.",
             result.base_paths.join(", ")
+        );
+    }
+    if result.gitignore_updated {
+        println!("Added .rosup/ to .gitignore");
+    }
+    if result.profile_dirs {
+        println!(
+            "Builds go to build/<profile>/ and install/<profile>/ (profile-dirs in rosup.toml); \
+             install/setup.bash points to the last built profile. \
+             Set profile-dirs = false for colcon's flat layout."
         );
     }
     Ok(())
@@ -2400,6 +2414,9 @@ fn cmd_build(
     // Phase 1: install binary deps and fetch source deps that are missing.
     // Phase 2: build the dep layer — only the source deps we actually need,
     // not everything in .rosup/src/.
+    // Ignored deps are never built, even when a source dep names them.
+    let mut skip: std::collections::HashSet<String> =
+        project.config.resolve.ignore_deps.iter().cloned().collect();
     let source_dep_names: Vec<String> = if no_resolve {
         // No plan: fall back to deps that already have a worktree.
         let (dep_names, _) = project
@@ -2414,9 +2431,19 @@ fn cmd_build(
             scope: scope.clone(),
             ..ResolveOpts::default()
         };
-        resolve_deps(&project, &install, &opts)?.source_dep_names()
+        let plan = resolve_deps(&project, &install, &opts)?;
+        // What the plan provides another way is not built from a checkout.
+        skip.extend(plan.non_source_dep_names());
+        plan.source_dep_names()
     };
-    build_dep_cache(&project, &project_store, &source_dep_names, rebuild_deps)?;
+    let unbuilt = build_dep_cache(
+        &project,
+        &project_store,
+        &source_dep_names,
+        skip,
+        rebuild_deps,
+        engine.on_error(),
+    )?;
     if scope.is_some() {
         rosup_core::cache::DepLayer::load(&project_store.root)
             .with_missing_from(previous_layer)
@@ -2426,23 +2453,36 @@ fn cmd_build(
     // The environment now includes the dependency prefixes.
     let overlay_env = activate_env(EnvLayers::Deps)?;
 
-    // Phase 3: build the user workspace.
-    let exclude_packages = project
+    // Phase 3: build the user workspace. With --continue-on-error, members
+    // that need a dependency that did not build are skipped, the rest built.
+    let mut exclude_packages = project
         .excluded_package_names()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    let blocked = blocked_members(&project, &unbuilt)?;
+    for (member, dep) in &blocked {
+        eprintln!("Skipped  <<< {member} (a dependency failed: {dep})");
+    }
+    exclude_packages.extend(blocked.iter().map(|(m, _)| m.clone()));
+    let dep_failure = (!unbuilt.is_empty()).then(|| {
+        color_eyre::eyre::eyre!(
+            "{} dependency build(s) did not finish: {}",
+            unbuilt.len(),
+            unbuilt.join(", ")
+        )
+    });
     if engine.engine(&project) == rosup_core::config::BuildEngine::Native {
         let env = overlay_env;
-        let opts = native_options(
-            &project,
-            &build_profile,
-            env,
-            &engine,
-            selection_filter(&packages, include_deps),
-        )?;
-        rosup_core::build::engine::build(&opts).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        let mut selection = selection_filter(&packages, include_deps);
+        selection
+            .skip
+            .extend(blocked.iter().map(|(m, _)| m.clone()));
+        let opts = native_options(&project, &build_profile, env, &engine, selection)?;
+        let built = rosup_core::build::engine::build(&opts);
+        // Also after a partial build, so what did build is usable.
         builder::write_profile_forwarders(&project.root, &build_profile)
             .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-        return Ok(());
+        built.map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+        return dep_failure.map_or(Ok(()), Err);
     }
 
     let opts = BuildOptions {
@@ -2470,31 +2510,51 @@ fn cmd_build(
     builder::build_workspace(&project.root, &project_store, &opts, &overlay_env)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
-    Ok(())
+    dep_failure.map_or(Ok(()), Err)
 }
 
-/// Build the project's source dependencies into the shared artifact cache
-/// and record their prefixes in `.rosup/dep-prefixes`.
-fn build_dep_cache(
-    project: &Project,
-    store: &ProjectStore,
-    wanted: &[String],
-    rebuild: bool,
-) -> Result<()> {
-    use rosup_core::cache::{ArtifactCache, DepBuildOptions, build_deps};
-    // Pre-cache layout: per-project dependency build and install trees.
-    for legacy in [&store.build, &store.install] {
-        if legacy.exists() {
-            tracing::info!(
-                "removing {} (dependencies now live in the cache)",
-                legacy.display()
-            );
-            std::fs::remove_dir_all(legacy)
-                .wrap_err_with(|| format!("failed to remove {}", legacy.display()))?;
+/// Workspace members that need (directly, or through another member) one
+/// of the `unbuilt` dependencies, each with the dependency it waits for.
+fn blocked_members(project: &Project, unbuilt: &[String]) -> Result<Vec<(String, String)>> {
+    if unbuilt.is_empty() {
+        return Ok(Vec::new());
+    }
+    let nodes: Vec<rosup_core::build::topo::PackageNode> = project
+        .package_dirs()
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?
+        .iter()
+        .map(|(dir, m)| rosup_core::build::engine::node_for(dir, m, true))
+        .collect();
+    let mut blocked: Vec<(String, String)> = Vec::new();
+    let mut cause: HashMap<String, String> =
+        unbuilt.iter().map(|d| (d.clone(), d.clone())).collect();
+    loop {
+        let before = blocked.len();
+        for n in &nodes {
+            if cause.contains_key(&n.name) {
+                continue;
+            }
+            let mut deps: Vec<&String> = n.all_deps.iter().collect();
+            deps.sort();
+            if let Some(d) = deps.into_iter().find(|d| cause.contains_key(*d)) {
+                let root = cause[d].clone();
+                cause.insert(n.name.clone(), root.clone());
+                blocked.push((n.name.clone(), root));
+            }
+        }
+        if blocked.len() == before {
+            break;
         }
     }
+    blocked.sort();
+    Ok(blocked)
+}
 
-    // Every package in the project's source dependency checkouts.
+/// Every package in the project's source dependency checkouts
+/// (`.rosup/src`), with its directory.
+fn checkout_packages(
+    store: &ProjectStore,
+) -> Result<Vec<(std::path::PathBuf, rosup_core::package_xml::PackageManifest)>> {
     let mut packages = Vec::new();
     for entry in std::fs::read_dir(&store.src)
         .into_iter()
@@ -2521,13 +2581,40 @@ fn build_dep_cache(
             packages.push((dir, manifest));
         }
     }
+    Ok(packages)
+}
+
+/// Build the project's source dependencies into the shared artifact cache
+/// and record their prefixes in `.rosup/dep-prefixes`.
+fn build_dep_cache(
+    project: &Project,
+    store: &ProjectStore,
+    wanted: &[String],
+    skip: std::collections::HashSet<String>,
+    rebuild: bool,
+    on_error: rosup_core::build::executor::OnError,
+) -> Result<Vec<String>> {
+    use rosup_core::cache::{ArtifactCache, DepBuildOptions, build_deps};
+    // Pre-cache layout: per-project dependency build and install trees.
+    for legacy in [&store.build, &store.install] {
+        if legacy.exists() {
+            tracing::info!(
+                "removing {} (dependencies now live in the cache)",
+                legacy.display()
+            );
+            std::fs::remove_dir_all(legacy)
+                .wrap_err_with(|| format!("failed to remove {}", legacy.display()))?;
+        }
+    }
+
+    let packages = checkout_packages(store)?;
     let wanted: Vec<String> = wanted
         .iter()
         .filter(|w| packages.iter().any(|(_, m)| &m.name == *w))
         .cloned()
         .collect();
     if wanted.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let distro = project
@@ -2545,15 +2632,17 @@ fn build_dep_cache(
         distro: &distro,
         packages,
         wanted: &wanted,
+        skip,
         profile: &profile,
         env: ros_env::process_env().into_iter().collect(),
         rebuild,
+        on_error,
     })
     .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     layer
         .save(&store.root)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
-    Ok(())
+    Ok(layer.unbuilt)
 }
 
 /// `-p` / `--deps` as a native-engine selection.
@@ -3031,7 +3120,7 @@ fn plan_project(
         lock.apply(&mut plan, &opts.update);
     }
     check_yanks(&resolver, &plan, lock.as_ref(), install)?;
-    print_repository_notes(&plan);
+    print_repository_notes(&resolver, &plan, lock.as_ref());
     Ok(Some((resolver, plan)))
 }
 
@@ -3577,14 +3666,31 @@ fn check_version_constraints(
 
 /// Shadowed packages, dependents switched to release-tag builds, and
 /// installed dependents of shadowed packages (`repositories.md`, R4, R5).
-fn print_repository_notes(plan: &ResolutionPlan) {
-    for s in &plan.shadows {
+/// A shadow `rosup.lock` already records, and a branch it already pins,
+/// is not repeated on every command; `-v` lists the shadows anyway.
+fn print_repository_notes(resolver: &Resolver, plan: &ResolutionPlan, lock: Option<&Lockfile>) {
+    let verbose = VERBOSE.load(std::sync::atomic::Ordering::Relaxed);
+    let known = |s: &rosup_core::resolver::Shadow| {
+        lock.is_some_and(|l| {
+            l.dependencies
+                .iter()
+                .any(|d| d.name == s.package && d.repository.as_deref() == Some(&s.repository))
+        })
+    };
+    let (old, new): (Vec<_>, Vec<_>) = plan.shadows.iter().partition(|s| known(s));
+    for s in new.iter().chain(old.iter().filter(|_| verbose)) {
         eprintln!(
             "note: {} comes from {}, shadowing {} ({})",
             s.package,
             s.repository,
             rosup_core::config::STOCK_REPOSITORY,
             s.stock
+        );
+    }
+    for (source, repo, branch, commit) in resolver.branch_repos(plan) {
+        eprintln!(
+            "note: {source}: {repo} follows branch {branch}; rosup.lock pins commit {}",
+            &commit[..commit.len().min(12)]
         );
     }
     for (name, reason) in &plan.rebuilt {

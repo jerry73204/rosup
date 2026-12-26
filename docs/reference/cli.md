@@ -207,7 +207,7 @@ rosup build [options]
 | `--compile-jobs <N>` | Compiler jobs within one package (overrides `compile-jobs`) |
 | `--native`        | Build with rosup's own engine (the default unless `[build] engine = "colcon"` or `ROSUP_BUILD_ENGINE=colcon`; `docs/dev/design/task-plugins.md` for non-built-in build types) |
 | `--colcon`        | Build the whole workspace with colcon |
-| `--continue-on-error` | Keep building packages that do not depend on a failed one |
+| `--continue-on-error` | Keep building packages that do not depend on a failed one. A source dependency that fails skips only the dependencies and workspace packages that need it; the command still fails at the end |
 | `--merge-install` | Install every package into `install/` instead of `install/<pkg>` |
 | `--no-resolve`    | Skip dependency resolution (no install, no fetch); already-fetched source deps are still built |
 | `--rebuild-deps`  | Rebuild this project's source deps in the cache even if built |
@@ -556,8 +556,8 @@ rosup tree [-p <pkg>] [-i <dep> | -d] [--edges <kinds>] [--source-only] [--offli
 
 | Option | Description |
 |---|---|
-| `-p, --package <pkg>` | Show only this package |
-| `-i, --invert <dep>` | Show the packages that depend on `<dep>` |
+| `-p, --package <pkg>` | Show only this package (a workspace member, or a fetched source dependency) |
+| `-i, --invert <dep>` | Show the packages that depend on `<dep>`, through source dependencies down to the workspace members |
 | `-d, --duplicates` | Show deps shared by two or more packages, most used first |
 | `--edges <kinds>` | Comma-separated `build`, `exec`, `test`, `doc` (default: all). `build` = `depend`, `build_depend`, `build_export_depend`, `buildtool_depend`; `exec` = `depend`, `exec_depend` |
 | `--source-only` | Classify as `rosup resolve --source-only` would (no rosdep) |
@@ -578,7 +578,15 @@ rclcpp v16.0.18-1 [ament]
 
 $ rosup tree -d
 rclcpp     2 packages  [ament] v16.0.18-1
+
+$ rosup tree -i autoware_system_monitor
+autoware_system_monitor [repos: autoware @ 0.48.0]
+└── tier4_system_launch v0.48.0 (source dependency)
+    └── autosdv_launch v1.0.0
 ```
+
+Source dependencies are the packages in `.rosup/src` that `rosup.lock`
+records as built from source; they are included once fetched.
 
 ---
 
@@ -743,7 +751,9 @@ rosup build --locked              # CI: build exactly what is locked
 ```
 
 Without a TTY and without `--yes`, or with `--no-install`, missing system
-packages are an error that lists the commands to run:
+packages are an error that lists the commands to run. Source dependencies
+need no root and are still fetched first, so after running the commands
+only the build remains:
 
 ```
 error: 2 system package(s) must be installed:

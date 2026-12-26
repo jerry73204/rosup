@@ -166,6 +166,18 @@ impl ResolutionPlan {
             .map(|d| d.name.clone())
             .collect()
     }
+
+    /// Names of deps the plan provides some other way (a binary, an
+    /// installed package, a workspace member). The dep layer must not build
+    /// them from a checkout even when a source dep's `package.xml` names
+    /// them.
+    pub fn non_source_dep_names(&self) -> Vec<String> {
+        self.resolved
+            .iter()
+            .filter(|d| !d.method.is_source())
+            .map(|d| d.name.clone())
+            .collect()
+    }
 }
 
 impl ResolutionMethod {
@@ -271,6 +283,9 @@ pub struct Resolver {
     pins: HashMap<(String, String), String>,
     /// (name, location, sha256) of the `.repos` files the last plan read.
     source_digests: std::cell::RefCell<Vec<(String, String, String)>>,
+    /// `.repos` repositories that follow a branch with no commit pinned by
+    /// the lock: (source, repository, branch, commit).
+    branch_repos: std::cell::RefCell<Vec<(String, String, String, String)>>,
     /// Whether `ros-<distro>-*` binaries fit the base distro (see
     /// [`Resolver::ros_binaries_fit`]).
     ros_binaries: std::cell::OnceCell<bool>,
@@ -306,6 +321,7 @@ impl Resolver {
             members: Default::default(),
             pins: HashMap::new(),
             source_digests: Default::default(),
+            branch_repos: Default::default(),
             ros_binaries: std::cell::OnceCell::new(),
         })
     }
@@ -328,6 +344,29 @@ impl Resolver {
     /// (name, location, sha256) of every `.repos` file the last plan read.
     pub fn source_digests(&self) -> Vec<(String, String, String)> {
         self.source_digests.borrow().clone()
+    }
+
+    /// The repositories of planned `.repos` packages that follow a branch
+    /// and are not pinned by the lock yet: (source, repository, branch,
+    /// commit), once each.
+    pub fn branch_repos(&self, plan: &ResolutionPlan) -> Vec<(String, String, String, String)> {
+        let branch = self.branch_repos.borrow();
+        let mut out: Vec<(String, String, String, String)> = Vec::new();
+        for d in &plan.resolved {
+            let ResolutionMethod::ReposSource {
+                source_name, repo, ..
+            } = &d.method
+            else {
+                continue;
+            };
+            if let Some(b) = branch.iter().find(|b| &b.0 == source_name && &b.1 == repo)
+                && !out.contains(b)
+            {
+                out.push(b.clone());
+            }
+        }
+        out.sort();
+        out
     }
 
     /// `ros-<distro>-*` binaries (from apt or dnf) install into the system
@@ -617,6 +656,24 @@ impl Resolver {
                 pins: &self.pins,
             },
         )?;
+        let mut branch = Vec::new();
+        for s in &loaded {
+            let sources::Contents::Repos { packages, .. } = &s.contents else {
+                continue;
+            };
+            for p in packages.values().filter(|p| p.follows_branch) {
+                let entry = (
+                    s.name().to_owned(),
+                    p.repo.clone(),
+                    p.version.clone(),
+                    p.commit.clone(),
+                );
+                if !branch.contains(&entry) {
+                    branch.push(entry);
+                }
+            }
+        }
+        *self.branch_repos.borrow_mut() = branch;
         *self.source_digests.borrow_mut() = loaded
             .iter()
             .filter_map(|s| {
@@ -1339,7 +1396,9 @@ impl Resolver {
         }
 
         // Refuse before doing anything when the options forbid the work.
-        if !binary.is_empty() && (opts.no_install || opts.offline) {
+        // Without --offline, sources (which need no root) are still fetched
+        // under --no-install; the missing binaries fail at the end.
+        if !binary.is_empty() && opts.offline {
             return Err(install_required(&binary));
         }
         if !source_repos.is_empty() && opts.offline {
@@ -1387,6 +1446,10 @@ impl Resolver {
                     self.check_release_tag(repo, bare_name)?;
                 }
             }
+        }
+
+        if !binary.is_empty() && opts.no_install {
+            return Err(install_required(&binary));
         }
 
         // Install all binary deps with one installer call per installer.

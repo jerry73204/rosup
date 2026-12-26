@@ -211,6 +211,16 @@ fn symlink_install_links_like_colcon() {
             root.display()
         );
     }
+    // ament's symlink install writes its manifest to cmake's working
+    // directory; the source tree must stay clean (issue #1).
+    for pkg in ["demo_lib", "demo_app"] {
+        let stray = native
+            .path()
+            .join("src")
+            .join(pkg)
+            .join("symlink_install_manifest.txt");
+        assert!(!stray.exists(), "{} written", stray.display());
+    }
     // C++ trees agree exactly; Python packages are always installed in full
     // by the native engine (colcon symlinks into build/ instead).
     let cpp = |t: BTreeSet<String>| -> BTreeSet<String> {
