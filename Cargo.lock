@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "rosup"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "rosup-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "dirs",
  "eyre",
@@ -1441,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "rosup-index"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "rosup-tests"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "assert_cmd",
  "once_cell",
@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "shims"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde_json",
 ]
