@@ -573,3 +573,25 @@ fn check_launch_reports_a_package_xacro_stopped_on() {
         ))
         .stderr(predicate::str::contains("the evaluation stopped there"));
 }
+
+/// A newer play_launch (#406) writes a partial model at schema 8 instead of
+/// the sidecar report: the same missing packages, read from `meta`.
+#[test]
+fn check_launch_reads_a_partial_model() {
+    let te = TestEnv::new();
+    let dir = launch_ws();
+    te.cmd(dir.path())
+        .env(
+            "FAKE_PLAY_LAUNCH_PARTIAL_MODEL",
+            std::fs::read_to_string(core_fixture("launch_eval/partial_model.yaml")).unwrap(),
+        )
+        .args(["check", "--launch", "my_launch", "planning.launch.xml"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "planning_launch      referenced by launch/bringup.launch.xml:4, include skipped",
+        ))
+        .stderr(predicate::str::contains(
+            "2 package(s) this launch needs will not be there",
+        ));
+}

@@ -1,0 +1,18 @@
+meta:
+  version: 8
+  resolver: {tool: ros-launch-resolve, version: 0.9.0}
+  partial: true
+  unresolved_packages:
+  - package: planning_launch
+    referenced_by:
+    - origin: {file: launch/bringup.launch.xml, line: 4}
+      scope: my_launch/bringup.launch.xml
+      skipped: include
+  - package: vehicle_description
+    referenced_by:
+    - origin: {file: launch/bringup.launch.xml, line: 9}
+      scope: my_launch/bringup.launch.xml
+      skipped: value
+structure:
+  nodes:
+    /talker: {pkg: demo_nodes_cpp, exec: talker}

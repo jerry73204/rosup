@@ -5,6 +5,8 @@
 //! `play_launch resolve --missing-packages collect -o <out> ...`:
 //!
 //! - `$FAKE_PLAY_LAUNCH_MODEL`: written to `<out>`, exit 0;
+//! - `$FAKE_PLAY_LAUNCH_PARTIAL_MODEL`: written to `<out>`, exit 1 (a partial
+//!   model at schema 8, play_launch #406);
 //! - `$FAKE_PLAY_LAUNCH_REPORT`: written to `<out>` with `.yaml` replaced by
 //!   `.unresolved.yaml`, exit 1;
 //! - `$FAKE_PLAY_LAUNCH_OLD`: an old version without the flag (clap's
@@ -43,6 +45,11 @@ fn main() {
     if let Ok(model) = env::var("FAKE_PLAY_LAUNCH_MODEL") {
         std::fs::write(&out, model).unwrap();
         return;
+    }
+    if let Ok(model) = env::var("FAKE_PLAY_LAUNCH_PARTIAL_MODEL") {
+        std::fs::write(&out, model).unwrap();
+        eprintln!("Error: the launch tree is partial");
+        std::process::exit(1);
     }
     if let Ok(report) = env::var("FAKE_PLAY_LAUNCH_REPORT") {
         let name = out.file_name().unwrap().to_string_lossy();

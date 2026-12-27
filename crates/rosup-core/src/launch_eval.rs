@@ -135,8 +135,13 @@ pub fn evaluate(
     if report.is_file() {
         return read_report(&report);
     }
-    if out.status.success() && model.is_file() {
-        return read_model(&model);
+    if model.is_file() {
+        // A complete run exits 0; a partial model (newer play_launch) comes
+        // with exit 1 and lists what was missing.
+        let eval = read_model(&model)?;
+        if out.status.success() || !eval.missing.is_empty() {
+            return Ok(eval);
+        }
     }
     if stderr.contains("--missing-packages") && stderr.contains("unexpected argument") {
         return Err(LaunchEvalError::TooOld {
@@ -248,12 +253,19 @@ fn read_report(path: &Path) -> Result<LaunchEval, LaunchEvalError> {
             known: REPORT_VERSION,
         });
     }
+    Ok(LaunchEval {
+        missing: unresolved_packages(&doc["unresolved_packages"]),
+        node_packages: Vec::new(),
+        stopped: false,
+    })
+}
+
+/// `unresolved_packages` entries, in the sidecar report (version 1) and in a
+/// partial model's `meta` (schema 8): `{package, referenced_by: [{origin:
+/// {file, line}, scope, skipped}]}`.
+fn unresolved_packages(list: &serde_yaml::Value) -> Vec<(String, Vec<MissingRef>)> {
     let mut missing = Vec::new();
-    for entry in doc["unresolved_packages"]
-        .as_sequence()
-        .into_iter()
-        .flatten()
-    {
+    for entry in list.as_sequence().into_iter().flatten() {
         let Some(package) = entry["package"].as_str() else {
             continue;
         };
@@ -269,11 +281,7 @@ fn read_report(path: &Path) -> Result<LaunchEval, LaunchEvalError> {
             .collect();
         missing.push((package.to_owned(), refs));
     }
-    Ok(LaunchEval {
-        missing,
-        node_packages: Vec::new(),
-        stopped: false,
-    })
+    missing
 }
 
 fn read_model(path: &Path) -> Result<LaunchEval, LaunchEvalError> {
@@ -284,6 +292,16 @@ fn read_model(path: &Path) -> Result<LaunchEval, LaunchEvalError> {
             what: "the SystemModel",
             found: version,
             known: MODEL_VERSION,
+        });
+    }
+    // A partial model (play_launch #406) lists what was missing in `meta`;
+    // node packages are checked only once nothing is missing, as with the
+    // sidecar report.
+    if doc["meta"]["partial"].as_bool() == Some(true) {
+        return Ok(LaunchEval {
+            missing: unresolved_packages(&doc["meta"]["unresolved_packages"]),
+            node_packages: Vec::new(),
+            stopped: false,
         });
     }
     let scopes = &doc["structure"]["scopes"];
@@ -361,6 +379,19 @@ mod tests {
                     Some("tier4_planning_launch")
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn reads_the_missing_packages_of_a_partial_model() {
+        let eval = read_model(&fixture_path("launch_eval/partial_model.yaml")).unwrap();
+        assert!(eval.node_packages.is_empty());
+        let names: Vec<&str> = eval.missing.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(names, ["planning_launch", "vehicle_description"]);
+        let r = &eval.missing[0].1[0];
+        assert_eq!(
+            (r.file.as_str(), r.line, r.skipped.as_str()),
+            ("launch/bringup.launch.xml", Some(4), "include")
         );
     }
 
