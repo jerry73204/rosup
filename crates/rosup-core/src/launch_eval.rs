@@ -208,11 +208,18 @@ fn started_by(
         .map(str::to_owned);
     let shown = match (&package, file) {
         (Some(pkg), Some(f)) => {
-            let marker = format!("share/{pkg}/");
-            match f.find(&marker) {
-                Some(i) => Some(format!("{pkg}/{}{line}", &f[i + marker.len()..])),
-                None if !f.starts_with('/') => Some(format!("{pkg}/{f}{line}")),
-                None => Some(format!("{f}{line}")),
+            // An installed path (`…/share/<pkg>/…`), else a source tree
+            // (symlink install resolves into it: `…/src/…/<pkg>/…`).
+            let share = format!("share/{pkg}/");
+            let dir = format!("/{pkg}/");
+            if let Some(i) = f.find(&share) {
+                Some(format!("{pkg}/{}{line}", &f[i + share.len()..]))
+            } else if !f.starts_with('/') {
+                Some(format!("{pkg}/{f}{line}"))
+            } else if let Some(i) = f.rfind(&dir) {
+                Some(format!("{pkg}/{}{line}", &f[i + dir.len()..]))
+            } else {
+                Some(format!("{f}{line}"))
             }
         }
         (None, Some(f)) => Some(format!("{f}{line}")),

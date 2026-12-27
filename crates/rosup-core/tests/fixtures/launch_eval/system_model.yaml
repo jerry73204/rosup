@@ -20,7 +20,7 @@ structure:
       pkg: map_visualizer
       exec: viz
       scope: my_launch/map.launch.xml
-      origin: {file: /ws/install/release/my_launch/share/my_launch/launch/components/map.launch.xml, line: 41}
+      origin: {file: /ws/src/launcher/my_launch/launch/components/map.launch.xml, line: 41}
     /planning/smoother:
       pkg: path_smoother
       plugin: path_smoother::ElasticBandSmoother
