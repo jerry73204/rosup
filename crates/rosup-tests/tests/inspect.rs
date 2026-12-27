@@ -547,3 +547,21 @@ fn check_launch_explains_an_old_play_launch_and_a_failure() {
         ))
         .stderr(predicate::str::contains("unexpected element"));
 }
+
+/// play_launch stops at a package missing inside `$(command xacro …)`:
+/// rosup reports that package from xacro's error and says the rest was
+/// not evaluated (AutoSDV's robot description).
+#[test]
+fn check_launch_reports_a_package_xacro_stopped_on() {
+    let te = TestEnv::new();
+    let dir = launch_ws();
+    te.cmd(dir.path())
+        .env("FAKE_PLAY_LAUNCH_STDERR_FILE", core_fixture("launch_eval/xacro_stderr.txt"))
+        .args(["check", "--launch", "my_launch", "planning.launch.xml"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "imu_description  referenced by /ws/install/kit_description/share/kit_description/urdf/sensor_kit.xacro, in a $(command …) such as xacro",
+        ))
+        .stderr(predicate::str::contains("the evaluation stopped there"));
+}

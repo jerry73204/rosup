@@ -9,6 +9,7 @@
 //!   `.unresolved.yaml`, exit 1;
 //! - `$FAKE_PLAY_LAUNCH_OLD`: an old version without the flag (clap's
 //!   error, exit 2);
+//! - `$FAKE_PLAY_LAUNCH_STDERR_FILE`: that file on stderr, exit 1;
 //! - otherwise a parse error on stderr, exit 1.
 
 #[path = "../log.rs"]
@@ -52,6 +53,10 @@ fn main() {
         )
         .unwrap();
         eprintln!("Error: the launch tree is partial");
+        std::process::exit(1);
+    }
+    if let Ok(file) = env::var("FAKE_PLAY_LAUNCH_STDERR_FILE") {
+        eprint!("{}", std::fs::read_to_string(file).unwrap());
         std::process::exit(1);
     }
     eprintln!("Error: Rust parser error while parsing x.launch.xml: unexpected element");

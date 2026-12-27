@@ -72,6 +72,10 @@ pub struct LaunchEval {
     /// Each node's package and fully qualified name (complete trees only;
     /// a partial tree writes no model).
     pub node_packages: Vec<(String, String)>,
+    /// The evaluation stopped at the (one) missing package in `missing`:
+    /// a command substitution such as `$(command xacro …)` failed on it, which
+    /// play_launch cannot collect past. What follows it was not evaluated.
+    pub stopped: bool,
 }
 
 /// The resolver to run: `$ROSUP_LAUNCH_RESOLVER`, else `play_launch`, else
@@ -126,9 +130,49 @@ pub fn evaluate(
             tool: tool.to_owned(),
         });
     }
+    if let Some(stopped) = stopped_at_missing_package(&stderr) {
+        return Ok(stopped);
+    }
     let tail: Vec<&str> = stderr.lines().rev().take(20).collect();
     let tail: Vec<&str> = tail.into_iter().rev().collect();
     Err(LaunchEvalError::Failed(tail.join("\n")))
+}
+
+/// A run that stopped on a missing package inside a command substitution:
+/// xacro reports `PackageNotFoundError: "package 'x' not found, …"`, then
+/// `when instantiating macro: m (file)` / `in file: file`.
+fn stopped_at_missing_package(stderr: &str) -> Option<LaunchEval> {
+    let marker = "package '";
+    let start = stderr.find("PackageNotFoundError")?;
+    let rest = &stderr[start..];
+    let i = rest.find(marker)? + marker.len();
+    let package = rest[i..].split('\'').next()?.to_owned();
+    if package.is_empty() || package.contains(char::is_whitespace) {
+        return None;
+    }
+    let file = rest
+        .lines()
+        .find_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("when instantiating macro:")
+                .and_then(|m| m.rsplit_once('(').map(|(_, f)| f.trim_end_matches(')')))
+                .or_else(|| l.strip_prefix("in file:"))
+        })
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    Some(LaunchEval {
+        missing: vec![(
+            package,
+            vec![MissingRef {
+                file,
+                line: None,
+                skipped: "command".to_owned(),
+            }],
+        )],
+        node_packages: Vec::new(),
+        stopped: true,
+    })
 }
 
 fn load_yaml(path: &Path) -> Result<serde_yaml::Value, LaunchEvalError> {
@@ -174,6 +218,7 @@ fn read_report(path: &Path) -> Result<LaunchEval, LaunchEvalError> {
     Ok(LaunchEval {
         missing,
         node_packages: Vec::new(),
+        stopped: false,
     })
 }
 
@@ -199,6 +244,7 @@ fn read_model(path: &Path) -> Result<LaunchEval, LaunchEvalError> {
     Ok(LaunchEval {
         missing: Vec::new(),
         node_packages,
+        stopped: false,
     })
 }
 
@@ -233,6 +279,19 @@ mod tests {
                 ("path_smoother".to_owned(), "/planning/smoother".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_missing_package_in_xacro_stops_the_evaluation() {
+        let stderr = std::fs::read_to_string(fixture_path("launch_eval/xacro_stderr.txt")).unwrap();
+        let eval = stopped_at_missing_package(&stderr).unwrap();
+        assert!(eval.stopped);
+        assert_eq!(eval.missing[0].0, "imu_description");
+        assert_eq!(
+            eval.missing[0].1[0].file,
+            "/ws/install/kit_description/share/kit_description/urdf/sensor_kit.xacro"
+        );
+        assert!(stopped_at_missing_package("Error: unexpected element").is_none());
     }
 
     #[test]

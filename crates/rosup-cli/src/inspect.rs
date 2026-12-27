@@ -324,10 +324,10 @@ fn check_launch(
     for (pkg, refs) in &eval.missing {
         let at = refs.first().map_or_else(String::new, |r| {
             let line = r.line.map(|l| format!(":{l}")).unwrap_or_default();
-            let what = if r.skipped == "include" {
-                ", include skipped"
-            } else {
-                ""
+            let what = match r.skipped.as_str() {
+                "include" => ", include skipped",
+                "command" => ", in a $(command …) such as xacro",
+                _ => "",
             };
             format!("{}{line}{what}", r.file)
         });
@@ -383,7 +383,11 @@ fn check_launch(
         );
         return Ok(());
     }
-    let partial = if eval.missing.is_empty() {
+    let partial = if eval.stopped {
+        "\nnote: the evaluation stopped there: play_launch cannot collect past a package \
+         missing inside a $(command …) substitution (xacro), so the rest of the launch was \
+         not evaluated; add it and check again"
+    } else if eval.missing.is_empty() {
         ""
     } else {
         "\nnote: what a skipped include launches was not evaluated, and node packages are \

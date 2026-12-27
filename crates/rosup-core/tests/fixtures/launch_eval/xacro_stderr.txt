@@ -1,0 +1,9 @@
+2026-12-27T12:00:59.814272Z  WARN Executing $(command xacro /ws/share/vehicle_launch/urdf/vehicle.xacro vehicle_model:=v)
+Error: Rust parser error while parsing my_launch: IO error: Substitution error: Command execution failed: executed command failed. Command: xacro /ws/share/vehicle_launch/urdf/vehicle.xacro vehicle_model:=v
+Captured stderr output: error: <class 'ament_index_python.packages.PackageNotFoundError'>: "package 'imu_description' not found, searching: ['/opt/ros/humble']"
+when instantiating macro: sensor_kit_macro (/ws/install/kit_description/share/kit_description/urdf/sensor_kit.xacro)
+in file: /ws/install/kit_description/share/kit_description/urdf/sensors.xacro
+included from: /ws/share/vehicle_launch/urdf/vehicle.xacro
+
+
+Hint: if this is a parser limitation rather than a bad launch file, re-run the same command with `--parser python` (slower, maximum compatibility).

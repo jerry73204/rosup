@@ -588,6 +588,11 @@ reported:
 - a workspace package or locked source dependency that is not built yet is a
   note: run `rosup build`, then check again.
 
+A package missing inside a `$(command …)` substitution (the robot
+description's `xacro`, typically) stops play_launch's evaluation: rosup
+reports that package from xacro's error, with the xacro file, and says the
+rest was not evaluated. Add it and check again.
+
 ---
 
 ### `rosup tree`
