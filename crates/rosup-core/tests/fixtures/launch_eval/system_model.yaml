@@ -4,6 +4,9 @@ structure:
   scopes:
     bringup.launch.xml:
       file: bringup.launch.xml
+    my_launch/map.launch.xml:
+      package: my_launch
+      file: map.launch.xml
     tier4_planning_launch/planning.launch.xml:
       package: tier4_planning_launch
       file: planning.launch.xml
@@ -13,9 +16,14 @@ structure:
       exec: driver
       scope: bringup.launch.xml
       origin: {file: launch/bringup.launch.xml, line: 7}
+    /map/viz:
+      pkg: map_visualizer
+      exec: viz
+      scope: my_launch/map.launch.xml
+      origin: {file: /ws/install/release/my_launch/share/my_launch/launch/components/map.launch.xml, line: 41}
     /planning/smoother:
       pkg: path_smoother
       plugin: path_smoother::ElasticBandSmoother
       container: /planning/container
       scope: tier4_planning_launch/planning.launch.xml
-      origin: {file: /opt/x/share/tier4_planning_launch/launch/planning.launch.xml, line: 249}
+      origin: {file: /opt/x/share/tier4_planning_launch/launch/scenario/planning.launch.xml, line: 249}

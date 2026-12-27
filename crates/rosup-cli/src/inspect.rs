@@ -343,7 +343,9 @@ fn check_launch(
             missing.push(line);
         }
     }
-    // Nodes whose own package will not be there.
+    // Nodes whose own package will not be there, by who starts them: a
+    // workspace package (fix it there) or one the project cannot edit.
+    let mut upstream: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for node in &eval.node_packages {
         let pkg = &node.package;
         if !members.contains(pkg)
@@ -357,6 +359,11 @@ fn check_launch(
                 .map(|s| format!(", started by {s}"))
                 .unwrap_or_default();
             missing.push((pkg.clone(), format!("package of node {}{by}", node.fqn)));
+            if let Some(starter) = &node.started_by_package
+                && !members.contains(starter)
+            {
+                upstream.insert(starter.clone());
+            }
         }
     }
     let width = missing
@@ -399,10 +406,21 @@ fn check_launch(
         "\nnote: what a skipped include launches was not evaluated, and node packages are \
          checked only once nothing is missing; check again after adding these"
     };
+    let upstream_hint = if upstream.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nhint: {} start nodes but are not in the workspace, so their package.xml \
+             cannot be edited here: add those packages to your own launch package that \
+             includes them instead, and report the missing dependencies upstream",
+            upstream.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
     Err(eyre!(
         "{} package(s) this launch needs will not be there:\n{}\n\
          hint: add them as <exec_depend> of the package that launches them \
-         (rosup add <pkg> --exec -p <launch package>), then rosup build{partial}\n\
+         (rosup add <pkg> --exec -p <launch package>), then rosup build\
+         {upstream_hint}{partial}\n\
          note: plugins named only in parameter files are not covered; check the \
          launch log for \"Failed to load node\" and \"plugin … is not available\"",
         missing.len(),

@@ -515,7 +515,11 @@ fn check_launch_checks_node_packages_of_a_complete_tree() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "ghost_pkg  package of node /b, started by up/top.launch.xml:9",
+            "ghost_pkg  package of node /b, started by up/x/top.launch.xml:9",
+        ))
+        // `up` is not a workspace package: it cannot be edited here.
+        .stderr(predicate::str::contains(
+            "hint: up start nodes but are not in the workspace",
         ));
 
     let model =

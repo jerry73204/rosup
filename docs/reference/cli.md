@@ -584,7 +584,11 @@ reported:
   not installed, with the file and line; an include that needs one was not
   evaluated, so check again after adding them;
 - when nothing is missing, the package of every node it starts (composable
-  nodes included) that will not be there;
+  nodes included) that will not be there, with the launch file (its path in
+  its package) and line that starts the node. A node started by a package
+  outside the workspace (a source dependency's launch file) cannot be
+  declared there: declare it in your own launch package that includes that
+  file, and report it upstream;
 - a workspace package or locked source dependency that is not built yet is a
   note: run `rosup build`, then check again.
 

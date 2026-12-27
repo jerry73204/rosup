@@ -68,9 +68,11 @@ pub struct MissingRef {
 pub struct NodePackage {
     pub package: String,
     pub fqn: String,
-    /// `<package>/<file>:<line>` of the action that starts it, when the model
-    /// says (`origin` and the scope's package).
+    /// `<package>/<path in the package>:<line>` of the action that starts
+    /// it, when the model says (`origin` and the scope's package).
     pub started_by: Option<String>,
+    /// The package whose launch file starts it.
+    pub started_by_package: Option<String>,
 }
 
 /// What evaluating a launch tree found.
@@ -186,22 +188,38 @@ fn stopped_at_missing_package(stderr: &str) -> Option<LaunchEval> {
     })
 }
 
-/// Where a node is started: the scope's package and file with the line of
-/// its `origin` (`tier4_control_launch/control.launch.xml:249`), else the
-/// origin's own file.
-fn started_by(node: &serde_yaml::Value, scopes: &serde_yaml::Value) -> Option<String> {
+/// Where a node is started: the package of its scope and the file inside
+/// that package (`tier4_control_launch/launch/control.launch.xml:249`): the
+/// part of the origin after `share/<package>/` when the origin is an
+/// installed path, else the origin as recorded.
+fn started_by(
+    node: &serde_yaml::Value,
+    scopes: &serde_yaml::Value,
+) -> (Option<String>, Option<String>) {
     let origin = &node["origin"];
     let line = origin["line"]
         .as_u64()
         .map(|l| format!(":{l}"))
         .unwrap_or_default();
-    let scope = node["scope"].as_str().map(|k| &scopes[k]);
-    if let Some(scope) = scope
-        && let (Some(pkg), Some(file)) = (scope["package"].as_str(), scope["file"].as_str())
-    {
-        return Some(format!("{pkg}/{file}{line}"));
-    }
-    origin["file"].as_str().map(|f| format!("{f}{line}"))
+    let file = origin["file"].as_str();
+    let package = node["scope"]
+        .as_str()
+        .and_then(|k| scopes[k]["package"].as_str())
+        .map(str::to_owned);
+    let shown = match (&package, file) {
+        (Some(pkg), Some(f)) => {
+            let marker = format!("share/{pkg}/");
+            match f.find(&marker) {
+                Some(i) => Some(format!("{pkg}/{}{line}", &f[i + marker.len()..])),
+                None if !f.starts_with('/') => Some(format!("{pkg}/{f}{line}")),
+                None => Some(format!("{f}{line}")),
+            }
+        }
+        (None, Some(f)) => Some(format!("{f}{line}")),
+        (Some(pkg), None) => Some(pkg.clone()),
+        (None, None) => None,
+    };
+    (shown, package)
 }
 
 fn load_yaml(path: &Path) -> Result<serde_yaml::Value, LaunchEvalError> {
@@ -267,10 +285,12 @@ fn read_model(path: &Path) -> Result<LaunchEval, LaunchEvalError> {
         .into_iter()
         .flatten()
         .filter_map(|(fqn, node)| {
+            let (started_by, started_by_package) = started_by(node, scopes);
             Some(NodePackage {
                 package: node["pkg"].as_str()?.to_owned(),
                 fqn: fqn.as_str()?.to_owned(),
-                started_by: started_by(node, scopes),
+                started_by,
+                started_by_package,
             })
         })
         .collect();
@@ -306,10 +326,11 @@ mod tests {
     #[test]
     fn reads_node_packages_from_the_model() {
         let eval = read_model(&fixture_path("launch_eval/system_model.yaml")).unwrap();
-        let node = |package: &str, fqn: &str, started_by: Option<&str>| NodePackage {
+        let node = |package: &str, fqn: &str, by: &str, by_pkg: Option<&str>| NodePackage {
             package: package.into(),
             fqn: fqn.into(),
-            started_by: started_by.map(Into::into),
+            started_by: Some(by.into()),
+            started_by_package: by_pkg.map(Into::into),
         };
         assert_eq!(
             eval.node_packages,
@@ -317,12 +338,20 @@ mod tests {
                 node(
                     "lidar_driver",
                     "/sensing/lidar",
-                    Some("launch/bringup.launch.xml:7")
+                    "launch/bringup.launch.xml:7",
+                    None
+                ),
+                node(
+                    "map_visualizer",
+                    "/map/viz",
+                    "my_launch/launch/components/map.launch.xml:41",
+                    Some("my_launch")
                 ),
                 node(
                     "path_smoother",
                     "/planning/smoother",
-                    Some("tier4_planning_launch/planning.launch.xml:249")
+                    "tier4_planning_launch/launch/scenario/planning.launch.xml:249",
+                    Some("tier4_planning_launch")
                 ),
             ]
         );
