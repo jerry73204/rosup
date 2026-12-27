@@ -63,15 +63,26 @@ pub struct MissingRef {
     pub skipped: String,
 }
 
+/// A node of the evaluated launch.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NodePackage {
+    pub package: String,
+    pub fqn: String,
+    /// `<package>/<file>:<line>` of the action that starts it, when the model
+    /// says (`origin` and the scope's package).
+    pub started_by: Option<String>,
+}
+
 /// What evaluating a launch tree found.
 #[derive(Debug, Default)]
 pub struct LaunchEval {
     /// Packages the launch located that are not installed, in the order
     /// they were first asked for.
     pub missing: Vec<(String, Vec<MissingRef>)>,
-    /// Each node's package and fully qualified name (complete trees only;
-    /// a partial tree writes no model).
-    pub node_packages: Vec<(String, String)>,
+    /// Each node's package and fully qualified name, and the launch file
+    /// and line that start it (complete trees only; a partial tree writes no
+    /// model).
+    pub node_packages: Vec<NodePackage>,
     /// The evaluation stopped at the (one) missing package in `missing`:
     /// a command substitution such as `$(command xacro …)` failed on it, which
     /// play_launch cannot collect past. What follows it was not evaluated.
@@ -175,6 +186,24 @@ fn stopped_at_missing_package(stderr: &str) -> Option<LaunchEval> {
     })
 }
 
+/// Where a node is started: the scope's package and file with the line of
+/// its `origin` (`tier4_control_launch/control.launch.xml:249`), else the
+/// origin's own file.
+fn started_by(node: &serde_yaml::Value, scopes: &serde_yaml::Value) -> Option<String> {
+    let origin = &node["origin"];
+    let line = origin["line"]
+        .as_u64()
+        .map(|l| format!(":{l}"))
+        .unwrap_or_default();
+    let scope = node["scope"].as_str().map(|k| &scopes[k]);
+    if let Some(scope) = scope
+        && let (Some(pkg), Some(file)) = (scope["package"].as_str(), scope["file"].as_str())
+    {
+        return Some(format!("{pkg}/{file}{line}"));
+    }
+    origin["file"].as_str().map(|f| format!("{f}{line}"))
+}
+
 fn load_yaml(path: &Path) -> Result<serde_yaml::Value, LaunchEvalError> {
     let read_err = |detail: String| LaunchEvalError::Read {
         path: path.to_owned(),
@@ -232,12 +261,17 @@ fn read_model(path: &Path) -> Result<LaunchEval, LaunchEvalError> {
             known: MODEL_VERSION,
         });
     }
-    let mut node_packages: Vec<(String, String)> = doc["structure"]["nodes"]
+    let scopes = &doc["structure"]["scopes"];
+    let mut node_packages: Vec<NodePackage> = doc["structure"]["nodes"]
         .as_mapping()
         .into_iter()
         .flatten()
         .filter_map(|(fqn, node)| {
-            Some((node["pkg"].as_str()?.to_owned(), fqn.as_str()?.to_owned()))
+            Some(NodePackage {
+                package: node["pkg"].as_str()?.to_owned(),
+                fqn: fqn.as_str()?.to_owned(),
+                started_by: started_by(node, scopes),
+            })
         })
         .collect();
     node_packages.sort();
@@ -272,11 +306,24 @@ mod tests {
     #[test]
     fn reads_node_packages_from_the_model() {
         let eval = read_model(&fixture_path("launch_eval/system_model.yaml")).unwrap();
+        let node = |package: &str, fqn: &str, started_by: Option<&str>| NodePackage {
+            package: package.into(),
+            fqn: fqn.into(),
+            started_by: started_by.map(Into::into),
+        };
         assert_eq!(
             eval.node_packages,
             vec![
-                ("lidar_driver".to_owned(), "/sensing/lidar".to_owned()),
-                ("path_smoother".to_owned(), "/planning/smoother".to_owned()),
+                node(
+                    "lidar_driver",
+                    "/sensing/lidar",
+                    Some("launch/bringup.launch.xml:7")
+                ),
+                node(
+                    "path_smoother",
+                    "/planning/smoother",
+                    Some("tier4_planning_launch/planning.launch.xml:249")
+                ),
             ]
         );
     }

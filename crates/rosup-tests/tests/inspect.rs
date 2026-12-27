@@ -505,14 +505,18 @@ fn check_launch_reports_from_the_play_launch_report() {
 fn check_launch_checks_node_packages_of_a_complete_tree() {
     let te = TestEnv::new();
     let dir = launch_ws();
-    let model = "meta:\n  version: 7\nstructure:\n  nodes:\n    /a:\n      pkg: my_launch\n      exec: x\n    \
-                 /b:\n      pkg: ghost_pkg\n      plugin: ghost::Node\n      container: /c\n";
+    let model = "meta:\n  version: 7\nstructure:\n  scopes:\n    up/top.launch.xml:\n      package: up\n      \
+                 file: top.launch.xml\n  nodes:\n    /a:\n      pkg: my_launch\n      exec: x\n    \
+                 /b:\n      pkg: ghost_pkg\n      plugin: ghost::Node\n      container: /c\n      \
+                 scope: up/top.launch.xml\n      origin: {file: x/top.launch.xml, line: 9}\n";
     te.cmd(dir.path())
         .env("FAKE_PLAY_LAUNCH_MODEL", model)
         .args(["check", "--launch", "my_launch", "planning.launch.xml"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("ghost_pkg  package of node /b"));
+        .stderr(predicate::str::contains(
+            "ghost_pkg  package of node /b, started by up/top.launch.xml:9",
+        ));
 
     let model =
         "meta:\n  version: 7\nstructure:\n  nodes:\n    /a:\n      pkg: my_launch\n      exec: x\n";

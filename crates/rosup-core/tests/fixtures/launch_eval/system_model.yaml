@@ -1,11 +1,21 @@
 meta:
   version: 7
 structure:
+  scopes:
+    bringup.launch.xml:
+      file: bringup.launch.xml
+    tier4_planning_launch/planning.launch.xml:
+      package: tier4_planning_launch
+      file: planning.launch.xml
   nodes:
     /sensing/lidar:
       pkg: lidar_driver
       exec: driver
+      scope: bringup.launch.xml
+      origin: {file: launch/bringup.launch.xml, line: 7}
     /planning/smoother:
       pkg: path_smoother
       plugin: path_smoother::ElasticBandSmoother
       container: /planning/container
+      scope: tier4_planning_launch/planning.launch.xml
+      origin: {file: /opt/x/share/tier4_planning_launch/launch/planning.launch.xml, line: 249}

@@ -344,13 +344,19 @@ fn check_launch(
         }
     }
     // Nodes whose own package will not be there.
-    for (pkg, fqn) in &eval.node_packages {
+    for node in &eval.node_packages {
+        let pkg = &node.package;
         if !members.contains(pkg)
             && !locked.contains(pkg)
             && !installed(pkg)
             && !missing.iter().any(|(m, _)| m == pkg)
         {
-            missing.push((pkg.clone(), format!("package of node {fqn}")));
+            let by = node
+                .started_by
+                .as_deref()
+                .map(|s| format!(", started by {s}"))
+                .unwrap_or_default();
+            missing.push((pkg.clone(), format!("package of node {}{by}", node.fqn)));
         }
     }
     let width = missing
