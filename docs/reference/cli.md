@@ -548,7 +548,7 @@ rosup source remove my-nav2
 Find packages that launch files, xacro and URDF files name but that will
 not be there at launch. Scans the workspace packages and the fetched source
 dependencies (`launch/` directories, `*.launch*`, `*.xacro`, `*.urdf`; not
-`test/`, `example(s)/`, `deprecated/` or `doc(s)/`, not files named
+`test/`, `example(s)/`, `sample(s)/`, `deprecated/` or `doc(s)/`, not files named
 `example*`, and not comments or Python docstrings) for `$(find pkg)`, `$(find-pkg-share pkg)`, `$(find-pkg-prefix
 pkg)`, `pkg="…"` / `package="…"` (XML), `pkg:` / `package:` (YAML), and
 `FindPackageShare('pkg')`, `get_package_share_directory('pkg')`,

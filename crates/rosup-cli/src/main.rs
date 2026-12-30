@@ -1220,7 +1220,8 @@ Add to your PowerShell profile ($PROFILE):
 static INHERIT_ENV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `-v` was given.
-static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static VERBOSE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Which layers of the project environment a command needs
 /// (`docs/dev/design/build-environment.md`).
@@ -1597,7 +1598,7 @@ fn cmd_init(
         );
     }
     if result.gitignore_updated {
-        println!("Added .rosup/ to .gitignore");
+        println!("Updated .gitignore");
     }
     if result.profile_dirs {
         println!(

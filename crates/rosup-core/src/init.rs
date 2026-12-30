@@ -28,7 +28,9 @@ pub struct InitResult {
     pub mode: InitMode,
     /// `[workspace] base-paths` written ([`suggest_base_paths`]).
     pub base_paths: Vec<String>,
-    /// `.rosup/` was added to `.gitignore`.
+    /// `.gitignore` was changed: `.rosup/`, and in a single-package project
+    /// the build outputs (`/build/`, `/install/`, `/log/`), which sit inside
+    /// the package's source.
     pub gitignore_updated: bool,
     /// `[build] profile-dirs = true` was written.
     pub profile_dirs: bool,
@@ -98,7 +100,12 @@ pub fn init(
         source: e,
     })?;
 
-    let gitignore_updated = update_gitignore(dir)?;
+    let entries: &[&str] = if mode == InitMode::Package {
+        &[".rosup/", "/build/", "/install/", "/log/"]
+    } else {
+        &[".rosup/"]
+    };
+    let gitignore_updated = update_gitignore(dir, entries)?;
     let profile_dirs = content.contains("\nprofile-dirs = true\n");
 
     Ok(InitResult {
@@ -377,36 +384,36 @@ pub fn string_array(values: &[String]) -> toml_edit::Array {
 
 // ── gitignore helper ───────────────────────────────────────────────────────────
 
-/// Ensure `.rosup/` is listed in `<dir>/.gitignore`, appending if necessary.
-/// True when the file was changed.
-fn update_gitignore(dir: &Path) -> Result<bool, InitError> {
+/// Ensure each of `entries` is listed in `<dir>/.gitignore`, appending the
+/// missing ones. True when the file was changed.
+fn update_gitignore(dir: &Path, entries: &[&str]) -> Result<bool, InitError> {
     let gitignore = dir.join(".gitignore");
-    let entry = ".rosup/";
-
-    if gitignore.exists() {
-        let content = std::fs::read_to_string(&gitignore).map_err(|e| InitError::Io {
+    let content = if gitignore.exists() {
+        std::fs::read_to_string(&gitignore).map_err(|e| InitError::Io {
             path: gitignore.clone(),
             source: e,
-        })?;
-        if content
-            .lines()
-            .any(|l| l.trim() == ".rosup" || l.trim() == ".rosup/")
-        {
-            return Ok(false);
-        }
-        let separator = if content.ends_with('\n') { "" } else { "\n" };
-        let new_content = format!("{content}{separator}{entry}\n");
-        std::fs::write(&gitignore, new_content).map_err(|e| InitError::Io {
-            path: gitignore,
-            source: e,
-        })?;
+        })?
     } else {
-        std::fs::write(&gitignore, format!("{entry}\n")).map_err(|e| InitError::Io {
-            path: gitignore,
-            source: e,
-        })?;
+        String::new()
+    };
+    let listed = |entry: &str| {
+        let bare = entry.trim_matches('/');
+        content.lines().any(|l| l.trim().trim_matches('/') == bare)
+    };
+    let missing: Vec<&str> = entries.iter().copied().filter(|e| !listed(e)).collect();
+    if missing.is_empty() {
+        return Ok(false);
     }
-
+    let separator = if content.is_empty() || content.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let new_content = format!("{content}{separator}{}\n", missing.join("\n"));
+    std::fs::write(&gitignore, new_content).map_err(|e| InitError::Io {
+        path: gitignore,
+        source: e,
+    })?;
     Ok(true)
 }
 

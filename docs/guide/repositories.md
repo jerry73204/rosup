@@ -167,7 +167,7 @@ error: 2 package(s) referenced at launch time will not be there:
 
 For one launch you run, `rosup check --launch <pkg> <file> [arg:=value]...`
 evaluates it with [play_launch](https://pypi.org/project/play_launch/)
-(`pip install play_launch`) instead of scanning, so launch arguments, plain
+(`pipx install play_launch`) instead of scanning, so launch arguments, plain
 Python `if`s and conditions across included files are taken into account.
 
 Packages that only optional parts of a launch need (behind `if=` /

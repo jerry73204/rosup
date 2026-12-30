@@ -79,7 +79,10 @@ fn init_adds_gitignore_entry() {
         .success();
 
     let gitignore = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
-    assert!(gitignore.lines().any(|l| l.trim() == ".rosup/"));
+    // A single package's build outputs sit inside its source.
+    for entry in [".rosup/", "/build/", "/install/", "/log/"] {
+        assert!(gitignore.lines().any(|l| l.trim() == entry), "{entry}");
+    }
 }
 
 #[test]

@@ -457,3 +457,28 @@ fn identical_stderr_is_shown_once() {
     );
     assert_eq!(stderr.matches("'s\n").count(), 3, "{stderr}");
 }
+
+/// A failing test does not skip the tests of its dependents: tests do not
+/// depend on each other's results (velodyne, real-world check F3).
+#[test]
+fn a_failing_test_does_not_skip_dependents_tests() {
+    let ws = workspace();
+    let te = TestEnv::new();
+    te.cmd(ws.path())
+        .args(["build", "--native", "--no-resolve"])
+        .assert()
+        .success();
+    clear_log(&te);
+    te.cmd(ws.path())
+        .env("FAKE_TASK_FAIL", "b")
+        .args(["test", "--native", "--no-resolve", "--continue-on-error"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("a dependency failed").not());
+    let tested: Vec<String> = echo_task_runs(te.log.path())
+        .into_iter()
+        .filter(|(verb, _)| verb == "test")
+        .map(|(_, req)| req["package"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(tested.contains(&"c".to_owned()), "{tested:?}");
+}

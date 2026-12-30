@@ -124,9 +124,12 @@ fn cmake_env(env: &HashMap<String, String>) -> HashMap<String, String> {
     env
 }
 
-/// colcon-cmake's make arguments: `-- -j<N> -l<N>` with N the usable CPU
-/// count (the load limit keeps parallel package builds from
-/// oversubscribing), unless `MAKEFLAGS` already sets jobs or a load limit.
+/// colcon-cmake's make arguments: `-- -j<N> -l<M>`, unless `MAKEFLAGS`
+/// already sets jobs or a load limit. N is the usable CPU count (a
+/// container's CPU quota included); the load limit keeps parallel package
+/// builds from oversubscribing. M is the host's online CPU count, not N:
+/// the load average make compares against is host-wide, so in a container
+/// limited to 16 of 80 CPUs on a busy host `-l16` holds make to one job.
 fn make_job_args(env: &HashMap<String, String>) -> Vec<String> {
     let makeflags = env.get("MAKEFLAGS").map(String::as_str).unwrap_or("");
     let sets_jobs = makeflags.split_whitespace().any(|f| {
@@ -142,7 +145,29 @@ fn make_job_args(env: &HashMap<String, String>) -> Vec<String> {
     let Ok(jobs) = std::thread::available_parallelism() else {
         return Vec::new();
     };
-    vec!["--".into(), format!("-j{jobs}"), format!("-l{jobs}")]
+    let load = online_cpus().unwrap_or(jobs.get()).max(jobs.get());
+    vec!["--".into(), format!("-j{jobs}"), format!("-l{load}")]
+}
+
+/// The host's online CPUs (`/sys/devices/system/cpu/online`, e.g. `0-79` or
+/// `0-3,8-11`), which the load average is measured against.
+fn online_cpus() -> Option<usize> {
+    let text = std::fs::read_to_string("/sys/devices/system/cpu/online").ok()?;
+    parse_cpu_list(text.trim())
+}
+
+fn parse_cpu_list(list: &str) -> Option<usize> {
+    let mut n = 0;
+    for part in list.split(',').filter(|p| !p.is_empty()) {
+        n += match part.split_once('-') {
+            Some((a, b)) => b.parse::<usize>().ok()? + 1 - a.parse::<usize>().ok()?,
+            None => {
+                part.parse::<usize>().ok()?;
+                1
+            }
+        };
+    }
+    (n > 0).then_some(n)
 }
 
 /// The arguments of the last successful configure, one per line.
@@ -437,9 +462,10 @@ mod tests {
     #[test]
     fn make_job_args_follow_colcon_unless_makeflags_set_them() {
         let jobs = std::thread::available_parallelism().unwrap();
+        let load = online_cpus().unwrap_or(jobs.get()).max(jobs.get());
         assert_eq!(
             make_job_args(&HashMap::new()),
-            ["--".to_owned(), format!("-j{jobs}"), format!("-l{jobs}")]
+            ["--".to_owned(), format!("-j{jobs}"), format!("-l{load}")]
         );
         for flags in ["-j4", "j", "--jobs=2", "-l8", "--load-average 3", "-k -j"] {
             let env = HashMap::from([("MAKEFLAGS".to_owned(), flags.to_owned())]);
@@ -447,6 +473,14 @@ mod tests {
         }
         let env = HashMap::from([("MAKEFLAGS".to_owned(), "-k --silent".to_owned())]);
         assert_eq!(make_job_args(&env).len(), 3);
+    }
+
+    #[test]
+    fn the_load_limit_counts_the_hosts_online_cpus() {
+        assert_eq!(parse_cpu_list("0-79"), Some(80));
+        assert_eq!(parse_cpu_list("0-3,8-11"), Some(8));
+        assert_eq!(parse_cpu_list("0"), Some(1));
+        assert_eq!(parse_cpu_list("x"), None);
     }
 
     #[test]

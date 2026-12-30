@@ -79,8 +79,8 @@ fn collect_files(root: &Path, dir: &Path, in_launch: bool, out: &mut Vec<PathBuf
             continue;
         };
         if kind.is_dir() {
-            // Tests, examples and deprecated files are not what a launch
-            // of the package runs.
+            // Tests, examples, samples and deprecated files are not what a
+            // launch of the package runs.
             if name.starts_with('.')
                 || matches!(
                     name.as_str(),
@@ -89,6 +89,8 @@ fn collect_files(root: &Path, dir: &Path, in_launch: bool, out: &mut Vec<PathBuf
                         | "build"
                         | "example"
                         | "examples"
+                        | "sample"
+                        | "samples"
                         | "deprecated"
                         | "doc"
                         | "docs"

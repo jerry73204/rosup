@@ -10,7 +10,8 @@
 //!   packages and source them in topological order
 //! - `_local_setup_util_sh.py` — colcon's Python helper (shipped verbatim)
 //! - `.colcon_install_layout` — "isolated"
-//! - `COLCON_IGNORE` — empty marker to prevent workspace scanning
+//! - `COLCON_IGNORE`, `AMENT_IGNORE` — empty markers to prevent workspace
+//!   scanning (and the ament linters' file crawl)
 
 use std::path::Path;
 
@@ -71,6 +72,7 @@ pub fn generate_install_scripts_with_layout(
         if merged { "merged\n" } else { "isolated\n" },
     )?;
     write_file(&install_dir.join("COLCON_IGNORE"), "")?;
+    write_file(&install_dir.join("AMENT_IGNORE"), "")?;
 
     Ok(())
 }
@@ -687,6 +689,7 @@ mod tests {
         assert!(tmp.path().join("_local_setup_util_sh.py").exists());
         assert!(tmp.path().join(".colcon_install_layout").exists());
         assert!(tmp.path().join("COLCON_IGNORE").exists());
+        assert!(tmp.path().join("AMENT_IGNORE").exists());
     }
 
     #[test]

@@ -258,8 +258,21 @@ pub fn cmd_check(launch: Option<Vec<String>>) -> Result<()> {
                     .filter(|(_, c)| *c == cond)
                     .map(|(w, _)| w)
                     .collect();
+                // `-v` lists every reference, one per line.
+                if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) && shown.len() > 1 {
+                    let pad = " ".repeat(width + 4);
+                    let rest: Vec<String> = shown[1..]
+                        .iter()
+                        .map(|w| format!("\n{pad}referenced by {w}"))
+                        .collect();
+                    return format!(
+                        "  {pkg:width$}  referenced by {}{}",
+                        shown[0],
+                        rest.concat()
+                    );
+                }
                 let more = if shown.len() > 1 {
-                    format!(" and {} more", shown.len() - 1)
+                    format!(" and {} more (-v lists them)", shown.len() - 1)
                 } else {
                     String::new()
                 };
@@ -278,8 +291,10 @@ pub fn cmd_check(launch: Option<Vec<String>>) -> Result<()> {
     if always.is_empty() {
         println!(
             "Every package that is always needed at launch time is available \
-             ({} packages, {files} files with references).",
-            scanned.len()
+             ({} package{}, {files} file{} with references).",
+            scanned.len(),
+            if scanned.len() == 1 { "" } else { "s" },
+            if files == 1 { "" } else { "s" }
         );
         return Ok(());
     }

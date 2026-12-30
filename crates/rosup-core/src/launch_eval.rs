@@ -26,8 +26,9 @@ const MODEL_VERSION: u64 = 8;
 #[derive(Debug, Error)]
 pub enum LaunchEvalError {
     #[error(
-        "no launch resolver found: install play_launch (`pip install play_launch`) or put \
-         ros-launch-resolve on PATH, or set ROSUP_LAUNCH_RESOLVER"
+        "no launch resolver found: install play_launch (`pipx install play_launch`, or \
+         `pip install play_launch` in a virtual environment) or put ros-launch-resolve on \
+         PATH, or set ROSUP_LAUNCH_RESOLVER"
     )]
     NoResolver,
     #[error("failed to run {}: {source}", tool.display())]

@@ -175,6 +175,20 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
         return Err(EngineError::NothingSelected);
     }
     let selected_names: Vec<String> = selected.iter().map(|n| n.name.clone()).collect();
+    // Tests of one package do not need another's to pass (colcon test runs
+    // them all): a failing test must not skip its dependents' tests.
+    let selected = if verb == Verb::Test {
+        selected
+            .into_iter()
+            .map(|mut n| {
+                n.build_deps.clear();
+                n.all_deps.clear();
+                n
+            })
+            .collect()
+    } else {
+        selected
+    };
     let mut graph = BuildGraph::new(selected)?;
 
     let workers = opts.profile.parallel_jobs.unwrap_or_else(|| {
@@ -359,6 +373,7 @@ impl RunLogs {
     fn create(&self) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(&self.root)?;
         std::fs::write(self.root.join("COLCON_IGNORE"), "")?;
+        std::fs::write(self.root.join("AMENT_IGNORE"), "")?;
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
@@ -543,11 +558,14 @@ fn write_install_scripts(opts: &EngineOptions<'_>) -> Result<(), EngineError> {
 /// Keep package scans (colcon's and rosdep's) out of the output
 /// directories. Done before anything is built, so that it also holds during
 /// a build and after an interrupted one: installed `package.xml` files would
-/// otherwise count as second copies of the packages.
+/// otherwise count as second copies of the packages. `AMENT_IGNORE` keeps
+/// the ament linters' file crawl out too: in a single-package project the
+/// output directories sit inside the package's source.
 fn mark_output_dirs(opts: &EngineOptions<'_>) -> Result<(), EngineError> {
     for dir in [opts.build_base(), opts.install_base()] {
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(dir.join("COLCON_IGNORE"), ""))
+            .and_then(|()| std::fs::write(dir.join("AMENT_IGNORE"), ""))
             .map_err(|e| EngineError::InstallScripts(e.to_string()))?;
     }
     Ok(())
