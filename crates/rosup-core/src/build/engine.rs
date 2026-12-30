@@ -522,6 +522,7 @@ fn build_one(
         node.build_type.as_deref().unwrap_or("")
     ));
     config.push(format!("merge_install:{}", opts.merge_install));
+    config.push(format!("layout:{}", super::post_install::LAYOUT_VERSION));
     config.extend(ctx.cargo_args.iter().map(|a| format!("cargo:{a}")));
     // Switching overlays or source dependencies changes what the package
     // builds against: rebuild it (#6).

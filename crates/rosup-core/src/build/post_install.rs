@@ -58,6 +58,12 @@ pub struct ExtraHook {
     pub suffix: String,
 }
 
+/// Version of what post-install writes. Bump it when the hooks change, so
+/// installs (cached dependencies and workspace packages) made by an older
+/// rosup are built again: 2 added `lib/cmake/<pkg>` configs, 3 `colcon.pkg`
+/// hooks.
+pub const LAYOUT_VERSION: &str = "3";
+
 /// Run colcon post-install for a single package.
 ///
 /// Call this AFTER cmake install (or the Python install) completes. It
@@ -140,16 +146,19 @@ enum Entry {
     Extra(String),
 }
 
-/// The `"hooks"` of `<source>/colcon.pkg` (JSON), if any.
+/// The `"hooks"` of `<source>/colcon.pkg`, if any. Read as YAML, which
+/// also takes the JSON-with-trailing-commas real files have
+/// (ur_client_library's).
 fn colcon_pkg_hooks(source: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(source.join("colcon.pkg")) else {
         return Vec::new();
     };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        tracing::warn!("{}: cannot read colcon.pkg", source.display());
         return Vec::new();
     };
-    json["hooks"]
-        .as_array()
+    doc["hooks"]
+        .as_sequence()
         .into_iter()
         .flatten()
         .filter_map(|h| h.as_str().map(str::to_owned))
@@ -730,8 +739,9 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(
             src.join("colcon.pkg"),
+            // A trailing comma, as in ur_client_library's.
             r#"{"hooks": ["share/my_pkg/environment/ament_prefix_path.sh",
-                         "share/my_pkg/environment/ament_prefix_path.dsv"]}"#,
+                         "share/my_pkg/environment/ament_prefix_path.dsv",]}"#,
         )
         .unwrap();
         post_install_with_source(&root, "my_pkg", &[], &[], Some(&src)).unwrap();

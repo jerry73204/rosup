@@ -553,6 +553,10 @@ fn build_record(
     let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
 
     let mut h = Sha256::new();
+    // What rosup writes into an install besides the build's own output
+    // (colcon hooks): artifacts from an older layout are built again.
+    h.update(crate::build::post_install::LAYOUT_VERSION.as_bytes());
+    h.update(b"\0");
     for part in [opts.distro, &node.name, &source, &target, &build_type] {
         h.update(part.as_bytes());
         h.update(b"\0");
