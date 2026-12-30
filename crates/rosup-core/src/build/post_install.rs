@@ -78,6 +78,20 @@ pub fn post_install(
     runtime_deps: &[String],
     extra_hooks: &[ExtraHook],
 ) -> Result<(), PostInstallError> {
+    post_install_with_source(install_base, pkg_name, runtime_deps, extra_hooks, None)
+}
+
+/// [`post_install`], plus the `"hooks"` a package's `colcon.pkg` in
+/// `source` lists (paths relative to the install prefix, e.g.
+/// `share/<pkg>/environment/ament_prefix_path.sh`), which colcon sources
+/// from `package.dsv` / `package.sh` after its own hooks.
+pub fn post_install_with_source(
+    install_base: &Path,
+    pkg_name: &str,
+    runtime_deps: &[String],
+    extra_hooks: &[ExtraHook],
+    source: Option<&Path>,
+) -> Result<(), PostInstallError> {
     let mut entries = generate_colcon_hooks(install_base, pkg_name, extra_hooks)?;
     if install_base
         .join("share")
@@ -86,6 +100,9 @@ pub fn post_install(
         .exists()
     {
         entries.push(Entry::LocalSetup);
+    }
+    for hook in source.map(colcon_pkg_hooks).unwrap_or_default() {
+        entries.push(Entry::Extra(hook));
     }
     write_package_dsv(install_base, pkg_name, &entries)?;
     write_package_shell_scripts(install_base, pkg_name, &entries)?;
@@ -119,6 +136,24 @@ enum Entry {
     Hook(String),
     /// `share/<pkg>/local_setup.{bash,dsv,sh,zsh}` (ament packages).
     LocalSetup,
+    /// A `colcon.pkg` hook, relative to the prefix.
+    Extra(String),
+}
+
+/// The `"hooks"` of `<source>/colcon.pkg` (JSON), if any.
+fn colcon_pkg_hooks(source: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(source.join("colcon.pkg")) else {
+        return Vec::new();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    json["hooks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Generate colcon hook scripts in `share/<name>/hook/` for what the
@@ -311,6 +346,7 @@ fn write_package_dsv(
                     lines.push(format!("source;share/{pkg_name}/local_setup.{ext}"));
                 }
             }
+            Entry::Extra(path) => lines.push(format!("source;{path}")),
         }
     }
     let path = install_base
@@ -506,12 +542,17 @@ fn write_package_shell_scripts(
     // Build the hook source lines for package.sh
     let hook_sources: String = entries
         .iter()
-        .map(|e| {
+        .filter_map(|e| {
             let rel = match e {
                 Entry::Hook(name) => format!("share/{pkg_name}/hook/{name}.sh"),
                 Entry::LocalSetup => format!("share/{pkg_name}/local_setup.sh"),
+                // Only shell hooks are sourced by package.sh.
+                Entry::Extra(path) if path.ends_with(".sh") => path.clone(),
+                Entry::Extra(_) => return None,
             };
-            format!("_colcon_package_sh_source_script \"$COLCON_CURRENT_PREFIX/{rel}\"")
+            Some(format!(
+                "_colcon_package_sh_source_script \"$COLCON_CURRENT_PREFIX/{rel}\""
+            ))
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -554,40 +595,34 @@ fn write_package_shell_scripts(
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
+/// A CMake package config anywhere CMake's `find_package` looks under the
+/// prefix: `share/<pkg>/cmake/`, `lib/cmake/<pkg>/`,
+/// `lib/<arch>/cmake/<pkg>/` and the like (a few levels below `share/` and
+/// `lib/`), as colcon-cmake's CMAKE_PREFIX_PATH hook finds it.
 fn has_cmake_config(install_base: &Path) -> bool {
-    let walk = |dir: &Path| -> bool {
-        if !dir.exists() {
+    fn walk(dir: &Path, depth: usize) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             return false;
-        }
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.ends_with("Config.cmake") || name.ends_with("-config.cmake") {
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth > 0 && walk(&path, depth - 1) {
                     return true;
                 }
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with("Config.cmake") || name.ends_with("-config.cmake") {
+                return true;
             }
         }
         false
-    };
-    // Check share/<pkg>/cmake/ and lib/cmake/
-    for subdir in ["share", "lib"] {
-        let cmake_dir = install_base.join(subdir);
-        if cmake_dir.exists() {
-            for entry in std::fs::read_dir(&cmake_dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                if entry.path().is_dir()
-                    && (walk(&entry.path()) || walk(&entry.path().join("cmake")))
-                {
-                    return true;
-                }
-            }
-        }
     }
-    false
+    ["share", "lib", "lib64"]
+        .iter()
+        .any(|d| walk(&install_base.join(d), 3))
 }
 
 #[cfg(test)]
@@ -679,6 +714,33 @@ mod tests {
         assert!(sh.contains("_colcon_prepend_unique_value()"));
         assert!(sh.contains("share/my_pkg/hook/path.sh"));
         assert!(read(&tmp, "share/my_pkg/package.bash").contains("share/my_pkg/package.sh"));
+    }
+
+    #[test]
+    fn lib_cmake_config_and_colcon_pkg_hooks() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("install");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(root.join("lib/cmake/ur_client_library")).unwrap();
+        std::fs::write(
+            root.join("lib/cmake/ur_client_library/ur_client_libraryConfig.cmake"),
+            "",
+        )
+        .unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("colcon.pkg"),
+            r#"{"hooks": ["share/my_pkg/environment/ament_prefix_path.sh",
+                         "share/my_pkg/environment/ament_prefix_path.dsv"]}"#,
+        )
+        .unwrap();
+        post_install_with_source(&root, "my_pkg", &[], &[], Some(&src)).unwrap();
+        let dsv = std::fs::read_to_string(root.join("share/my_pkg/package.dsv")).unwrap();
+        assert!(dsv.contains("hook/cmake_prefix_path.dsv"), "{dsv}");
+        assert!(dsv.contains("source;share/my_pkg/environment/ament_prefix_path.dsv"));
+        let sh = std::fs::read_to_string(root.join("share/my_pkg/package.sh")).unwrap();
+        assert!(sh.contains("share/my_pkg/environment/ament_prefix_path.sh"));
+        assert!(!sh.contains("ament_prefix_path.dsv"));
     }
 
     #[test]

@@ -504,3 +504,54 @@ fn a_leftover_install_of_a_removed_member_is_reported() {
         .stderr(predicate::str::contains("no longer in the workspace: d."))
         .stderr(predicate::str::contains("rosup clean -p d"));
 }
+
+/// The compiler job count does not change what is built: a different
+/// `--compile-jobs` leaves packages up to date (MoveIt's 14-minute
+/// dependency build, real-world check A2).
+#[test]
+fn compile_jobs_do_not_rebuild() {
+    let ws = workspace();
+    let te = TestEnv::new();
+    te.cmd(ws.path())
+        .args(["build", "--native", "--no-resolve"])
+        .assert()
+        .success();
+    clear_log(&te);
+    te.cmd(ws.path())
+        .args(["build", "--native", "--no-resolve", "--compile-jobs", "3"])
+        .assert()
+        .success();
+    assert!(built(&te).is_empty(), "{:?}", built(&te));
+}
+
+/// `--retest-until-pass N` runs a failing package's tests up to N more
+/// times with the native engine (real-world check A4).
+#[test]
+fn native_test_retests_until_pass() {
+    let ws = workspace();
+    let te = TestEnv::new();
+    te.cmd(ws.path())
+        .args(["build", "--native", "--no-resolve", "-p", "a"])
+        .assert()
+        .success();
+    clear_log(&te);
+    te.cmd(ws.path())
+        .env("FAKE_TASK_FAIL", "a")
+        .args([
+            "test",
+            "--native",
+            "--no-resolve",
+            "-p",
+            "a",
+            "--retest-until-pass",
+            "2",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("attempt 3 of 3"));
+    let tests = echo_task_runs(te.log.path())
+        .into_iter()
+        .filter(|(verb, _)| verb == "test")
+        .count();
+    assert_eq!(tests, 3);
+}

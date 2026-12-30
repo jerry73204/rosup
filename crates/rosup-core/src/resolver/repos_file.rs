@@ -58,7 +58,25 @@ pub struct ReposFile {
 
 #[derive(Deserialize)]
 struct RawReposFile {
+    #[serde(default, deserialize_with = "repositories_or_empty")]
     repositories: HashMap<String, RawRepoEntry>,
+}
+
+/// `repositories:` as a map, or empty: `[]`, `{}` or nothing, which vcs
+/// accepts (the UR driver's `-not-released.humble.repos` is `[]`).
+fn repositories_or_empty<'de, D>(d: D) -> Result<HashMap<String, RawRepoEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    match serde_yaml::Value::deserialize(d)? {
+        serde_yaml::Value::Null => Ok(HashMap::new()),
+        serde_yaml::Value::Sequence(s) if s.is_empty() => Ok(HashMap::new()),
+        v @ serde_yaml::Value::Mapping(_) => serde_yaml::from_value(v).map_err(D::Error::custom),
+        _ => Err(D::Error::custom(
+            "`repositories` must be a map of path to {type, url, version}",
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -135,6 +153,20 @@ repositories:
             .unwrap();
         assert_eq!(file.name, "autoware");
         assert_eq!(file.repos.len(), 4);
+    }
+
+    #[test]
+    fn an_empty_repos_file_is_accepted() {
+        for yaml in [
+            "repositories: []\n",
+            "repositories: {}\n",
+            "repositories:\n",
+            "{}\n",
+        ] {
+            let file = ReposFile::parse_str(yaml, "x", &PathBuf::from("x.repos")).unwrap();
+            assert!(file.repos.is_empty(), "{yaml}");
+        }
+        assert!(ReposFile::parse_str("repositories: [1]\n", "x", &PathBuf::from("x")).is_err());
     }
 
     #[test]

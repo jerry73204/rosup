@@ -132,6 +132,7 @@ pub fn status(cmd: &mut Command, label: &str, stdin: Option<&[u8]>) -> std::io::
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
+    die_with_parent(cmd);
     let mut child = cmd.spawn()?;
     std::thread::scope(|scope| {
         if let Some(log) = &log {
@@ -149,6 +150,28 @@ pub fn status(cmd: &mut Command, label: &str, stdin: Option<&[u8]>) -> std::io::
         }
         child.wait()
     })
+}
+
+/// A build or test step ends when rosup does: when rosup is killed (a
+/// signal sent to it alone, as `timeout` or a CI runner sends), the
+/// command gets SIGTERM instead of running on, reparented to init, into
+/// the next run (ctest, launch tests, `cmake --build`).
+fn die_with_parent(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: prctl is async-signal-safe and only touches this child.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
 }
 
 fn copy(mut from: impl Read, own: &Mutex<File>, combined: &Mutex<File>, is_stderr: bool) {

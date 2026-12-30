@@ -161,7 +161,10 @@ fn walk_dir(dir: &Path, base: &Path, entries: &mut BTreeMap<String, String>) {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with('.') {
+        // Hidden files, and Python's bytecode caches: running a package's
+        // tests writes `__pycache__/` into its source, which is no change
+        // to rebuild for.
+        if name.starts_with('.') || name == "__pycache__" || name.ends_with(".pyc") {
             continue;
         }
         if path.is_dir() {
@@ -382,6 +385,21 @@ mod tests {
         let fp2 = Fingerprint::compute(&inputs);
 
         assert_ne!(fp1.source_hash, fp2.source_hash);
+    }
+
+    #[test]
+    fn python_bytecode_caches_are_not_a_change() {
+        let tmp = TempDir::new().unwrap();
+        make_test_package(tmp.path());
+        let inputs = make_inputs(tmp.path());
+
+        let fp1 = Fingerprint::compute(&inputs);
+        std::fs::create_dir_all(tmp.path().join("test/__pycache__")).unwrap();
+        std::fs::write(tmp.path().join("test/__pycache__/t.cpython-310.pyc"), "x").unwrap();
+        std::fs::write(tmp.path().join("mod.pyc"), "x").unwrap();
+        let fp2 = Fingerprint::compute(&inputs);
+
+        assert_eq!(fp1.source_hash, fp2.source_hash);
     }
 
     #[test]

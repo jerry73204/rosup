@@ -35,6 +35,12 @@ pub const DEFAULT_PROFILE: &str = "dev";
 /// Profile used for external dependencies.
 pub const DEPS_PROFILE: &str = "deps";
 
+/// Environment variables that set build parallelism only (`--compile-jobs`),
+/// left out of build hashes and fingerprints: they do not change the result.
+pub fn is_parallelism_var(name: &str) -> bool {
+    matches!(name, "CMAKE_BUILD_PARALLEL_LEVEL")
+}
+
 /// File in `install/` naming the profile the forwarding setup scripts
 /// point to (the last one built).
 pub const CURRENT_PROFILE_FILE: &str = ".rosup_profile";

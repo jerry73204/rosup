@@ -116,8 +116,14 @@ impl BuildTask for SubprocessTask {
             })?;
         }
         self.run(ctx, "build")?;
-        post_install::post_install(&ctx.install_base, &ctx.pkg_name, &ctx.runtime_deps, &[])
-            .map_err(|e| TaskError::Other(e.to_string()))
+        post_install::post_install_with_source(
+            &ctx.install_base,
+            &ctx.pkg_name,
+            &ctx.runtime_deps,
+            &[],
+            Some(&ctx.source_path),
+        )
+        .map_err(|e| TaskError::Other(e.to_string()))
     }
 
     fn test(&self, ctx: &BuildContext) -> Result<(), TaskError> {

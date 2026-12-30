@@ -2394,7 +2394,7 @@ fn cmd_resolve(dry_run: bool, check: bool, opts: ResolveOpts, install: ResolveAr
             let state = match &dep.method {
                 ResolutionMethod::WorkspaceMember | ResolutionMethod::Ament => "",
                 _ if missing.resolved.iter().any(|d| d.name == dep.name) => "",
-                ResolutionMethod::Binary { .. } => " (installed)",
+                ResolutionMethod::Binary { .. } => " (already installed)",
                 _ => " (fetched)",
             };
             println!("would resolve {}: {}{state}", dep.name, format_dep(dep));
@@ -2931,6 +2931,7 @@ fn native_options<'a>(
         merge_install: engine.merge_install,
         on_error: engine.on_error(),
         blocked: Vec::new(),
+        retest_until_pass: 0,
     })
 }
 
@@ -2957,7 +2958,8 @@ fn cmd_test(
                     .then(|| profile::current_profile(&project.root))
                     .flatten()
             }),
-            jobs,
+            // `-j`, else `[test] parallel-jobs`, else the profile's.
+            jobs: jobs.or(project.config.test.parallel_jobs),
             ..profile::Selection::default()
         },
     )?;
@@ -2981,13 +2983,17 @@ fn cmd_test(
         .excluded_package_names()
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if engine.engine(&project) == rosup_core::config::BuildEngine::Native {
-        let opts = native_options(
+        let mut opts = native_options(
             &project,
             &build_profile,
             overlay_env,
             &engine,
             selection_filter(&packages, false),
         )?;
+        // CLI flag wins over `[test] retest-until-pass` in rosup.toml.
+        opts.retest_until_pass = retest_until_pass
+            .or(project.config.test.retest_until_pass)
+            .unwrap_or(0);
         rosup_core::build::engine::test(&opts).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
         return Ok(());
     }

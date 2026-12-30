@@ -566,7 +566,12 @@ fn build_record(
         h.update(a.as_bytes());
         h.update(b"\0");
     }
-    for (k, v) in env.iter().chain(dependencies.iter()) {
+    // The compiler job count does not change what is built.
+    let hashed_env: BTreeMap<_, _> = env
+        .iter()
+        .filter(|(k, _)| !crate::profile::is_parallelism_var(k))
+        .collect();
+    for (k, v) in hashed_env.into_iter().chain(dependencies.iter()) {
         h.update(k.as_bytes());
         h.update(b"=");
         h.update(v.as_bytes());

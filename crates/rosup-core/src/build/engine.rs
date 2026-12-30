@@ -55,6 +55,8 @@ pub struct EngineOptions<'a> {
     /// Packages left out because a dependency outside the workspace did not
     /// build, each with that dependency: counted as skipped in the summary.
     pub blocked: Vec<(String, String)>,
+    /// Testing: run a package's failing tests again, up to this many times.
+    pub retest_until_pass: usize,
 }
 
 impl EngineOptions<'_> {
@@ -218,7 +220,20 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
                     return Err(not_built(opts, &node.name));
                 }
                 run_logged(&node.name, logs.package(&node.name), false, || {
-                    task.test(&ctx).map_err(|e| e.to_string())
+                    let mut result = task.test(&ctx).map_err(|e| e.to_string());
+                    for attempt in 1..=opts.retest_until_pass {
+                        if result.is_ok() {
+                            break;
+                        }
+                        eprintln!(
+                            "Retest   >>> {} (attempt {} of {})",
+                            node.name,
+                            attempt + 1,
+                            opts.retest_until_pass + 1
+                        );
+                        result = task.test(&ctx).map_err(|e| e.to_string());
+                    }
+                    result
                 })
                 .map(|()| BuildOutcome::Built)
             }
@@ -498,6 +513,8 @@ fn build_one(
             .for_package(&node.name)
             .final_env()
             .iter()
+            // The compiler job count does not change what is built.
+            .filter(|(k, _)| !crate::profile::is_parallelism_var(k))
             .map(|(k, v)| format!("env:{k}={v}")),
     );
     config.push(format!(

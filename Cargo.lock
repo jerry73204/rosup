@@ -1426,6 +1426,7 @@ dependencies = [
  "flate2",
  "glob",
  "insta",
+ "libc",
  "pyo3",
  "quick-xml",
  "reqwest",

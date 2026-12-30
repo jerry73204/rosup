@@ -20,6 +20,7 @@ serde.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 quick-xml.workspace = true
+libc.workspace = true
 glob.workspace = true
 dirs.workspace = true
 tempfile.workspace = true

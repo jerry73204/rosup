@@ -37,6 +37,7 @@ pub fn run(
     check_built(install)?;
     check_ros_sourced(env);
     hint_missing_package(install, env, package);
+    hint_missing_executable(env, package, executable);
 
     let mut cmd = Command::new("ros2");
     cmd.arg("run").arg(package).arg(executable);
@@ -142,6 +143,38 @@ fn hint_missing_package(install: &Path, env: &HashMap<String, String>, package: 
              installs it)"
         ),
     }
+}
+
+/// Before `ros2 run` says only "No executable found": list what the
+/// package has (`<prefix>/lib/<pkg>/`, where `ros2 run` looks).
+fn hint_missing_executable(env: &HashMap<String, String>, package: &str, executable: &str) {
+    let Some(prefix) = std::env::split_paths(&overlay::ament_prefix_path(env)).find(|p| {
+        p.join("share/ament_index/resource_index/packages")
+            .join(package)
+            .exists()
+    }) else {
+        return;
+    };
+    let dir = prefix.join("lib").join(package);
+    let mut found: Vec<String> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            use std::os::unix::fs::PermissionsExt;
+            e.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    if found.is_empty() || found.iter().any(|f| f == executable) {
+        return;
+    }
+    found.sort();
+    warn!(
+        "package '{package}' has no executable '{executable}'; it has: {}",
+        found.join(", ")
+    );
 }
 
 /// Warn if the base ROS environment does not appear to be sourced.
