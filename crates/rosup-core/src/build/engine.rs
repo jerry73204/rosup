@@ -693,7 +693,34 @@ fn detect_python_version() -> Option<String> {
 /// makes it long (the log directory has all of it).
 pub(crate) fn brief(error: &str) -> String {
     const MAX: usize = 200;
-    let line = error.lines().next().unwrap_or_default();
+    // A command with a multi-line argument (`python3 -c "\n..."`) spans
+    // lines: fold it onto one.
+    let folded;
+    let line = if error.starts_with("command `") && error.contains("` failed with exit code ") {
+        folded = error.lines().collect::<Vec<_>>().join(" ");
+        let end = folded
+            .find("` failed with exit code ")
+            .map(|i| {
+                let rest = &folded[i + "` failed with exit code ".len()..];
+                i + "` failed with exit code ".len()
+                    + rest
+                        .find(|c: char| !c.is_ascii_digit() && c != '-')
+                        .unwrap_or(rest.len())
+            })
+            .unwrap_or(folded.len());
+        let one: String = folded[..end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        one.replace("command ` ", "command `")
+    } else {
+        error
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let line = line.as_str();
     if let Some((command, code)) = line
         .strip_prefix("command `")
         .and_then(|l| l.rsplit_once("` failed with exit code "))
@@ -907,6 +934,17 @@ mod tests {
             build_deps: deps.iter().map(|d| (*d).to_owned()).collect(),
             all_deps: deps.iter().map(|d| (*d).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn brief_folds_a_multi_line_command() {
+        let error =
+            "command `/usr/bin/python3 -c \nimport sys\nsys.exit(1)` failed with exit code 1\nmore";
+        assert_eq!(
+            brief(error),
+            "command `/usr/bin/python3 -c import sys sys.exit(1)` failed with exit code 1"
+        );
+        assert_eq!(brief("\nfirst real line\nsecond"), "first real line");
     }
 
     #[test]

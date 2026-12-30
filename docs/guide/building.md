@@ -82,9 +82,10 @@ whatever profile you choose for your own packages.
 
 ## Rust packages
 
-`ament_cargo` packages are built through colcon with
-[colcon-cargo-ros2](https://pypi.org/project/colcon-cargo-ros2/), which
-must be installed. Release-like profiles pass `--release` to cargo.
+`ament_cargo` packages are built through colcon, with a colcon plugin for
+them installed: [colcon-cargo-ros2](https://pypi.org/project/colcon-cargo-ros2/),
+or colcon-cargo and colcon-ros-cargo (which also need
+`cargo install cargo-ament-build`), as ros2_rust's README uses. Release-like profiles pass `--release` to cargo.
 Further cargo arguments go in `cargo-args`, under `[build]` or a profile,
 or on the command line after `--cargo-args`:
 

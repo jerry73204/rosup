@@ -23,8 +23,12 @@ rosup source list
 
 When a repository supplies a package stock ROS also has, `rosup resolve`
 and `rosup build` print a note, and `rosup.lock` records which repository
-it came from. ROS binary packages that depend on the replaced package are
-rebuilt from source against it, so nothing links against two versions.
+it came from. ROS binary packages rosup would install that depend on the
+replaced package are built from their release tags against it instead, so
+nothing links against two versions. Packages already installed (in
+`/opt/ros` or an overlay) cannot be rebuilt: rosup warns about each one
+built against the stock copy; if one breaks at run time, build it from
+source too.
 
 ## Kinds of repository
 

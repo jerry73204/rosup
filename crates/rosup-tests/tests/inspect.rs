@@ -341,7 +341,14 @@ fn test_in_member_dir_scopes_to_member() {
         .stderr(predicate::str::contains("Scope: py_pkg"));
     let calls = te.colcon_calls();
     let test = calls.iter().find(|c| c.args[0] == "test").unwrap();
-    assert_eq!(test.args[1..], ["--packages-select", "py_pkg"]);
+    assert_eq!(
+        test.args[1..],
+        [
+            "--return-code-on-test-failure",
+            "--packages-select",
+            "py_pkg"
+        ]
+    );
 }
 
 // ── clean ─────────────────────────────────────────────────────────────────────

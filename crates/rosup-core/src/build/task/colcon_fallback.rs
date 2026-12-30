@@ -62,6 +62,10 @@ impl ColconFallbackTask {
         if merged {
             args.push("--merge-install".to_owned());
         }
+        if verb == "test" {
+            // colcon test exits 0 when tests fail, unless asked.
+            args.push("--return-code-on-test-failure".to_owned());
+        }
         if verb == "build" {
             if ctx.symlink_install {
                 args.push("--symlink-install".to_owned());
@@ -172,9 +176,15 @@ impl BuildTask for ColconFallbackTask {
         // example because no installed plugin identifies the build type),
         // so check that the package was actually installed.
         if !ctx.install_base.join("share").join(&ctx.pkg_name).exists() {
+            let plugin = if self.is_cargo() {
+                " (for ament_cargo: `pip install colcon-cargo-ros2`, or colcon-cargo and \
+                 colcon-ros-cargo with `cargo install cargo-ament-build`)"
+            } else {
+                ""
+            };
             return Err(TaskError::Other(format!(
                 "colcon fallback for build type `{}` did not install `{}`; \
-                 is the colcon extension for this build type installed?",
+                 is the colcon extension for this build type installed?{plugin}",
                 self.build_type, ctx.pkg_name
             )));
         }

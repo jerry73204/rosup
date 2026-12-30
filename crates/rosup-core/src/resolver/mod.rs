@@ -1015,14 +1015,16 @@ impl Resolver {
                 let worktree = self.project.worktree(repo);
                 *repo == dep.name
                     || !sparse::is_sparse(&worktree)
-                    || worktree.join(&dep.name).exists()
+                    || (worktree.join(&dep.name).exists() && sparse::includes_root_files(&worktree))
             }
             ResolutionMethod::ReposSource { repo, path, .. } => {
                 if !self.checkout_matches(dep) {
                     return false;
                 }
                 let worktree = self.project.worktree(repo);
-                path.is_empty() || !sparse::is_sparse(&worktree) || worktree.join(path).exists()
+                path.is_empty()
+                    || !sparse::is_sparse(&worktree)
+                    || (worktree.join(path).exists() && sparse::includes_root_files(&worktree))
             }
             _ => self.checkout_matches(dep),
         }

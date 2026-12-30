@@ -84,8 +84,60 @@ pub fn executables(pkg_dir: &Path) -> Vec<String> {
     if let Some(setup_cfg) = read("setup.cfg") {
         names.extend(setup_cfg_console_scripts(&setup_cfg));
     }
+    if let Some(cargo) = read("Cargo.toml") {
+        names.extend(cargo_binaries(pkg_dir, &cargo));
+    }
     names.sort();
     names.dedup();
+    names
+}
+
+/// The binaries of a Rust package, as cargo names them: each `[[bin]]`,
+/// the package name for `src/main.rs`, and each `src/bin/<name>.rs` or
+/// `src/bin/<name>/main.rs` (ament_cargo installs them as executables).
+pub fn cargo_binaries(pkg_dir: &Path, cargo_toml: &str) -> Vec<String> {
+    let Ok(doc) = cargo_toml.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = doc
+        .get("bin")
+        .and_then(|b| b.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.get("name")?.as_str().map(str::to_owned))
+        .collect();
+    let autobins = doc
+        .get("package")
+        .and_then(|p| p.get("autobins"))
+        .and_then(toml::Value::as_bool)
+        != Some(false);
+    if autobins {
+        if pkg_dir.join("src/main.rs").is_file()
+            && let Some(name) = doc
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(|n| n.as_str())
+        {
+            names.push(name.to_owned());
+        }
+        for e in std::fs::read_dir(pkg_dir.join("src/bin"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = e.path();
+            let name = if path.extension().is_some_and(|x| x == "rs") {
+                path.file_stem()
+            } else if path.join("main.rs").is_file() {
+                path.file_name()
+            } else {
+                None
+            };
+            if let Some(n) = name.and_then(|n| n.to_str()) {
+                names.push(n.to_owned());
+            }
+        }
+    }
     names
 }
 
@@ -411,6 +463,17 @@ mod tests {
     fn setup_py_console_scripts_parsed() {
         let names = setup_py_console_scripts(&fixture("list/setup.py"));
         assert_eq!(names, vec!["talker", "listener", "dash-name", "split_name"]);
+    }
+
+    #[test]
+    fn cargo_binaries_listed() {
+        let dir = fixture_path("list/rust_pkg");
+        let mut names = executables(&dir);
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["extra", "minimal_pub_sub", "minimal_subscriber", "tool"]
+        );
     }
 
     #[test]

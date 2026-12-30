@@ -96,6 +96,9 @@ pub fn sparse_worktree_add(
     )
 }
 
+/// Non-cone patterns selecting the files at the root, no directories.
+const ROOT_FILES: &str = "/*\n!/*/\n";
+
 /// Enable sparse-checkout on a worktree and check out only the given paths.
 ///
 /// Uses the low-level mechanism: sets `core.sparseCheckout = true` in the
@@ -136,6 +139,12 @@ pub fn sparse_add_paths(worktree_path: &Path, paths: &[&str]) -> Result<(), Spar
         Vec::new()
     };
 
+    // A checkout from before the root files were included gets them now.
+    if !existing.iter().any(|l| l == "/*") {
+        let mut with_root: Vec<String> = ROOT_FILES.lines().map(str::to_owned).collect();
+        with_root.append(&mut existing);
+        existing = with_root;
+    }
     for p in paths {
         let dir_pattern = format!("{p}/");
         if !existing.contains(&dir_pattern) {
@@ -159,9 +168,20 @@ pub fn sparse_list(worktree_path: &Path) -> Result<Vec<String>, SparseError> {
     let content = std::fs::read_to_string(&sc_file)?;
     Ok(content
         .lines()
+        .filter(|l| !ROOT_FILES.lines().any(|r| r == *l))
         .map(|l| l.trim_end_matches('/').to_owned())
         .filter(|l| !l.is_empty())
         .collect())
+}
+
+/// Whether a sparse checkout includes the files at the repository root
+/// (checkouts made before rosup checked them out do not).
+pub fn includes_root_files(worktree_path: &Path) -> bool {
+    let Ok(git_dir) = resolve_git_dir(worktree_path) else {
+        return true;
+    };
+    std::fs::read_to_string(git_dir.join("info/sparse-checkout"))
+        .map_or(true, |c| c.lines().any(|l| l == "/*"))
 }
 
 /// Check whether sparse-checkout is enabled on a worktree.
@@ -182,8 +202,13 @@ fn resolve_git_dir(worktree_path: &Path) -> Result<std::path::PathBuf, SparseErr
 }
 
 /// Build sparse-checkout patterns from directory names.
+/// The package directories, plus the files at the repository root
+/// (`/*`, `!/*/`): tools read those from the work tree (cargo reads the
+/// root `.gitignore` when it lists a package's files in a git repository,
+/// and the partial clone cannot fetch it on its own; ros2_rust's
+/// `rosidl_runtime_rs`).
 fn build_patterns(paths: &[&str]) -> String {
-    let mut patterns = String::new();
+    let mut patterns = String::from(ROOT_FILES);
     for p in paths {
         patterns.push_str(p);
         if !p.ends_with('/') {
@@ -326,6 +351,8 @@ mod tests {
 
         assert!(wt.join("pkg_a/package.xml").exists());
         assert!(!wt.join("pkg_b/package.xml").exists());
+        // Files at the root (.gitignore, README) are checked out too.
+        assert!(wt.join("README.md").exists());
     }
 
     #[test]

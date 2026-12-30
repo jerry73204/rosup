@@ -336,7 +336,10 @@ fn build_test_cmd(
 ) -> Command {
     let _ = project_store;
     let mut cmd = Command::new("colcon");
-    cmd.arg("test").current_dir(project_root);
+    // colcon test exits 0 when tests fail, unless asked.
+    cmd.arg("test")
+        .arg("--return-code-on-test-failure")
+        .current_dir(project_root);
     cmd.envs(overlay_env);
 
     if opts.profile.profile_dirs {

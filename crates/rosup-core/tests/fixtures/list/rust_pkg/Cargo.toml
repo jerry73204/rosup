@@ -1,0 +1,8 @@
+[package]
+name = "minimal_pub_sub"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "minimal_subscriber"
+path = "src/minimal_subscriber.rs"
