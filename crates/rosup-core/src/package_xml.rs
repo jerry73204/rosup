@@ -209,7 +209,11 @@ pub fn parse_str(xml: &str, path: &Path) -> Result<PackageManifest, PackageXmlEr
 
     loop {
         match reader.read_event().map_err(map_err)? {
-            Event::Start(e) | Event::Empty(e) => {
+            // A self-closing element has no text and no End event: pushing
+            // it would leave it on the stack as the parent of what follows
+            // (`<rosdoc config="x"/>` hid `<build_type>`).
+            Event::Empty(_) => {}
+            Event::Start(e) => {
                 let tag = std::str::from_utf8(e.name().as_ref())
                     .unwrap_or("")
                     .to_owned();
@@ -374,6 +378,17 @@ mod tests {
 
     fn dummy_path() -> PathBuf {
         PathBuf::from("package.xml")
+    }
+
+    #[test]
+    fn a_self_closing_export_element_does_not_hide_build_type() {
+        let m = parse_str(
+            &fixture("package_xml/empty_export_element.xml"),
+            &dummy_path(),
+        )
+        .unwrap();
+        assert_eq!(m.build_type.as_deref(), Some("cmake"));
+        assert_eq!(m.deps.depend.len(), 1);
     }
 
     #[test]

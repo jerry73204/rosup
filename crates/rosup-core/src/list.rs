@@ -303,6 +303,15 @@ pub fn setup_py_console_scripts(src: &str) -> Vec<String> {
         let list = &rest[open + 1..];
         let end = list.find(']').unwrap_or(list.len());
         let body = &list[..end];
+        // Adjacent literals form one string, as in Python
+        // (`'talker =' ' pkg.talker:main'`, the rclpy examples' style); a
+        // comma ends an entry.
+        let mut entry: Option<String> = None;
+        let mut finish = |entry: &mut Option<String>| {
+            if let Some(n) = entry.take().and_then(|e| entry_point_name(&e)) {
+                names.push(n);
+            }
+        };
         let mut chars = body.char_indices();
         while let Some((i, c)) = chars.next() {
             if c == '#' {
@@ -311,6 +320,10 @@ pub fn setup_py_console_scripts(src: &str) -> Vec<String> {
                         break;
                     }
                 }
+                continue;
+            }
+            if c == ',' {
+                finish(&mut entry);
                 continue;
             }
             if c != '\'' && c != '"' {
@@ -324,10 +337,11 @@ pub fn setup_py_console_scripts(src: &str) -> Vec<String> {
                     break;
                 }
             }
-            if let Some(n) = entry_point_name(&body[lit_start..lit_end]) {
-                names.push(n);
-            }
+            entry
+                .get_or_insert_with(String::new)
+                .push_str(&body[lit_start..lit_end]);
         }
+        finish(&mut entry);
         rest = &list[end..];
     }
     names
@@ -396,7 +410,7 @@ mod tests {
     #[test]
     fn setup_py_console_scripts_parsed() {
         let names = setup_py_console_scripts(&fixture("list/setup.py"));
-        assert_eq!(names, vec!["talker", "listener", "dash-name"]);
+        assert_eq!(names, vec!["talker", "listener", "dash-name", "split_name"]);
     }
 
     #[test]

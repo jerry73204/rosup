@@ -49,7 +49,7 @@ fn uninitialised_rosdep_is_one_error_not_unresolved_deps() {
         .args(["resolve", "--dry-run"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("sudo rosdep init; rosdep update"))
+        .stderr(predicate::str::contains("rosdep update"))
         .stderr(predicate::str::contains("unresolved").not());
     assert_eq!(te.rosdep_calls().len(), 1, "stops at the first answer");
 }

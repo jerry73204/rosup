@@ -69,7 +69,10 @@ fn profile_dirs_default_to_dev_and_write_forwarders() {
     );
 
     let fwd = std::fs::read_to_string(proj.root().join("install/setup.bash")).unwrap();
-    assert!(fwd.contains("install/dev/setup.bash"), "{fwd}");
+    assert!(
+        fwd.contains("/dev/setup.bash") && fwd.contains("BASH_SOURCE"),
+        "{fwd}"
+    );
     let current = std::fs::read_to_string(proj.root().join("install/.rosup_profile")).unwrap();
     assert_eq!(current.trim(), "dev");
 }

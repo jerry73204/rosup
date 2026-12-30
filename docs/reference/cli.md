@@ -267,7 +267,8 @@ rosup build --rebuild-deps
 ### `rosup test`
 
 Run tests. Installs/fetches missing dependencies first (same as `rosup build`),
-then delegates to `colcon test`. It does not build: run `rosup build` first
+then runs each package's tests (ctest, pytest, cargo test) with the native
+engine, or `colcon test` with `--colcon`. It does not build: run `rosup build` first
 (source deps fetched by `rosup test` are built by the next `rosup build`).
 A failing test does not stop or skip the tests of other packages. The
 summary ends with the test counts of the run (as `colcon test-result`

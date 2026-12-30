@@ -17,6 +17,10 @@ selection resolves and installs only what those packages and the
 workspace packages they depend on need. It uses `rosup.lock` but does
 not rewrite it; a build or `rosup resolve` of the whole workspace does. Output goes to the
 usual `build/`, `install/` and `log/`, with symlink install on by default.
+With the native engine, symlink install applies to CMake packages; Python
+(`ament_python`) packages are copied, so an edit needs a rebuild (a fast
+one), and a module deleted from the source stays installed until
+`rosup clean -p <pkg>`.
 
 Packages that are up to date are not built again. A change to what they
 build against counts: when the overlays, the base distro or the source

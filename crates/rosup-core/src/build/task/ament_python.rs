@@ -59,10 +59,22 @@ impl BuildTask for AmentPythonBuildTask {
     fn test(&self, ctx: &BuildContext) -> Result<(), TaskError> {
         // ament_python packages use pytest, run from the source directory
         // against the installed package. Exit code 5 means pytest collected
-        // no tests; colcon counts that as a pass, and so does rosup.
+        // no tests; colcon counts that as a pass, and so does rosup. As in
+        // colcon-core, the JUnit result goes to `<build>/pytest.xml` (read
+        // by `rosup test`'s counts and `colcon test-result`) and pytest's
+        // cache into the build directory, not the source tree.
+        let junit = format!(
+            "--junit-xml={}",
+            ctx.build_base.join("pytest.xml").display()
+        );
+        let prefix = format!("--junit-prefix={}", ctx.pkg_name);
+        let cache = format!(
+            "cache_dir={}",
+            ctx.build_base.join(".pytest_cache").display()
+        );
         match run_command(
             "python3",
-            &["-m", "pytest", "--tb=short"],
+            &["-m", "pytest", "--tb=short", &junit, &prefix, "-o", &cache],
             &ctx.source_path,
             &ctx.env,
         ) {

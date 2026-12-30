@@ -1280,7 +1280,20 @@ pub(crate) fn project_env(project: &Project, layers: EnvLayers) -> Result<ros_en
     let env = ros_env::build(&req, &ros_env::process_env())
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if let Some(base) = &env.base {
-        tracing::info!("ROS environment: {}", base.display());
+        let overlays = &project.config.resolve.overlays;
+        if overlays.is_empty() {
+            tracing::info!("ROS environment: {}", base.display());
+        } else {
+            tracing::info!(
+                "ROS environment: {}, overlays: {}",
+                base.display(),
+                overlays
+                    .iter()
+                    .map(|o| o.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
     }
     for hook in &env.shell_only_hooks {
         tracing::debug!("shell-only hook not applied: {}", hook.display());
@@ -1896,6 +1909,10 @@ fn cmd_exclude(patterns: Vec<String>, pkg: Vec<String>, list: bool) -> Result<()
         return Ok(());
     }
 
+    let before: Vec<String> = project
+        .members()
+        .map(|m| m.into_iter().map(|m| m.name).collect())
+        .unwrap_or_default();
     let toml_path = project.root.join("rosup.toml");
     let toml_text = std::fs::read_to_string(&toml_path).wrap_err("failed to read rosup.toml")?;
     let patched = init::patch_exclude(&toml_text, &excludes);
@@ -1903,7 +1920,47 @@ fn cmd_exclude(patterns: Vec<String>, pkg: Vec<String>, list: bool) -> Result<()
     for p in &new_paths {
         println!("Excluded {p}");
     }
+    warn_excluded_dependents(&project.root, &before);
     Ok(())
+}
+
+/// Members that still depend on a package just excluded: rosup now
+/// resolves it outside the workspace for them (apt or source), which may
+/// bring back what the exclude meant to drop (TurtleBot3's metapackage and
+/// its gazebo packages, real-world check B5).
+fn warn_excluded_dependents(root: &std::path::Path, before: &[String]) {
+    let Ok(project) = Project::load_at(root) else {
+        return;
+    };
+    let Ok(after) = project.members() else {
+        return;
+    };
+    let kept: std::collections::HashSet<&str> = after.iter().map(|m| m.name.as_str()).collect();
+    let removed: std::collections::HashSet<&str> = before
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !kept.contains(n))
+        .collect();
+    for m in &after {
+        let mut needs: Vec<&str> = m
+            .deps
+            .all()
+            .into_iter()
+            .filter(|d| removed.contains(d))
+            .collect();
+        if needs.is_empty() {
+            continue;
+        }
+        needs.sort();
+        eprintln!(
+            "warning: {} still depends on {}: it will now be resolved outside the workspace \
+             (apt or source). Exclude {} too, or `rosup ignore {}` to drop the dependency",
+            m.name,
+            needs.join(", "),
+            m.name,
+            needs.join(" ")
+        );
+    }
 }
 
 fn cmd_include(patterns: Vec<String>, pkg: Vec<String>) -> Result<()> {
@@ -2239,7 +2296,44 @@ fn cmd_add(
     for line in &inserted {
         println!("Added {line} to {}", pkg_xml.display());
     }
+    warn_if_unknown_dep(&dep);
     Ok(())
+}
+
+/// A quick look for a dependency just added (a typo shows up at the next
+/// build otherwise): a workspace package, an installed one, or a rosdep
+/// key. Silent when it finds it, or cannot tell (no project, no distro).
+fn warn_if_unknown_dep(dep: &str) {
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    let Ok(project) = Project::load_from(&cwd) else {
+        return;
+    };
+    if project
+        .members()
+        .is_ok_and(|m| m.iter().any(|m| m.name == dep))
+    {
+        return;
+    }
+    let Some(distro) = project.config.resolve.ros_distro.clone() else {
+        return;
+    };
+    let base = std::path::Path::new("/opt/ros").join(&distro);
+    let installed = std::env::var("AMENT_PREFIX_PATH")
+        .unwrap_or_default()
+        .split(':')
+        .map(std::path::PathBuf::from)
+        .chain(std::iter::once(base))
+        .any(|p| p.join("share").join(dep).join("package.xml").exists());
+    if installed || rosup_core::resolver::rosdep::resolve(dep, &distro).is_ok() {
+        return;
+    }
+    eprintln!(
+        "warning: `{dep}` is not a workspace package, not installed, and has no rosdep rule \
+         for {distro}; check the name (`rosup search {dep}`), or `rosup resolve --dry-run` \
+         to see every source rosup tries"
+    );
 }
 
 fn cmd_remove(dep: String, package: Option<String>) -> Result<()> {
@@ -3892,8 +3986,20 @@ fn print_repository_notes(resolver: &Resolver, plan: &ResolutionPlan, lock: Opti
     for (name, reason) in &plan.rebuilt {
         eprintln!("building {name} from its release tag: {reason}");
     }
-    for w in &plan.warnings {
-        eprintln!("warning: {w}");
+    // Installed packages built against a shadowed package: once the
+    // shadows are in rosup.lock, said again only with -v.
+    let all_known = new.is_empty();
+    if !all_known || verbose {
+        for w in &plan.warnings {
+            eprintln!("warning: {w}");
+        }
+        if !plan.warnings.is_empty() {
+            eprintln!(
+                "hint: an installed package keeps the stock build it was compiled against; if it \
+                 breaks at run time, build it from source too (add its repository to the \
+                 workspace, or a [[resolve.sources]] entry that provides it)"
+            );
+        }
     }
 }
 
@@ -3933,7 +4039,11 @@ fn format_method(method: &rosup_core::resolver::ResolutionMethod) -> String {
             } else {
                 format!("{version} ({})", &commit[..commit.len().min(12)])
             };
-            format!("repos ({source_name}): {repo} {url} @ {at}")
+            if repo == source_name {
+                format!("repos ({source_name}): {url} @ {at}")
+            } else {
+                format!("repos ({source_name}): {repo} {url} @ {at}")
+            }
         }
         ResolutionMethod::Source { repo, url, branch } => {
             format!("source: {repo} ({url} @ {branch})")

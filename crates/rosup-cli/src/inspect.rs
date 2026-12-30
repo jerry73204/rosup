@@ -298,10 +298,27 @@ pub fn cmd_check(launch: Option<Vec<String>>) -> Result<()> {
         );
         return Ok(());
     }
+    // An excluded workspace package is not something to add from outside.
+    let names: Vec<String> = project
+        .excluded_package_names()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| always.iter().any(|(p, _)| *p == n))
+        .collect();
+    let excluded_hint = if names.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nnote: {} excluded from the workspace (`rosup include --pkg {}` builds it \
+             again); adding it as a dependency would fetch it from outside",
+            names.join(", "),
+            names.join(" ")
+        )
+    };
     Err(eyre!(
         "{} package(s) referenced at launch time will not be there:\n{}\n\
          hint: add them as <exec_depend> of the package that launches them \
-         (rosup add <pkg> --exec -p <launch package>), then rosup build\n\
+         (rosup add <pkg> --exec -p <launch package>), then rosup build{excluded_hint}\n\
          note: plugins named only in parameter files are not covered; check the \
          launch log for \"Failed to load node\" and \"plugin … is not available\"",
         always.len(),
@@ -522,6 +539,12 @@ pub fn cmd_list(what: ListWhat) -> Result<()> {
         for [_, item] in &rows {
             println!("{item}");
         }
+    } else if rows.is_empty() {
+        let what = match what {
+            ListWhat::Nodes(_) => "nodes",
+            _ => "launch files",
+        };
+        println!("No {what} found.");
     } else {
         print_table(["PACKAGE", column], &rows);
     }

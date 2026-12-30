@@ -7,7 +7,7 @@ use thiserror::Error;
 pub enum RosdepError {
     #[error("rosdep not found — install it with: sudo apt-get install python3-rosdep")]
     NotFound,
-    #[error("rosdep has no database yet — run: sudo rosdep init; rosdep update")]
+    #[error("{}", not_initialised_hint())]
     NotInitialised,
     #[error("rosdep error: {0}")]
     Other(String),
@@ -24,6 +24,19 @@ pub enum RosdepError {
         .0.join(", ")
     )]
     AptUnavailable(Vec<String>),
+}
+
+/// What to run when rosdep has no database: only `rosdep update` once
+/// `rosdep init` has written its sources list (a second `rosdep init`
+/// fails).
+fn not_initialised_hint() -> &'static str {
+    let initialised =
+        std::fs::read_dir("/etc/ros/rosdep/sources.list.d").is_ok_and(|mut d| d.next().is_some());
+    if initialised {
+        "rosdep has no database yet — run: rosdep update"
+    } else {
+        "rosdep has no database yet — run: sudo rosdep init; rosdep update"
+    }
 }
 
 /// Result of resolving one rosdep key.
@@ -417,7 +430,14 @@ pub fn install_direct(
     yes: bool,
 ) -> Result<(), RosdepError> {
     for (installer, packages) in &resolved.by_installer {
-        let system_pkgs: Vec<&str> = packages.iter().map(|p| p.system_package.as_str()).collect();
+        // A rosdep key can map to several system packages, some of them
+        // already installed (`curl` in a key's list): install only the
+        // rest. A `pkg=version` pin from the lock is always passed on.
+        let system_pkgs: Vec<&str> = packages
+            .iter()
+            .map(|p| p.system_package.as_str())
+            .filter(|p| p.contains('=') || is_system_package_installed(installer, p) != Some(true))
+            .collect();
 
         if system_pkgs.is_empty() {
             continue;

@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>diagnostic_aggregator</name>
+  <version>4.2.1</version>
+  <description>An export with a self-closing element before build_type.</description>
+  <maintainer email="a@example.com">A</maintainer>
+  <license>BSD</license>
+  <depend>rclcpp</depend>
+  <export>
+    <diagnostic_aggregator plugin="${prefix}/plugins.xml"/>
+    <build_type>cmake</build_type>
+  </export>
+</package>

@@ -105,7 +105,14 @@ pub fn init(
     } else {
         &[".rosup/"]
     };
-    let gitignore_updated = update_gitignore(dir, entries)?;
+    // A workspace root is often not a repository itself (the sources are,
+    // under src/): only edit or create a .gitignore inside a git work tree.
+    let in_git = dir.ancestors().any(|d| d.join(".git").exists());
+    let gitignore_updated = if mode == InitMode::Package || in_git {
+        update_gitignore(dir, entries)?
+    } else {
+        false
+    };
     let profile_dirs = content.contains("\nprofile-dirs = true\n");
 
     Ok(InitResult {

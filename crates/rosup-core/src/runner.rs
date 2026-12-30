@@ -36,6 +36,7 @@ pub fn run(
 ) -> Result<(), RunError> {
     check_built(install)?;
     check_ros_sourced(env);
+    hint_missing_package(install, env, package);
 
     let mut cmd = Command::new("ros2");
     cmd.arg("run").arg(package).arg(executable);
@@ -65,6 +66,7 @@ pub fn launch(
 ) -> Result<(), RunError> {
     check_built(install)?;
     check_ros_sourced(env);
+    hint_missing_package(install, env, package);
 
     let mut cmd = Command::new("ros2");
     cmd.arg("launch").arg(package).arg(launch_file);
@@ -97,6 +99,48 @@ fn check_built(install: &Path) -> Result<(), RunError> {
         Ok(())
     } else {
         Err(RunError::NotBuilt)
+    }
+}
+
+/// Whether `package` is in the ament index of `env`'s prefixes.
+fn in_environment(env: &HashMap<String, String>, package: &str) -> bool {
+    std::env::split_paths(&overlay::ament_prefix_path(env)).any(|prefix| {
+        prefix
+            .join("share/ament_index/resource_index/packages")
+            .join(package)
+            .exists()
+    })
+}
+
+/// Before `ros2` says only "Package 'x' not found": say why, when rosup can
+/// tell. A flat `install/<pkg>` next to the profile's tree was built
+/// outside rosup (a project script calling colcon, as micro-ROS's
+/// `build_agent.sh` does), which rosup's environment does not include.
+fn hint_missing_package(install: &Path, env: &HashMap<String, String>, package: &str) {
+    if in_environment(env, package) {
+        return;
+    }
+    let flat = install
+        .parent()
+        .map(|root| root.join(package).join("share").join(package))
+        .filter(|p| p.is_dir() && install.file_name().is_some_and(|n| n != "install"));
+    match flat {
+        Some(flat) => warn!(
+            "package '{package}' is not in rosup's environment, but {} exists: it was \
+             built outside rosup (colcon writes install/<pkg>; rosup uses {}). Build it \
+             with `rosup build -p {package}`, or set `[build] profile-dirs = false` to \
+             share colcon's layout",
+            flat.parent()
+                .and_then(Path::parent)
+                .unwrap_or(&flat)
+                .display(),
+            install.display()
+        ),
+        None => warn!(
+            "package '{package}' is not in rosup's environment: build it with \
+             `rosup build -p {package}` (or add it as a dependency so `rosup resolve` \
+             installs it)"
+        ),
     }
 }
 

@@ -224,8 +224,13 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
             }
         }
     };
+    if verb == Verb::Build {
+        note_overrides(opts, &selected_names);
+    }
     let started = std::time::SystemTime::now();
-    let mut summary = executor.execute(&mut graph, build_fn, |e| progress(e, verb));
+    let reporter = Progress::start(verb);
+    let mut summary = executor.execute(&mut graph, build_fn, |e| reporter.event(e));
+    reporter.stop();
     summary
         .results
         .extend(opts.blocked.iter().map(|(name, dep)| BuildResult::Skipped {
@@ -560,6 +565,42 @@ fn write_install_scripts(opts: &EngineOptions<'_>) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// Workspace packages that override an installed copy (in the base distro
+/// or an overlay), as colcon warns. Said on a package's first build only,
+/// so it does not repeat on every build.
+fn note_overrides(opts: &EngineOptions<'_>, names: &[String]) {
+    let prefixes = opts
+        .env
+        .get("AMENT_PREFIX_PATH")
+        .cloned()
+        .unwrap_or_default();
+    let mut overrides: Vec<String> = names
+        .iter()
+        .filter(|n| !opts.build_base().join(n).exists())
+        .filter_map(|n| {
+            prefixes
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .find(|p| {
+                    Path::new(p)
+                        .join("share/ament_index/resource_index/packages")
+                        .join(n)
+                        .exists()
+                })
+                .map(|p| format!("{n} ({p})"))
+        })
+        .collect();
+    if overrides.is_empty() {
+        return;
+    }
+    overrides.sort();
+    eprintln!(
+        "note: workspace package(s) override installed copies: {}. Installed packages \
+         built against those copies keep using them",
+        overrides.join(", ")
+    );
+}
+
 /// Packages installed in this profile's install tree that are no longer
 /// in the workspace (moved out, excluded). The install tree still puts them
 /// on the run-time environment, ahead of an installed copy that the build
@@ -646,21 +687,105 @@ pub(crate) fn brief(error: &str) -> String {
     line.to_owned()
 }
 
-fn progress(event: &ProgressEvent<'_>, verb: Verb) {
-    let action = match verb {
-        Verb::Build => "Building",
-        Verb::Test => "Testing",
-    };
-    match event {
-        ProgressEvent::Starting { name, .. } => eprintln!("Starting >>> {name} ({action})"),
-        ProgressEvent::Finished {
-            name, cached: true, ..
-        } => eprintln!("Cached   --- {name}"),
-        ProgressEvent::Finished { name, duration, .. } => {
-            eprintln!("Finished <<< {name} [{:.1}s]", duration.as_secs_f64());
+/// Progress output. "Starting" is printed once a package has run for a
+/// moment, so an up-to-date package shows only its "Cached" line; while
+/// packages run, a line every 30 s names them (as colcon's does), so a long
+/// compile is not silent.
+struct Progress {
+    verb: Verb,
+    state: std::sync::Arc<std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ticker: Option<std::thread::JoinHandle<()>>,
+}
+
+const ANNOUNCE_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
+const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl Progress {
+    fn start(verb: Verb) -> Self {
+        let state: std::sync::Arc<std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (st, dn) = (state.clone(), done.clone());
+        let ticker = std::thread::spawn(move || {
+            let mut last_status = std::time::Instant::now();
+            while !dn.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let Ok(mut running) = st.lock() else { return };
+                let now = std::time::Instant::now();
+                let mut fresh: Vec<&String> = running
+                    .iter_mut()
+                    .filter(|(_, (t, announced))| !*announced && now - *t >= ANNOUNCE_AFTER)
+                    .map(|(name, (_, announced))| {
+                        *announced = true;
+                        name
+                    })
+                    .collect();
+                fresh.sort();
+                for name in fresh {
+                    eprintln!("Starting >>> {name} ({})", Self::action(verb));
+                }
+                if now - last_status >= STATUS_EVERY && !running.is_empty() {
+                    let mut names: Vec<String> = running
+                        .iter()
+                        .map(|(n, (t, _))| format!("{n} - {}s", (now - *t).as_secs()))
+                        .collect();
+                    names.sort();
+                    eprintln!("[{} running: {}]", running.len(), names.join(", "));
+                    last_status = now;
+                }
+            }
+        });
+        Self {
+            verb,
+            state,
+            done,
+            ticker: Some(ticker),
         }
-        ProgressEvent::Failed { name, error } => {
-            eprintln!("Failed   <<< {name} [{}]", brief(error))
+    }
+
+    fn action(verb: Verb) -> &'static str {
+        match verb {
+            Verb::Build => "Building",
+            Verb::Test => "Testing",
+        }
+    }
+
+    fn event(&self, event: &ProgressEvent<'_>) {
+        let Ok(mut running) = self.state.lock() else {
+            return;
+        };
+        let mut finish = |name: &str, cached: bool| {
+            let announced = running.remove(name).is_some_and(|(_, a)| a);
+            if !announced && !cached {
+                eprintln!("Starting >>> {name} ({})", Self::action(self.verb));
+            }
+        };
+        match event {
+            ProgressEvent::Starting { name, .. } => {
+                running.insert((*name).to_owned(), (std::time::Instant::now(), false));
+            }
+            ProgressEvent::Finished {
+                name, cached: true, ..
+            } => {
+                finish(name, true);
+                eprintln!("Cached   --- {name}");
+            }
+            ProgressEvent::Finished { name, duration, .. } => {
+                finish(name, false);
+                eprintln!("Finished <<< {name} [{:.1}s]", duration.as_secs_f64());
+            }
+            ProgressEvent::Failed { name, error } => {
+                finish(name, false);
+                eprintln!("Failed   <<< {name} [{}]", brief(error));
+            }
+        }
+    }
+
+    fn stop(mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.ticker.take() {
+            let _ = t.join();
         }
     }
 }
@@ -705,10 +830,14 @@ fn print_summary(s: &BuildSummary, verb: Verb, selected: &[String]) {
         Verb::Build => "built",
         Verb::Test => "tested",
     };
+    // Tests are never up to date: no such count for them.
+    let cached = match verb {
+        Verb::Build => format!(", {} up to date", s.cached()),
+        Verb::Test => String::new(),
+    };
     eprintln!(
-        "\nSummary: {} package(s) {noun}, {} up to date, {} failed, {} skipped [{:.1}s]",
+        "\nSummary: {} package(s) {noun}{cached}, {} failed, {} skipped [{:.1}s]",
         s.succeeded(),
-        s.cached(),
         s.failed(),
         s.skipped(),
         s.total_duration.as_secs_f64()

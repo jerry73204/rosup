@@ -1,3 +1,4 @@
+use predicates::prelude::*;
 use rosup_tests::{TestEnv, project::write_package_xml};
 use std::fs;
 use tempfile::TempDir;
@@ -485,4 +486,22 @@ fn several_names_at_once_and_excluded_packages_in_errors() {
     run(&["ignore", "--list"])
         .success()
         .stdout(predicates::str::contains("No ignored"));
+}
+
+/// Excluding a package that other members depend on says so: they now get
+/// it from outside the workspace (TurtleBot3, real-world check B5).
+#[test]
+fn excluding_a_dependency_of_a_member_warns() {
+    let dir = TempDir::new().unwrap();
+    rosup_tests::copy_dir(
+        &rosup_tests::project::core_fixture("workspaces/native_echo_ws"),
+        dir.path(),
+    );
+    TestEnv::new()
+        .cmd(dir.path())
+        .args(["exclude", "src/b"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("warning: c still depends on b"))
+        .stderr(predicate::str::contains("rosup ignore b"));
 }

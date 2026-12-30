@@ -16,6 +16,9 @@ setup(
             "listener=demo_py.listener:main",
             # 'disabled = demo_py.disabled:main',
             'dash-name = demo_py.dash:main',
+            # Adjacent literals, the rclpy examples' style.
+            'split_name ='
+            ' demo_py.split:main',
         ],
     },
 )
