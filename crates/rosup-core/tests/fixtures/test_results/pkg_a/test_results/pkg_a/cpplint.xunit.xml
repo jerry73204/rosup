@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pkg_a.cpplint" tests="3" errors="0" failures="0" time="0" skipped="0">
+  <testcase name="a.cpp" classname="pkg_a.cpplint" status="No problems found"/>
+</testsuite>

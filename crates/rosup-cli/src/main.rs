@@ -454,6 +454,10 @@ Examples:
         /// Run failed tests again, up to N times
         #[arg(long, value_name = "N")]
         retest_until_pass: Option<usize>,
+        /// Packages tested at the same time [default: `parallel-jobs` in
+        /// rosup.toml]
+        #[arg(short, long)]
+        jobs: Option<usize>,
         /// Skip the dependency step (no install, no fetch)
         #[arg(long)]
         no_resolve: bool,
@@ -612,8 +616,8 @@ struct EngineArgs {
     /// Build the whole workspace with colcon instead of rosup's own engine
     #[arg(long)]
     colcon: bool,
-    /// After a failure, keep building the packages that do not depend on
-    /// the failed one
+    /// After a package fails, carry on: build the packages that do not
+    /// depend on it; test every other package
     #[arg(long)]
     continue_on_error: bool,
     /// Install all packages into one install/ prefix instead of
@@ -653,7 +657,8 @@ impl EngineArgs {
 #[derive(clap::Args, Debug, Clone, Default)]
 struct ProfileArgs {
     /// Build profile: dev, release, deps, or a `[profile.<name>]` of
-    /// rosup.toml [default: dev]
+    /// rosup.toml [default: dev for build; the last profile built for
+    /// test, run and launch]
     #[arg(long, conflicts_with_all = ["release", "debug"], add = complete::profiles())]
     profile: Option<String>,
     /// Optimized build; same as `--profile release`
@@ -1027,6 +1032,7 @@ fn try_main() -> Result<()> {
             packages,
             workspace,
             retest_until_pass,
+            jobs,
             no_resolve,
             install,
             profile,
@@ -1034,6 +1040,7 @@ fn try_main() -> Result<()> {
         } => cmd_test(
             inspect::package_scope(packages, workspace)?,
             retest_until_pass,
+            jobs,
             no_resolve,
             install,
             profile,
@@ -2838,6 +2845,7 @@ fn native_options<'a>(
 fn cmd_test(
     packages: Vec<String>,
     retest_until_pass: Option<usize>,
+    jobs: Option<usize>,
     no_resolve: bool,
     install: ResolveArgs,
     profile_args: ProfileArgs,
@@ -2855,6 +2863,7 @@ fn cmd_test(
                     .then(|| profile::current_profile(&project.root))
                     .flatten()
             }),
+            jobs,
             ..profile::Selection::default()
         },
     )?;
@@ -2930,6 +2939,10 @@ fn cmd_clean(all: bool, deps: bool, src: bool, packages: Vec<String>) -> Result<
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     if !removed {
         println!("Nothing to clean.");
+    } else if packages.is_empty() {
+        println!("Cleaned.");
+    } else {
+        println!("Cleaned {}.", packages.join(", "));
     }
 
     Ok(())
@@ -3445,6 +3458,10 @@ fn write_lock(project: &Project, lock: &Lockfile, install: &ResolveArgs) -> Resu
         return Ok(());
     }
     let existed = project.root.join(lockfile::FILE_NAME).exists();
+    let mut lock = lock.clone();
+    if existed && let Ok(Some(old)) = Lockfile::load(&project.root) {
+        keep_system_versions(&mut lock, &old);
+    }
     let changed = lock
         .save(&project.root)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
@@ -3453,6 +3470,31 @@ fn write_lock(project: &Project, lock: &Lockfile, install: &ResolveArgs) -> Resu
         eprintln!("{verb} {}", lockfile::FILE_NAME);
     }
     Ok(())
+}
+
+/// A system dependency `resolve` installed from apt records its rosdistro
+/// release version; once installed it resolves as already present and has
+/// none, which would drop the version on the next build. Keep the recorded
+/// one while the installed package still has that upstream version.
+fn keep_system_versions(lock: &mut Lockfile, old: &Lockfile) {
+    for dep in &mut lock.dependencies {
+        if dep.source != lockfile::LockedSource::System || dep.version.is_some() {
+            continue;
+        }
+        let Some(recorded) = old
+            .dependencies
+            .iter()
+            .find(|o| o.name == dep.name && o.source == lockfile::LockedSource::System)
+            .and_then(|o| o.version.clone())
+        else {
+            continue;
+        };
+        let same = rosup_core::resolver::ament::installed_version(&dep.name)
+            .is_none_or(|v| recorded == v || recorded.starts_with(&format!("{v}-")));
+        if same {
+            dep.version = Some(recorded);
+        }
+    }
 }
 
 /// Install binary deps and fetch source deps that are missing for

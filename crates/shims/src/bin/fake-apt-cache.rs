@@ -1,7 +1,8 @@
 //! Fake `apt-cache` shim. `policy <pkg>` prints a candidate of
 //! `$FAKE_APT_CANDIDATE` (default `(none)`, i.e. not installable). Once a
 //! `sudo apt-get update` has been recorded, `$FAKE_APT_CANDIDATE_AFTER_UPDATE`
-//! (when set) replaces it.
+//! (when set) replaces it. With `$FAKE_APT_MISSING=a,b`, the listed
+//! packages have no candidate and every other one has `1.0`.
 
 #[path = "../log.rs"]
 mod log;
@@ -14,6 +15,15 @@ fn main() {
         let after = std::env::var("FAKE_APT_CANDIDATE_AFTER_UPDATE")
             .ok()
             .filter(|_| apt_updated());
+        if let Ok(missing) = std::env::var("FAKE_APT_MISSING") {
+            let candidate = if missing.split(',').any(|m| m == pkg) {
+                "(none)"
+            } else {
+                "1.0"
+            };
+            println!("{pkg}:\n  Installed: (none)\n  Candidate: {candidate}");
+            return;
+        }
         let candidate = after.unwrap_or_else(|| {
             std::env::var("FAKE_APT_CANDIDATE").unwrap_or_else(|_| "(none)".into())
         });

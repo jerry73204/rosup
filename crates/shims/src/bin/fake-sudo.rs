@@ -4,7 +4,8 @@
 //! runs the wrapped command, so tests can assert on `sudo apt-get install ...`
 //! without touching the host.
 //!
-//! Exits with `FAKE_SUDO_EXIT` (default 0).
+//! Exits with `FAKE_SUDO_EXIT` (default 0), or with 100 when an argument
+//! is listed in `FAKE_SUDO_FAIL_WITH` (`a,b`): apt failing on a package.
 
 use std::env;
 use std::fs;
@@ -26,6 +27,11 @@ fn main() {
         let _ = fs::write(&path, record.to_string());
     }
 
+    if let Ok(fail) = env::var("FAKE_SUDO_FAIL_WITH")
+        && args.iter().any(|a| fail.split(',').any(|f| f == a))
+    {
+        std::process::exit(100);
+    }
     let code = env::var("FAKE_SUDO_EXIT")
         .ok()
         .and_then(|v| v.parse().ok())

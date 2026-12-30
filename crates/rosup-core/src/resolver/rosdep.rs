@@ -13,6 +13,17 @@ pub enum RosdepError {
     Other(String),
     #[error("io error running rosdep: {0}")]
     Io(#[from] std::io::Error),
+    /// apt has no candidate for these packages (none for this platform or
+    /// architecture, or the package lists are stale). The others were
+    /// installed.
+    #[error(
+        "apt has no installable version of: {}\n\
+         hint: the rest were installed. If these are not available on this platform, \
+         `rosup ignore <dep>` drops the dependency (or exclude the package that needs it); \
+         if the apt lists are stale, run `sudo apt-get update`",
+        .0.join(", ")
+    )]
+    AptUnavailable(Vec<String>),
 }
 
 /// Result of resolving one rosdep key.
@@ -460,13 +471,40 @@ fn install_apt(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), Rosdep
 
     tracing::info!("installing {} apt package(s)", packages.len());
     let status = cmd.status().map_err(RosdepError::Io)?;
-    if !status.success() {
+    if status.success() {
+        return Ok(());
+    }
+    // One package apt cannot find fails the whole call: install the rest,
+    // and name only the ones apt has no version of.
+    let (missing, available): (Vec<&str>, Vec<&str>) = packages.iter().partition(|p| {
+        let name = p.split('=').next().unwrap_or(p);
+        crate::distro::apt_candidate(name).is_none()
+    });
+    if missing.is_empty() || available.is_empty() {
         return Err(RosdepError::Other(format!(
             "apt-get install failed for: {}",
             packages.join(", ")
         )));
     }
-    Ok(())
+    let mut retry = apt_get_install(yes);
+    if yes && available.iter().any(|p| p.contains('=')) {
+        retry.arg("--allow-downgrades");
+    }
+    retry.args(&available);
+    tracing::info!(
+        "installing the {} apt package(s) apt has a version of",
+        available.len()
+    );
+    let status = retry.status().map_err(RosdepError::Io)?;
+    if !status.success() {
+        return Err(RosdepError::Other(format!(
+            "apt-get install failed for: {}",
+            available.join(", ")
+        )));
+    }
+    Err(RosdepError::AptUnavailable(
+        missing.iter().map(|s| (*s).to_owned()).collect(),
+    ))
 }
 
 fn install_dnf(packages: &[&str], dry_run: bool, yes: bool) -> Result<(), RosdepError> {

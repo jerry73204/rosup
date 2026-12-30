@@ -352,3 +352,27 @@ fn a_locked_partial_build_needs_only_its_own_entries() {
         .failure()
         .stderr(predicates::str::contains("new_dep not locked"));
 }
+
+/// One apt package with no version for this platform (gazebo on arm64)
+/// fails apt's whole call: rosup installs the rest and names only that one
+/// (TurtleBot3, real-world check B3).
+#[test]
+fn an_unavailable_apt_package_does_not_block_the_rest() {
+    let proj = PackageProject::with_toml("my_pkg", TOML);
+    rosup_tests::project::write_package_xml(proj.root(), "my_pkg", &["solo_pkg", "gz_pkg"]);
+    let te = TestEnv::new().with_cache();
+    te.cmd(proj.root())
+        .env("FAKE_SUDO_FAIL_WITH", "ros-humble-gz-pkg")
+        .env("FAKE_APT_MISSING", "ros-humble-gz-pkg")
+        .args(["resolve", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "apt has no installable version of: ros-humble-gz-pkg",
+        ))
+        .stderr(predicate::str::contains("rosup ignore <dep>"));
+    let sudo = te.sudo_calls();
+    let last = sudo.last().unwrap();
+    assert_args_contain(last, &["apt-get", "install", "-y", "ros-humble-solo-pkg"]);
+    assert!(!last.args.iter().any(|a| a == "ros-humble-gz-pkg"));
+}

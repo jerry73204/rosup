@@ -269,6 +269,9 @@ rosup build --rebuild-deps
 Run tests. Installs/fetches missing dependencies first (same as `rosup build`),
 then delegates to `colcon test`. It does not build: run `rosup build` first
 (source deps fetched by `rosup test` are built by the next `rosup build`).
+A failing test does not stop or skip the tests of other packages. The
+summary ends with the test counts of the run (as `colcon test-result`
+reports them) and the result files with failures.
 
 ```
 rosup test [options]
@@ -279,6 +282,7 @@ rosup test [options]
 | `-p, --packages`      | Test only the specified packages (default: the member containing the current directory, as for `rosup build`) |
 | `--workspace`         | Test every member, even from inside a member directory |
 | `--retest-until-pass` | Retry failed tests up to N times           |
+| `-j`, `--jobs`        | Packages tested at the same time           |
 | `--profile`, `--release`, `--debug` | Which profile's build and install trees to test (default with `profile-dirs`: the last one built) |
 | `--native`, `--colcon`, `--merge-install` | As for `rosup build` |
 | `--no-resolve`        | Skip dependency resolution                 |

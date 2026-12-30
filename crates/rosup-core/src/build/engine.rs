@@ -224,6 +224,7 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
             }
         }
     };
+    let started = std::time::SystemTime::now();
     let mut summary = executor.execute(&mut graph, build_fn, |e| progress(e, verb));
     summary
         .results
@@ -232,9 +233,13 @@ fn run(opts: &EngineOptions<'_>, verb: Verb) -> Result<BuildSummary, EngineError
             reason: format!("dependency {dep} did not build"),
         }));
     print_summary(&summary, verb, &selected_names);
+    if verb == Verb::Test {
+        print_test_counts(opts, &selected_names, started);
+    }
 
     if verb == Verb::Build {
         write_install_scripts(opts)?;
+        warn_leftover_installs(opts, &all);
     }
     if summary.has_failures() {
         return Err(EngineError::Failed {
@@ -555,6 +560,48 @@ fn write_install_scripts(opts: &EngineOptions<'_>) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// Packages installed in this profile's install tree that are no longer
+/// in the workspace (moved out, excluded). The install tree still puts them
+/// on the run-time environment, ahead of an installed copy that the build
+/// now uses instead (real-world check C2).
+fn warn_leftover_installs(opts: &EngineOptions<'_>, all: &[PackageNode]) {
+    if opts.merge_install {
+        return;
+    }
+    let members: HashSet<&str> = all.iter().map(|n| n.name.as_str()).collect();
+    let install = opts.install_base();
+    let Ok(entries) = std::fs::read_dir(&install) else {
+        return;
+    };
+    let mut stale: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| {
+            !members.contains(name.as_str())
+                && install
+                    .join(name)
+                    .join("share/colcon-core/packages")
+                    .join(name)
+                    .is_file()
+        })
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    stale.sort();
+    eprintln!(
+        "warning: {} holds package(s) that are no longer in the workspace: {}. They are \
+         still on the environment of `rosup run`, `launch` and `shell`, ahead of any \
+         installed copy; `rosup clean -p {}` removes them",
+        install
+            .strip_prefix(opts.project_root)
+            .unwrap_or(&install)
+            .display(),
+        stale.join(", "),
+        stale.join(" ")
+    );
+}
+
 /// Keep package scans (colcon's and rosdep's) out of the output
 /// directories. Done before anything is built, so that it also holds during
 /// a build and after an interrupted one: installed `package.xml` files would
@@ -626,6 +673,30 @@ fn not_built(opts: &EngineOptions<'_>, pkg: &str) -> String {
              or choose the profile it was built with"
         ),
         _ => format!("not built: run `rosup build -p {pkg}` first"),
+    }
+}
+
+/// The test counts of this run's result files (what `colcon test-result`
+/// reports), and the files with failures.
+fn print_test_counts(opts: &EngineOptions<'_>, packages: &[String], since: std::time::SystemTime) {
+    let mut total = super::test_results::TestCounts::default();
+    for pkg in packages {
+        total.add(super::test_results::collect(
+            &opts.build_base().join(pkg),
+            since,
+        ));
+    }
+    if total.tests == 0 {
+        eprintln!("Tests: no test results were written");
+        return;
+    }
+    eprintln!(
+        "Tests: {} run, {} failed, {} errors, {} skipped",
+        total.tests, total.failures, total.errors, total.skipped
+    );
+    for f in &total.failing_files {
+        let shown = f.strip_prefix(opts.project_root).unwrap_or(f);
+        eprintln!("  failures in {}", shown.display());
     }
 }
 

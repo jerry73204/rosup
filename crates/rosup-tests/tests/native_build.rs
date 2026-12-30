@@ -482,3 +482,25 @@ fn a_failing_test_does_not_skip_dependents_tests() {
         .collect();
     assert!(tested.contains(&"c".to_owned()), "{tested:?}");
 }
+
+/// A package removed from the workspace keeps its install tree, which
+/// still shadows an installed copy at run time: the build says so and how
+/// to remove it (vision_opencv moved out, real-world check C2).
+#[test]
+fn a_leftover_install_of_a_removed_member_is_reported() {
+    let ws = workspace();
+    let te = TestEnv::new();
+    te.cmd(ws.path())
+        .args(["build", "--native", "--no-resolve"])
+        .assert()
+        .success();
+    let elsewhere = TempDir::new().unwrap();
+    copy_dir(&ws.path().join("src/d"), &elsewhere.path().join("d"));
+    std::fs::remove_dir_all(ws.path().join("src/d")).unwrap();
+    te.cmd(ws.path())
+        .args(["build", "--native", "--no-resolve"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("no longer in the workspace: d."))
+        .stderr(predicate::str::contains("rosup clean -p d"));
+}

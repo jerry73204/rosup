@@ -90,7 +90,7 @@ pub fn add_dep(path: &Path, dep: &str, tag: DepTag) -> Result<Vec<String>, Manif
         inserted.push(new_line.trim().to_owned());
     }
 
-    write(path, &lines.join("\n"))?;
+    write(path, &rejoin(&content, &lines))?;
     Ok(inserted)
 }
 
@@ -113,13 +113,28 @@ pub fn remove_dep(path: &Path, dep: &str) -> Result<Vec<String>, ManifestError> 
     }
 
     if !removed.is_empty() {
-        write(path, &kept.join("\n"))?;
+        write(path, &rejoin(&content, &kept))?;
     }
 
     Ok(removed)
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+/// Join edited lines back with the original file's line ending (CRLF or LF)
+/// and its final newline, if it had one.
+fn rejoin(original: &str, lines: &[String]) -> String {
+    let eol = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut out = lines.join(eol);
+    if original.ends_with('\n') {
+        out.push_str(eol);
+    }
+    out
+}
 
 fn read(path: &Path) -> Result<String, ManifestError> {
     std::fs::read_to_string(path).map_err(|e| ManifestError::Io {
@@ -218,6 +233,14 @@ mod tests {
     use crate::test_helpers::copy_fixture;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn edits_keep_the_final_newline_and_line_endings() {
+        let lines = vec!["<a>".to_owned(), "</a>".to_owned()];
+        assert_eq!(rejoin("<a>\n</a>\n", &lines), "<a>\n</a>\n");
+        assert_eq!(rejoin("<a>\n</a>", &lines), "<a>\n</a>");
+        assert_eq!(rejoin("<a>\r\n</a>\r\n", &lines), "<a>\r\n</a>\r\n");
+    }
 
     #[test]
     fn add_depend_inserts_after_existing_depend() {
